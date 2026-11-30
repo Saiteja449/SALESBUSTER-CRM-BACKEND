@@ -9,12 +9,19 @@ import GleifProvider from "./providers/gleifProvider.js";
 import WikidataProvider from "./providers/wikidataProvider.js";
 import GooglePlacesProvider from "./providers/googlePlacesProvider.js";
 import GoogleMapsScraperProvider from "./providers/googleMapsScraperProvider.js";
+import SerpApiProvider from "./providers/serpApiProvider.js";
 import DiffbotProvider from "./providers/diffbotProvider.js";
 import TheCompaniesApiProvider from "./providers/theCompaniesApiProvider.js";
 import GeminiSearchProvider from "./providers/geminiProvider.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 import { enrichCompanyWebsite } from "./enrichmentService.js";
-import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
+import {
+  verifyEmail,
+  normalizeAndVerifyPhone,
+  normalizeDomain,
+  isPlaceholderEmail,
+  sanitizeSocialLinks,
+} from "./verificationService.js";
 import {
   NON_COMPANY_DOMAINS,
   isNonCompanyDomain,
@@ -33,6 +40,7 @@ const gleifProvider = new GleifProvider();
 const wikidataProvider = new WikidataProvider();
 const googlePlacesProvider = new GooglePlacesProvider();
 const googleMapsScraperProvider = new GoogleMapsScraperProvider();
+const serpApiProvider = new SerpApiProvider();
 const diffbotProvider = new DiffbotProvider();
 const theCompaniesApiProvider = new TheCompaniesApiProvider();
 const geminiProvider = new GeminiSearchProvider();
@@ -59,8 +67,12 @@ export function deriveBrandNameFromTitleAndDomain(rawTitle = "", normDomain = ""
       s.trim()
     );
 
-  // If the domain brand appears in one of the title segments (e.g. "Movie Tickets in Hyderabad | District"), pick that segment
+  // Handle "Service/Product by BrandName" titles (e.g. "SaaS Development by SkyGoalTech" -> "SkyGoalTech")
   if (domainRoot && domainRoot.length >= 3) {
+    const byMatch = String(rawTitle || "").match(/\bby\s+([A-Za-z0-9.&' -]{2,50})$/i);
+    if (byMatch && byMatch[1].toLowerCase().replace(/[^a-z0-9]/g, "").includes(domainRoot.replace(/[^a-z0-9]/g, ""))) {
+      return byMatch[1].trim();
+    }
     const brandSegment = parts.find((p) => p.toLowerCase().includes(domainRoot.toLowerCase()));
     if (brandSegment && !isGenericPageTitle(brandSegment)) {
       return brandSegment;
@@ -184,6 +196,12 @@ export class DiscoveryService {
         durationMs: 0,
         error: googleMapsScraperProvider.isConfigured() ? null : "GOOGLE_MAPS_SCRAPER_URL not configured",
       },
+      serpApi: {
+        status: serpApiProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: serpApiProvider.isConfigured() ? null : "SERPAPI_API_KEY not configured",
+      },
       diffbotKg: {
         status: diffbotProvider.isConfigured() ? "pending" : "unconfigured",
         count: 0,
@@ -302,6 +320,21 @@ export class DiscoveryService {
           error: err.message,
         }))
     );
+
+    if (serpApiProvider.isConfigured()) {
+      providerTasks.push(
+        serpApiProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "serpApi", ...res }))
+          .catch((err) => ({
+            providerKey: "serpApi",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
 
     if (searxngProvider.isConfigured()) {
       providerTasks.push(
@@ -548,6 +581,7 @@ export class DiscoveryService {
             pKey === "wikidata" ||
             pKey === "googlePlaces" ||
             pKey === "googleMapsScraper" ||
+            pKey === "serpApi" ||
             pKey === "diffbotKg" ||
             pKey === "theCompaniesApi"
           ) {
@@ -756,7 +790,15 @@ export class DiscoveryService {
 
           for (const company of selectedCompanies) {
             const cached = cachedByKey.get(company.prospectKey) || cachedByDomain.get(company.normalizedDomain);
-            if (cached && (cached.contact?.businessPhone || cached.contact?.businessEmail || cached.socialLinks?.linkedin || cached.socialLinks?.twitter || cached.socialLinks?.instagram || cached.socialLinks?.facebook || cached.socialLinks?.whatsapp)) {
+            const cleanCachedSocials = cached?.socialLinks ? sanitizeSocialLinks(cached.socialLinks) : null;
+            const cleanCachedEmail =
+              cached?.contact?.businessEmail && !isPlaceholderEmail(cached.contact.businessEmail)
+                ? cached.contact.businessEmail
+                : "";
+            const hasValidCachedSocial =
+              cleanCachedSocials && Object.values(cleanCachedSocials).some((v) => Boolean(v));
+
+            if (cached && (cached.contact?.businessPhone || cleanCachedEmail || hasValidCachedSocial)) {
               if (cached.contact?.businessPhone) {
                 company.contact.businessPhone = cached.contact.businessPhone;
                 company.contact.phoneType = cached.contact.phoneType || "none";
@@ -765,16 +807,16 @@ export class DiscoveryService {
               if (Array.isArray(cached.contact?.allPhones) && cached.contact.allPhones.length > 0) {
                 company.contact.allPhones = cached.contact.allPhones;
               }
-              if (cached.contact?.businessEmail) {
-                company.contact.businessEmail = cached.contact.businessEmail;
+              if (cleanCachedEmail) {
+                company.contact.businessEmail = cleanCachedEmail;
                 company.contact.emailType = cached.contact.emailType || "none";
                 company.contact.emailVerificationStatus = cached.contact.emailVerificationStatus || "Verified";
               }
               if (Array.isArray(cached.contact?.allEmails) && cached.contact.allEmails.length > 0) {
-                company.contact.allEmails = cached.contact.allEmails;
+                company.contact.allEmails = cached.contact.allEmails.filter((e) => !isPlaceholderEmail(e));
               }
-              if (cached.socialLinks) {
-                company.socialLinks = { ...company.socialLinks, ...cached.socialLinks };
+              if (cleanCachedSocials) {
+                company.socialLinks = sanitizeSocialLinks({ ...company.socialLinks, ...cleanCachedSocials });
               }
               if (Array.isArray(cached.technologies) && cached.technologies.length > 0) {
                 company.technologies = cached.technologies;
@@ -806,7 +848,22 @@ export class DiscoveryService {
           const lookupPrompt = `${company.companyName} ${cityPart && cityPart !== "All" ? cityPart : ""} official website`.trim();
           try {
             let candidateUrl = null;
-            if (searxngProvider.isConfigured()) {
+            if (serpApiProvider.isConfigured()) {
+      providerTasks.push(
+        serpApiProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "serpApi", ...res }))
+          .catch((err) => ({
+            providerKey: "serpApi",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
+
+    if (searxngProvider.isConfigured()) {
               const sx = await searxngProvider.searchBusinesses({ prompt: lookupPrompt, limit: 1 });
               candidateUrl = sx?.results?.[0]?.website || null;
             } else if (tavilyKey || process.env.TAVILY_API_URL) {

@@ -1,6 +1,12 @@
 import dns from "node:dns/promises";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
+import {
+  verifyEmail,
+  normalizeAndVerifyPhone,
+  normalizeDomain,
+  isPlaceholderEmail,
+  sanitizeSocialLinks,
+} from "./verificationService.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 import { enrichFromSocialCrawl } from "./socialCrawlService.js";
 
@@ -153,16 +159,26 @@ function extractFromHtml(html, baseUrl) {
       !rawEmail.includes(".jpg") &&
       !rawEmail.includes(".webp") &&
       !rawEmail.includes(".svg") &&
-      !/^(your|example|test|name|user|admin|info)@(email|example|domain|company)\./i.test(rawEmail)
+      !isPlaceholderEmail(rawEmail)
     ) {
       extracted.emails.add(rawEmail);
     }
   }
 
-  // Phones regex (Indian mobile 10-digit or explicit 0-prefixed STD landline; ignore timestamps/INT_MAX)
-  const phoneRegex = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|(?:\+91[\s-]?)?0\d{2,4}[\s-]\d{6,8}/g;
+  // Strip script/style/svg/tags before running phone regex so CSS/JS IDs & timestamps never match as phone numbers
+  const visibleText = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ");
+
+  // Phones regex (Indian mobile 10-digit or explicit 0-prefixed STD landline with non-digit boundaries)
+  const phoneRegex = /(?<!\d)(?:(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|(?:\+91[\s-]?)?0\d{2,4}[\s-]\d{6,8})(?!\d)/g;
   let pMatch;
-  while ((pMatch = phoneRegex.exec(html)) !== null) {
+  while ((pMatch = phoneRegex.exec(visibleText)) !== null) {
     const digits = pMatch[0].replace(/\D/g, "");
     if (digits.includes("2147483647") || /^202\d{5}$/.test(digits)) continue;
     extracted.phones.add(pMatch[0].trim());
@@ -567,6 +583,12 @@ Return JSON:
     }
   }
 
+  if (isPlaceholderEmail(result.businessEmail)) {
+    result.businessEmail = "";
+    result.emailType = "none";
+    result.emailVerificationStatus = "unknown";
+  }
+  result.socialLinks = sanitizeSocialLinks(result.socialLinks);
   result.confidenceScore = result.businessPhone || result.businessEmail ? 85 : 70;
   return result;
 }

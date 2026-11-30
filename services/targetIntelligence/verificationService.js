@@ -43,6 +43,68 @@ export function normalizeDomain(urlOrDomain) {
   }
 }
 
+const PLACEHOLDER_EMAIL_RE =
+  /^(?:you|your|yours|example|test|name|user|admin|info|dummy|sample|placeholder|john\.doe|jane\.doe|noreply|no-reply|donotreply)@(?:email|example|domain|company|test|dummy|fake|website|yourdomain|yourcompany)\./i;
+
+export function isPlaceholderEmail(email = "") {
+  const trimmed = String(email || "").trim().toLowerCase();
+  if (!trimmed || !trimmed.includes("@")) return true;
+  if (/^(none|na|null|undefined|test@|dummy@|sample@|placeholder@|john\.doe@|you@company\.com)/.test(trimmed)) {
+    return true;
+  }
+  if (/@(example\.com|test\.com|dummy\.com|fake\.com|company\.com|domain\.com|email\.com|sentry\.io|wixpress\.com)$/.test(trimmed)) {
+    return true;
+  }
+  return PLACEHOLDER_EMAIL_RE.test(trimmed);
+}
+
+export function sanitizeSocialLinks(links = {}) {
+  const clean = {
+    linkedin: "",
+    twitter: "",
+    facebook: "",
+    instagram: "",
+    whatsapp: "",
+    youtube: "",
+    github: "",
+  };
+  if (!links || typeof links !== "object") return clean;
+
+  const badPathRe = /\/(?:sharer(?:\.php)?|share|intent|tr|plugins|hashtag|explore|p|reel|reels|stories|whatsapp)(?:\/|\?|$)/i;
+
+  for (const [key, rawVal] of Object.entries(links)) {
+    if (!Object.prototype.hasOwnProperty.call(clean, key)) continue;
+    const raw = String(rawVal || "").trim();
+    if (!raw) continue;
+    try {
+      const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+      const host = u.hostname.toLowerCase();
+      const pathAndQuery = `${u.pathname}${u.search}`.toLowerCase();
+
+      if (key === "linkedin" && !host.includes("linkedin.com")) continue;
+      if (key === "twitter" && !host.includes("twitter.com") && !host.includes("x.com")) continue;
+      if (key === "facebook" && !host.includes("facebook.com") && !host.includes("fb.com")) continue;
+      if (key === "instagram" && !host.includes("instagram.com")) continue;
+      if (key === "youtube" && !host.includes("youtube.com") && !host.includes("youtu.be")) continue;
+      if (key === "github" && !host.includes("github.com")) continue;
+
+      if (key === "whatsapp") {
+        if (!host.includes("whatsapp.com") && !host.includes("wa.me")) continue;
+        const phoneParam = u.searchParams.get("phone") || "";
+        const waDigits = (host.includes("wa.me") ? u.pathname : phoneParam).replace(/\D/g, "");
+        if (waDigits.length < 8) continue;
+      } else if (badPathRe.test(pathAndQuery)) {
+        continue;
+      }
+
+      clean[key] = u.toString();
+    } catch {
+      continue;
+    }
+  }
+  return clean;
+}
+
 /**
  * Verify and inspect an email address
  */
@@ -74,18 +136,7 @@ export async function verifyEmail(email, skipDns = false) {
   }
 
   // Filter out placeholder / dummy emails
-  if (/^(none|na|null|undefined|test@|dummy@|sample@|placeholder@|john\.doe@)/.test(trimmed)) {
-    return {
-      email: "",
-      isValidFormat: false,
-      isRoleBased: false,
-      mxValid: false,
-      status: "Invalid",
-      type: "none",
-    };
-  }
-
-  if (/@(example\.com|test\.com|dummy\.com|fake\.com)$/.test(trimmed)) {
+  if (isPlaceholderEmail(trimmed)) {
     return {
       email: "",
       isValidFormat: false,

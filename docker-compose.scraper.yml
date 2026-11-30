@@ -1,4 +1,3 @@
-version: "3.9"
 services:
   google-maps-scraper:
     image: gosom/google-maps-scraper:latest

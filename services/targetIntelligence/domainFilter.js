@@ -113,6 +113,12 @@ export const NON_COMPANY_DOMAINS = new Set([
   "wordpress.com",
   "blogspot.com",
   "fullhyderabad.com",
+  "beststartup.in",
+  "getlatka.com",
+  "saasboomi.org",
+  "hamariweb.com",
+  "echai.ventures",
+  "startupsgraph.com",
 ]);
 
 export function isNonCompanyDomain(domain = "") {
@@ -132,13 +138,14 @@ export function isListicleOrDirectoryResult(title = "", url = "") {
   if (
     /^(?:the\s+\d+|top|best|list\s+of|directory\s+of|\d[\d,]*\+?\s+(?:best|top|leading|saas|it|software|fintech|pet|companies|startups|firms|agencies|providers|clinics|stores))/i.test(
       t
-    )
+    ) ||
+    /^\d[\d,]*\+?\s+[\w\s-]{1,40}\b(?:companies|startups|firms|agencies|businesses|clinics|theaters|theatres)\b/i.test(t)
   ) {
     return true;
   }
 
   if (
-    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|near\s+you\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|market\s+overview|market\s+20\d{2}|investment\s+trends|overview\s+in\s+20\d{2}|top\s+\d+|best\s+\d+|companies\s+list)\b/i.test(
+    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|near\s+you\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|market\s+overview|market\s+20\d{2}|investment\s+trends|overview\s+in\s+20\d{2}|top\s+\d+|best\s+\d+|companies\s+list|ceos?\s+at\s+saas|founders?\s+at\s+saas)\b/i.test(
       t
     )
   ) {
