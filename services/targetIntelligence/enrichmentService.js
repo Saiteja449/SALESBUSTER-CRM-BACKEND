@@ -2,6 +2,7 @@ import dns from "node:dns/promises";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
+import { enrichFromSocialCrawl } from "./socialCrawlService.js";
 
 const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
@@ -429,6 +430,57 @@ Return JSON:
           verificationStatus: "unknown",
         });
       }
+    }
+  }
+
+  // SocialCrawl enrichment fallback when Instagram/TikTok handle is found and contact/description is incomplete
+  if ((!result.businessPhone || !result.businessEmail || !result.description) && (result.socialLinks?.instagram || result.socialLinks?.tiktok)) {
+    const socialInfo = await enrichFromSocialCrawl(result.socialLinks).catch(() => null);
+    if (socialInfo) {
+      if (!result.businessPhone && socialInfo.phone) {
+        result.businessPhone = socialInfo.phone;
+        result.phoneType = "mobile";
+        result.phoneVerificationStatus = "unknown";
+      }
+      if (!result.businessEmail && socialInfo.email) {
+        result.businessEmail = socialInfo.email;
+        result.emailType = "business";
+        result.emailVerificationStatus = "unknown";
+      }
+      if (!result.description && socialInfo.bio) {
+        result.description = socialInfo.bio;
+      }
+      result.sources.push({
+        url: result.socialLinks[socialInfo.platform] || `https://${socialInfo.platform}.com/${socialInfo.handle}`,
+        field: "socialProfile",
+        accessedAt: new Date().toISOString(),
+        provider: "SocialCrawl",
+      });
+    }
+  }
+
+  // LinkedIn Data API enrichment when a LinkedIn URL is discovered and description/phone is still missing
+  if (
+    rapidApiScraperProvider.isConfigured() &&
+    result.socialLinks?.linkedin &&
+    (!result.description || !result.businessPhone)
+  ) {
+    const liData = await rapidApiScraperProvider.fetchLinkedInData(result.socialLinks.linkedin).catch(() => null);
+    if (liData) {
+      if (!result.description && (liData.description || liData.tagline || liData.summary || liData.headline)) {
+        result.description = String(liData.description || liData.tagline || liData.summary || liData.headline).trim();
+      }
+      if (!result.businessPhone && liData.phone?.number) {
+        result.businessPhone = String(liData.phone.number).trim();
+        result.phoneType = "business";
+        result.phoneVerificationStatus = "unknown";
+      }
+      result.sources.push({
+        url: result.socialLinks.linkedin,
+        field: "linkedinProfile",
+        accessedAt: new Date().toISOString(),
+        provider: "RapidAPI LinkedIn Data API",
+      });
     }
   }
 

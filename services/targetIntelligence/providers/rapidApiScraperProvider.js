@@ -222,6 +222,47 @@ export class RapidApiScraperProvider {
       clearTimeout(timeout);
     }
   }
+
+  /**
+   * Fetch LinkedIn Company or Profile data via RapidAPI linkedin-data-api
+   */
+  async fetchLinkedInData(linkedinUrl, options = {}) {
+    const apiKey = options.apiKey || process.env.RAPIDAPI_KEY;
+    const host = process.env.RAPIDAPI_LINKEDIN_HOST || "linkedin-data-api.p.rapidapi.com";
+    if (!apiKey || !linkedinUrl) return null;
+
+    const cleanUrl = String(linkedinUrl).trim();
+    const isCompany = /linkedin\.com\/company\//i.test(cleanUrl);
+    const slugMatch = cleanUrl.match(/linkedin\.com\/(?:company|in)\/([^/?#]+)/i);
+    const username = slugMatch ? slugMatch[1] : "";
+    if (!username) return null;
+
+    const endpoint = isCompany
+      ? `https://${host}/get-company-details?username=${encodeURIComponent(username)}`
+      : `https://${host}/get-profile-data-by-url?url=${encodeURIComponent(cleanUrl)}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 8000);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "GET",
+        headers: {
+          "x-rapidapi-host": host,
+          "x-rapidapi-key": apiKey.trim(),
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json?.data || json || null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
 }
 
 export const rapidApiScraperProvider = new RapidApiScraperProvider();
