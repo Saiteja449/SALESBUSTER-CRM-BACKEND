@@ -91,6 +91,21 @@ export const NON_COMPANY_DOMAINS = new Set([
   "appfutura.com",
   "techbehemoths.com",
   "selectedfirms.co",
+  "sakshipost.com",
+  "timesofindia.indiatimes.com",
+  "indiatimes.com",
+  "hindustantimes.com",
+  "indianexpress.com",
+  "ndtv.com",
+  "thehindu.com",
+  "livemint.com",
+  "moneycontrol.com",
+  "business-standard.com",
+  "deccanchronicle.com",
+  "telanganatoday.com",
+  "forbes.com",
+  "bloomberg.com",
+  "reuters.com",
 ]);
 
 export function isNonCompanyDomain(domain = "") {
@@ -116,7 +131,7 @@ export function isListicleOrDirectoryResult(title = "", url = "") {
   }
 
   if (
-    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|top\s+\d+|best\s+\d+|companies\s+list)\b/i.test(
+    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|market\s+overview|market\s+20\d{2}|investment\s+trends|overview\s+in\s+20\d{2}|top\s+\d+|best\s+\d+|companies\s+list)\b/i.test(
       t
     )
   ) {
@@ -124,12 +139,55 @@ export function isListicleOrDirectoryResult(title = "", url = "") {
   }
 
   if (
-    /\/(?:list|top-\d+|best-\d+|companies-in-|startups-in-|software-companies|saas-companies|directory|database|blog\/)/i.test(
+    /\/(?:list|top-\d+|best-\d+|companies-in-|startups-in-|software-companies|saas-companies|directory|database|blog\/|news\/|article\/)/i.test(
       u
     )
   ) {
     return true;
   }
 
+  return false;
+}
+
+const INDUSTRY_SYNONYMS = {
+  pet: ["pet", "pets", "vet", "veterinary", "animal", "dog", "cat", "groom", "kennel", "boarding", "paws", "furry", "clinic"],
+  pharma: ["pharma", "pharmaceutical", "biotech", "medicine", "drug", "healthcare", "lab", "labs", "medical"],
+  saas: ["saas", "software", "tech", "cloud", "ai", "digital", "platform", "app", "systems", "solutions", "it"],
+  software: ["saas", "software", "tech", "cloud", "ai", "digital", "platform", "app", "systems", "solutions", "it"],
+  it: ["it", "software", "saas", "tech", "technologies", "infotech", "cloud", "systems", "solutions", "digital"],
+  real: ["real estate", "realty", "property", "infra", "infrastructure", "builders", "homes", "housing", "constructions"],
+};
+
+export function matchesRequestedIndustry(candidate = {}, filters = {}) {
+  const industryRaw = String(filters.industry || "").trim();
+  const promptRaw = String(filters.prompt || "").trim();
+  const combinedFilter = `${industryRaw} ${promptRaw}`.toLowerCase();
+
+  // If no specific industry or prompt was provided, allow all
+  if (!industryRaw || industryRaw.toLowerCase() === "all") {
+    if (!promptRaw) return true;
+  }
+
+  const expandedTokens = new Set();
+  for (const [key, syns] of Object.entries(INDUSTRY_SYNONYMS)) {
+    if (combinedFilter.includes(key)) {
+      syns.forEach((s) => expandedTokens.add(s));
+    }
+  }
+
+  // Also add meaningful words from industry/prompt
+  const stopWords = new Set(["find", "search", "companies", "company", "businesses", "business", "in", "with", "and", "the", "for", "from", "all", "india", "founders", "verified", "phone", "numbers", "emails"]);
+  for (const w of combinedFilter.split(/[^a-z0-9]+/)) {
+    if (w.length >= 3 && !stopWords.has(w) && w !== String(filters.city || "").toLowerCase()) {
+      expandedTokens.add(w);
+    }
+  }
+
+  if (expandedTokens.size === 0) return true;
+
+  const haystack = `${candidate.companyName || ""} ${candidate.description || ""} ${candidate.website || ""} ${candidate.industry || ""}`.toLowerCase();
+  for (const tok of expandedTokens) {
+    if (haystack.includes(tok)) return true;
+  }
   return false;
 }

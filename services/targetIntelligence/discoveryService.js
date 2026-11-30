@@ -7,6 +7,7 @@ import OpenCorporatesProvider from "./providers/openCorporatesProvider.js";
 import SecEdgarProvider from "./providers/secEdgarProvider.js";
 import GleifProvider from "./providers/gleifProvider.js";
 import WikidataProvider from "./providers/wikidataProvider.js";
+import GooglePlacesProvider from "./providers/googlePlacesProvider.js";
 import DiffbotProvider from "./providers/diffbotProvider.js";
 import TheCompaniesApiProvider from "./providers/theCompaniesApiProvider.js";
 import GeminiSearchProvider from "./providers/geminiProvider.js";
@@ -17,6 +18,7 @@ import {
   NON_COMPANY_DOMAINS,
   isNonCompanyDomain,
   isListicleOrDirectoryResult,
+  matchesRequestedIndustry,
 } from "./domainFilter.js";
 
 const tavilyProvider = new TavilySearchProvider();
@@ -28,6 +30,7 @@ const openCorporatesProvider = new OpenCorporatesProvider();
 const secEdgarProvider = new SecEdgarProvider();
 const gleifProvider = new GleifProvider();
 const wikidataProvider = new WikidataProvider();
+const googlePlacesProvider = new GooglePlacesProvider();
 const diffbotProvider = new DiffbotProvider();
 const theCompaniesApiProvider = new TheCompaniesApiProvider();
 const geminiProvider = new GeminiSearchProvider();
@@ -132,6 +135,12 @@ export class DiscoveryService {
         count: 0,
         durationMs: 0,
         error: null,
+      },
+      googlePlaces: {
+        status: googlePlacesProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: googlePlacesProvider.isConfigured() ? null : "GOOGLE_PLACES_API_KEY not configured",
       },
       diffbotKg: {
         status: diffbotProvider.isConfigured() ? "pending" : "unconfigured",
@@ -349,6 +358,21 @@ export class DiscoveryService {
       );
     }
 
+    if (googlePlacesProvider.isConfigured()) {
+      providerTasks.push(
+        googlePlacesProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "googlePlaces", ...res }))
+          .catch((err) => ({
+            providerKey: "googlePlaces",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
+
     if (theCompaniesApiProvider.isConfigured()) {
       providerTasks.push(
         theCompaniesApiProvider
@@ -469,6 +493,7 @@ export class DiscoveryService {
             pKey === "secEdgar" ||
             pKey === "gleif" ||
             pKey === "wikidata" ||
+            pKey === "googlePlaces" ||
             pKey === "diffbotKg" ||
             pKey === "theCompaniesApi"
           ) {
@@ -488,6 +513,7 @@ export class DiscoveryService {
       const compName = (item.companyName || "").trim();
       if (!compName) continue; // Reject any nameless candidates
       if (isListicleOrDirectoryResult(compName, item.sourceUrl || item.website || "")) continue;
+      if (!matchesRequestedIndustry(item, filters)) continue;
 
       const normDomain = normalizeDomain(item.website || item.url || "");
       if (normDomain && isNonCompanyDomain(normDomain)) continue; // Skip non-company domains (social/search/directories)
@@ -715,6 +741,36 @@ export class DiscoveryService {
       } finally {
         timings.mongoCacheLookupMs = Date.now() - cacheStart;
       }
+    }
+
+    // 3b. Resolve Missing Official Websites for structured registry/map companies (MCA, OpenCorporates, GLEIF, OSM)
+    const companiesNeedingWebsite = selectedCompanies.filter((c) => !c.cached && !c.website).slice(0, 6);
+    if (companiesNeedingWebsite.length > 0) {
+      await Promise.allSettled(
+        companiesNeedingWebsite.map(async (company) => {
+          const cityPart = company.location?.city || filters.city || "";
+          const lookupPrompt = `${company.companyName} ${cityPart && cityPart !== "All" ? cityPart : ""} official website`.trim();
+          try {
+            let candidateUrl = null;
+            if (searxngProvider.isConfigured()) {
+              const sx = await searxngProvider.searchBusinesses({ prompt: lookupPrompt, limit: 1 });
+              candidateUrl = sx?.results?.[0]?.website || null;
+            } else if (tavilyKey || process.env.TAVILY_API_URL) {
+              candidateUrl = await tavilyProvider.searchCompanyWebsite(company.companyName, cityPart, { tavilyKey });
+            } else {
+              const dd = await duckDuckGoProvider.searchBusinesses({ prompt: lookupPrompt, limit: 1 });
+              candidateUrl = dd?.results?.[0]?.website || null;
+            }
+            const resolvedDom = candidateUrl ? normalizeDomain(candidateUrl) : "";
+            if (resolvedDom && !isNonCompanyDomain(resolvedDom)) {
+              company.website = `https://${resolvedDom}`;
+              company.normalizedDomain = resolvedDom;
+            }
+          } catch {
+            // Non-fatal website lookup fallback
+          }
+        })
+      );
     }
 
     // 4. Contact Details Extraction via RapidAPI Website Contacts Scraper
