@@ -42,7 +42,7 @@ export class TavilySearchProvider extends BaseSearchProvider {
       : [];
 
     const payload = {
-      query: `${query} "about us" OR "contact" OR "founder" -top -list -directory`,
+      query,
       search_depth: "advanced",
       include_answer: false,
       max_results: maxResults,

@@ -5,6 +5,8 @@ import DuckDuckGoProvider from "./providers/duckDuckGoProvider.js";
 import SearxngProvider from "./providers/searxngProvider.js";
 import OpenCorporatesProvider from "./providers/openCorporatesProvider.js";
 import SecEdgarProvider from "./providers/secEdgarProvider.js";
+import GleifProvider from "./providers/gleifProvider.js";
+import WikidataProvider from "./providers/wikidataProvider.js";
 import DiffbotProvider from "./providers/diffbotProvider.js";
 import TheCompaniesApiProvider from "./providers/theCompaniesApiProvider.js";
 import GeminiSearchProvider from "./providers/geminiProvider.js";
@@ -24,6 +26,8 @@ const duckDuckGoProvider = new DuckDuckGoProvider();
 const searxngProvider = new SearxngProvider();
 const openCorporatesProvider = new OpenCorporatesProvider();
 const secEdgarProvider = new SecEdgarProvider();
+const gleifProvider = new GleifProvider();
+const wikidataProvider = new WikidataProvider();
 const diffbotProvider = new DiffbotProvider();
 const theCompaniesApiProvider = new TheCompaniesApiProvider();
 const geminiProvider = new GeminiSearchProvider();
@@ -112,6 +116,18 @@ export class DiscoveryService {
         error: null,
       },
       secEdgar: {
+        status: "pending",
+        count: 0,
+        durationMs: 0,
+        error: null,
+      },
+      gleif: {
+        status: "pending",
+        count: 0,
+        durationMs: 0,
+        error: null,
+      },
+      wikidata: {
         status: "pending",
         count: 0,
         durationMs: 0,
@@ -292,6 +308,32 @@ export class DiscoveryService {
         }))
     );
 
+    providerTasks.push(
+      gleifProvider
+        .searchBusinesses(filters)
+        .then((res) => ({ providerKey: "gleif", ...res }))
+        .catch((err) => ({
+          providerKey: "gleif",
+          status: "error",
+          results: [],
+          durationMs: 0,
+          error: err.message,
+        }))
+    );
+
+    providerTasks.push(
+      wikidataProvider
+        .searchBusinesses(filters)
+        .then((res) => ({ providerKey: "wikidata", ...res }))
+        .catch((err) => ({
+          providerKey: "wikidata",
+          status: "error",
+          results: [],
+          durationMs: 0,
+          error: err.message,
+        }))
+    );
+
     if (diffbotProvider.isConfigured()) {
       providerTasks.push(
         diffbotProvider
@@ -425,6 +467,8 @@ export class DiscoveryService {
             pKey === "searxng" ||
             pKey === "openCorporates" ||
             pKey === "secEdgar" ||
+            pKey === "gleif" ||
+            pKey === "wikidata" ||
             pKey === "diffbotKg" ||
             pKey === "theCompaniesApi"
           ) {

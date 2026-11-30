@@ -71,12 +71,12 @@ export class DuckDuckGoProvider extends BaseSearchProvider {
     const timeout = setTimeout(() => controller.abort(), 9000);
 
     const loc = city && city !== "All" ? city : "India";
-    const queries = [`${query} "about us" OR "contact" -top -list`];
+    const queries = [query];
     if (/pet/i.test(`${industry || ""} ${prompt || ""}`)) {
       queries.push(`veterinary hospital pet clinic ${loc}`);
       queries.push(`pet grooming boarding daycare ${loc}`);
     } else if (industry && industry !== "All") {
-      queries.push(`${industry} company ${loc} "contact" "email" -list -top`);
+      queries.push(`${industry} company ${loc} official website`);
     }
 
     try {

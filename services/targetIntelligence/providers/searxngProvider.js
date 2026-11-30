@@ -47,7 +47,6 @@ export class SearxngProvider extends BaseSearchProvider {
     } else if (city && city !== "All" && !query.toLowerCase().includes(city.toLowerCase())) {
       query = `${query} in ${city}`;
     }
-    query = `${query} "about us" OR "contact" -top -list -directory`;
 
     const desiredCount = limit ? Math.min(Math.max(parseInt(limit, 10) || 10, 1), 40) : 10;
     const params = new URLSearchParams({
