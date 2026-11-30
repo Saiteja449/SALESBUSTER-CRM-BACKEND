@@ -203,6 +203,44 @@ function resolveUrl(base, relative) {
   }
 }
 
+async function fetchRenderedMarkdown(targetUrl) {
+  if (!targetUrl) return "";
+  const crawl4AiUrl = (process.env.CRAWL4AI_URL || "").trim().replace(/\/$/, "");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    if (crawl4AiUrl) {
+      const res = await fetch(`${crawl4AiUrl}/crawl`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: [targetUrl] }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const first = Array.isArray(data?.results) ? data.results[0] : data;
+        return String(first?.markdown || first?.cleaned_html || "").slice(0, 12000);
+      }
+    }
+
+    if (process.env.ENABLE_JINA_FALLBACK !== "false") {
+      const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
+        signal: controller.signal,
+        headers: { Accept: "text/plain" },
+      });
+      if (res.ok) {
+        return (await res.text()).slice(0, 12000);
+      }
+    }
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timeout);
+  }
+  return "";
+}
+
 /**
  * Secure Website Enrichment Service
  */
@@ -456,6 +494,30 @@ Return JSON:
         accessedAt: new Date().toISOString(),
         provider: "SocialCrawl",
       });
+    }
+  }
+
+  // JS-rendered SPA fallback (Crawl4AI self-hosted or Jina Reader) when direct HTML found no phone/email
+  if (websiteUrl && (!result.businessPhone || !result.businessEmail)) {
+    const renderedText = await fetchRenderedMarkdown(websiteUrl);
+    if (renderedText) {
+      const renderedMeta = extractContactInfoFromHtml(renderedText, websiteUrl);
+      if (!result.businessEmail && renderedMeta.emails.size > 0) {
+        const valid = Array.from(renderedMeta.emails).find(
+          (e) => !e.includes("example.com") && !e.includes("sentry.io") && !e.startsWith("your@")
+        );
+        if (valid) {
+          result.businessEmail = valid;
+          result.emailType = "business";
+        }
+      }
+      if (!result.businessPhone && renderedMeta.phones.size > 0) {
+        result.businessPhone = Array.from(renderedMeta.phones)[0];
+        result.phoneType = "mobile";
+      }
+      if (!cleanText && renderedText.length > 50) {
+        cleanText = renderedText.slice(0, 10000);
+      }
     }
   }
 

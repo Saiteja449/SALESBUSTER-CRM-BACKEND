@@ -7,10 +7,11 @@ export class TavilySearchProvider extends BaseSearchProvider {
   }
 
   async searchBusinesses(filters, context = {}) {
+    const customUrl = (process.env.TAVILY_API_URL || "").trim();
     const apiKey = context.tavilyKey;
     const start = Date.now();
 
-    if (!apiKey) {
+    if (!apiKey && !customUrl) {
       return {
         provider: this.name,
         status: "unconfigured",
@@ -55,13 +56,14 @@ export class TavilySearchProvider extends BaseSearchProvider {
     const timeout = setTimeout(() => controller.abort(), 10000);
 
     try {
-      const res = await fetch("https://api.tavily.com/search", {
+      const endpoint = customUrl || "https://api.tavily.com/search";
+      const headers = { "Content-Type": "application/json" };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+      const res = await fetch(endpoint, {
         method: "POST",
         signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
         body: JSON.stringify(payload),
       });
 

@@ -2,6 +2,7 @@ import TavilySearchProvider from "./providers/tavilyProvider.js";
 import OsmSearchProvider from "./providers/osmProvider.js";
 import McaSearchProvider from "./providers/mcaProvider.js";
 import DuckDuckGoProvider from "./providers/duckDuckGoProvider.js";
+import SearxngProvider from "./providers/searxngProvider.js";
 import OpenCorporatesProvider from "./providers/openCorporatesProvider.js";
 import SecEdgarProvider from "./providers/secEdgarProvider.js";
 import DiffbotProvider from "./providers/diffbotProvider.js";
@@ -20,6 +21,7 @@ const tavilyProvider = new TavilySearchProvider();
 const osmProvider = new OsmSearchProvider();
 const mcaProvider = new McaSearchProvider();
 const duckDuckGoProvider = new DuckDuckGoProvider();
+const searxngProvider = new SearxngProvider();
 const openCorporatesProvider = new OpenCorporatesProvider();
 const secEdgarProvider = new SecEdgarProvider();
 const diffbotProvider = new DiffbotProvider();
@@ -90,6 +92,12 @@ export class DiscoveryService {
         count: 0,
         durationMs: 0,
         error: null,
+      },
+      searxng: {
+        status: searxngProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: searxngProvider.isConfigured() ? null : "SEARXNG_URL not configured",
       },
       mcaRegistry: {
         status: mcaProvider.isConfigured() ? "pending" : "unconfigured",
@@ -184,7 +192,7 @@ export class DiscoveryService {
     // 1. Run independent live provider searches concurrently
     const providerTasks = [];
 
-    if (tavilyKey) {
+    if (tavilyKey || process.env.TAVILY_API_URL) {
       providerTasks.push(
         tavilyProvider
           .searchBusinesses(filters, {
@@ -227,6 +235,21 @@ export class DiscoveryService {
           error: err.message,
         }))
     );
+
+    if (searxngProvider.isConfigured()) {
+      providerTasks.push(
+        searxngProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "searxng", ...res }))
+          .catch((err) => ({
+            providerKey: "searxng",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
 
     if (mcaProvider.isConfigured()) {
       providerTasks.push(
@@ -399,6 +422,7 @@ export class DiscoveryService {
             pKey === "openStreetMap" ||
             pKey === "mcaRegistry" ||
             pKey === "duckDuckGo" ||
+            pKey === "searxng" ||
             pKey === "openCorporates" ||
             pKey === "secEdgar" ||
             pKey === "diffbotKg" ||
