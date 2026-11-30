@@ -4,7 +4,9 @@ import {
   checkOrganizationSlaBreaches,
   checkScheduledFollowupReminders,
   checkCadenceWorkflows,
+  sendAutomatedLeadWhatsAppMessage,
 } from "../services/leadWorkflowWorker.js";
+import { encryptApiKey } from "../utils/encryption.js";
 import {
   setTenantModelsMock,
   setMasterModelsMock,
@@ -433,5 +435,360 @@ test("Intent Routing Scenario 6: Customer replying from Future Leads REACTIVATES
     /yes|interested|call|tell me/i.test(incomingText);
 
   assert.equal(isReactivation, true);
+});
+
+// ============================================================================
+// 5. AUTOMATED WHATSAPP, AI FOLLOWUP & 15-DAY MARKETING DRIP SCENARIOS
+// ============================================================================
+test("Auto Msg Scenario 1: Sends AI text within 24h window and persists Message + Conversation", async () => {
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url, opts) => {
+    fetchCalls.push({ url, body: JSON.parse(opts.body) });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: "wamid.auto.24h.1" }] }),
+    };
+  };
+
+  try {
+    const savedMessages = [];
+    const savedConversations = [];
+    const encryptedToken = encryptApiKey("test_meta_access_token");
+
+    const lead = {
+      _id: "lead_automsg_1",
+      name: "Aarav",
+      phone: "919876543210",
+      phoneNormalized: "919876543210",
+      service: "Pet Grooming",
+      status: "New",
+      folder: "New Leads",
+      aiEnabled: true,
+      serviceWindowExpiresAt: new Date(Date.now() + 6 * 3600 * 1000),
+    };
+
+    const mockOrg = {
+      _id: "org_auto_1",
+      whatsappCloudSettings: {
+        phoneNumberId: "1234567890",
+        accessTokenEncrypted: encryptedToken,
+      },
+      aiSettings: {
+        agentPersona: "SalesBuster AI",
+      },
+    };
+
+    const mockTenantModels = {
+      Message: {
+        create: async (doc) => {
+          savedMessages.push(doc);
+          return doc;
+        },
+      },
+      Conversation: {
+        findOneAndUpdate: async (filter, update) => {
+          savedConversations.push({ filter, update });
+          return update.$set;
+        },
+      },
+    };
+
+    const result = await sendAutomatedLeadWhatsAppMessage({
+      lead,
+      org: mockOrg,
+      tenantModels: mockTenantModels,
+      stage: "new_lead",
+    });
+
+    assert.equal(result.sent, true);
+    assert.equal(result.messageId, "wamid.auto.24h.1");
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].body.type, "text");
+    assert.equal(savedMessages.length, 1);
+    assert.equal(savedMessages[0].aiGenerated, true);
+    assert.equal(savedMessages[0].source, "ai_agent");
+    assert.equal(savedMessages[0].direction, "outgoing");
+    assert.equal(savedConversations.length, 1);
+    assert.equal(savedConversations[0].update.$set.lastMessage, result.text);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("Auto Msg Scenario 2: Outside 24h window sends APPROVED MARKETING template with lead name", async () => {
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url, opts) => {
+    fetchCalls.push({ url, body: JSON.parse(opts.body) });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: "wamid.tpl.drip.1" }] }),
+    };
+  };
+
+  try {
+    const savedMessages = [];
+    const encryptedToken = encryptApiKey("test_meta_access_token");
+
+    const lead = {
+      _id: "lead_drip_tpl_1",
+      name: "Priya",
+      phone: "919988776655",
+      phoneNormalized: "919988776655",
+      status: "Future Leads",
+      folder: "Future Leads",
+      aiEnabled: true,
+      serviceWindowExpiresAt: new Date(Date.now() - 48 * 3600 * 1000), // expired 48h ago
+    };
+
+    const mockOrg = {
+      _id: "org_drip_1",
+      whatsappCloudSettings: {
+        phoneNumberId: "1234567890",
+        accessTokenEncrypted: encryptedToken,
+      },
+    };
+
+    const mockTenantModels = {
+      WATemplate: {
+        findOne: () => ({
+          lean: async () => ({
+            name: "future_leads_15day_offer",
+            language: "en_US",
+            status: "APPROVED",
+            category: "MARKETING",
+            components: [
+              { type: "BODY", text: "Hi {{1}}, check out our latest offers!" },
+            ],
+          }),
+        }),
+      },
+      Message: {
+        create: async (doc) => {
+          savedMessages.push(doc);
+          return doc;
+        },
+      },
+      Conversation: {
+        findOneAndUpdate: async () => ({}),
+      },
+    };
+
+    const result = await sendAutomatedLeadWhatsAppMessage({
+      lead,
+      org: mockOrg,
+      tenantModels: mockTenantModels,
+      stage: "marketing_drip",
+    });
+
+    assert.equal(result.sent, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].body.type, "template");
+    assert.equal(fetchCalls[0].body.template.name, "future_leads_15day_offer");
+    assert.equal(fetchCalls[0].body.template.components[0].parameters[0].text, "Priya");
+    assert.equal(savedMessages[0].messageType, "template");
+    assert.match(savedMessages[0].text, /Hi Priya/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("Auto Msg Scenario 3: Skips DND, opted-out, and AI-disabled leads", async () => {
+  const originalFetch = global.fetch;
+  let fetchCount = 0;
+  global.fetch = async () => {
+    fetchCount++;
+    return { ok: true, json: async () => ({}) };
+  };
+
+  try {
+    const mockOrg = {
+      _id: "org_dnd_1",
+      whatsappCloudSettings: {
+        phoneNumberId: "1234567890",
+        accessTokenEncrypted: encryptApiKey("test_token"),
+      },
+    };
+
+    const dndLead = { _id: "l1", phone: "919999999999", status: "DND", folder: "DND" };
+    const optedOutLead = { _id: "l2", phone: "919999999998", isOptedOut: true };
+    const aiOffLead = { _id: "l3", phone: "919999999997", aiEnabled: false };
+
+    const r1 = await sendAutomatedLeadWhatsAppMessage({ lead: dndLead, org: mockOrg, tenantModels: {}, stage: "marketing_drip" });
+    const r2 = await sendAutomatedLeadWhatsAppMessage({ lead: optedOutLead, org: mockOrg, tenantModels: {}, stage: "followup" });
+    const r3 = await sendAutomatedLeadWhatsAppMessage({ lead: aiOffLead, org: mockOrg, tenantModels: {}, stage: "new_lead" });
+
+    assert.equal(r1.sent, false);
+    assert.equal(r2.sent, false);
+    assert.equal(r3.sent, false);
+    assert.equal(fetchCount, 0);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("Marketing Drip Scenario: Future Leads sends 15-day marketing message and reschedules +15 days", async () => {
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url, opts) => {
+    fetchCalls.push(JSON.parse(opts.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: "wamid.15day.1" }] }),
+    };
+  };
+
+  try {
+    const savedMessages = [];
+    const dripLead = {
+      _id: "lead_future_drip_1",
+      name: "Kiran",
+      phone: "919811223344",
+      phoneNormalized: "919811223344",
+      folder: "Future Leads",
+      status: "Future Leads",
+      aiEnabled: true,
+      serviceWindowExpiresAt: new Date(Date.now() + 2 * 3600 * 1000),
+      cadence: {
+        type: "Drip_FutureLeads",
+        followupCount: 1,
+        nextCadenceScheduledAt: new Date(Date.now() - 60 * 1000),
+      },
+      save: async function () {
+        return this;
+      },
+      toJSON: function () {
+        return { ...this };
+      },
+    };
+
+    const mockTenantModels = {
+      Lead: {
+        find: async (query) => {
+          if (query["cadence.type"] === "Drip_FutureLeads") return [dripLead];
+          return [];
+        },
+      },
+      Message: {
+        create: async (doc) => {
+          savedMessages.push(doc);
+          return doc;
+        },
+      },
+      Conversation: {
+        findOneAndUpdate: async () => ({}),
+      },
+    };
+
+    setTenantModelsMock(() => mockTenantModels);
+
+    const mockOrg = {
+      _id: "org_drip_worker",
+      tenantDbName: "sb_tenant_test",
+      workflowSettings: {
+        futureLeadsDripIntervalDays: 15,
+      },
+      whatsappCloudSettings: {
+        phoneNumberId: "1234567890",
+        accessTokenEncrypted: encryptApiKey("test_token"),
+      },
+    };
+
+    await checkCadenceWorkflows(mockOrg);
+
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(savedMessages.length, 1);
+    assert.equal(dripLead.cadence.followupCount, 2);
+    assert.ok(dripLead.cadence.lastCadenceSentAt instanceof Date);
+
+    const daysUntilNext =
+      (dripLead.cadence.nextCadenceScheduledAt.getTime() - Date.now()) / (24 * 3600 * 1000);
+    assert.ok(daysUntilNext >= 14.9 && daysUntilNext <= 15.1, `Expected ~15 days, got ${daysUntilNext}`);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("AI Followup Scenario: Upcoming Followup triggers both caller reminder and client AI message", async () => {
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url, opts) => {
+    fetchCalls.push(JSON.parse(opts.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: "wamid.followup.ai.1" }] }),
+    };
+  };
+
+  try {
+    const now = new Date();
+    const soon = new Date(now.getTime() + 10 * 60 * 1000);
+    const todayStr = now.toISOString().slice(0, 10);
+    const followupTimeStr = `${String(soon.getHours()).padStart(2, "0")}:${String(soon.getMinutes()).padStart(2, "0")}`;
+
+    const lead = {
+      _id: "lead_upcoming_ai_1",
+      name: "Meera",
+      phone: "919700001111",
+      phoneNormalized: "919700001111",
+      status: "Follow Up",
+      assignedTo: "rep_001",
+      nextFollowUp: todayStr,
+      followupTime: followupTimeStr,
+      callerReminded: false,
+      aiEnabled: true,
+      serviceWindowExpiresAt: new Date(Date.now() + 4 * 3600 * 1000),
+      save: async function () {
+        return this;
+      },
+    };
+
+    const createdNotifications = [];
+    const savedMessages = [];
+    setTenantModelsMock(() => ({
+      Lead: { find: async () => [lead] },
+      Notification: {
+        create: async (doc) => {
+          createdNotifications.push(doc);
+          return doc;
+        },
+      },
+      Message: {
+        create: async (doc) => {
+          savedMessages.push(doc);
+          return doc;
+        },
+      },
+      Conversation: {
+        findOneAndUpdate: async () => ({}),
+      },
+    }));
+
+    const mockOrg = {
+      _id: "org_followup_ai",
+      tenantDbName: "sb_tenant_test",
+      workflowSettings: { callerReminderMinutesBefore: 30 },
+      whatsappCloudSettings: {
+        phoneNumberId: "1234567890",
+        accessTokenEncrypted: encryptApiKey("test_token"),
+      },
+    };
+
+    await checkScheduledFollowupReminders(mockOrg);
+
+    assert.equal(lead.callerReminded, true);
+    assert.equal(createdNotifications.length, 1);
+    assert.equal(createdNotifications[0].type, "followup_reminder");
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(savedMessages.length, 1);
+    assert.equal(savedMessages[0].aiGenerated, true);
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
 

@@ -321,7 +321,7 @@ export const checkScheduledFollowupReminders = async (org) => {
       await lead.save();
 
       // Trigger AI Followup with Client alongside caller reminder
-      sendAutomatedLeadWhatsAppMessage({
+      await sendAutomatedLeadWhatsAppMessage({
         lead,
         org,
         tenantModels,

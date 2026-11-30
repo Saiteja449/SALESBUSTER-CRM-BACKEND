@@ -6,6 +6,11 @@ import GeminiSearchProvider from "./providers/geminiProvider.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 import { enrichCompanyWebsite } from "./enrichmentService.js";
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
+import {
+  NON_COMPANY_DOMAINS,
+  isNonCompanyDomain,
+  isListicleOrDirectoryResult,
+} from "./domainFilter.js";
 
 const tavilyProvider = new TavilySearchProvider();
 const osmProvider = new OsmSearchProvider();
@@ -13,59 +18,7 @@ const mcaProvider = new McaSearchProvider();
 const duckDuckGoProvider = new DuckDuckGoProvider();
 const geminiProvider = new GeminiSearchProvider();
 
-/**
- * Known non-company domains (social networks, user-generated content, directories)
- * to exclude from becoming business prospect entries
- */
-export const NON_COMPANY_DOMAINS = new Set([
-  "facebook.com",
-  "instagram.com",
-  "twitter.com",
-  "x.com",
-  "quora.com",
-  "reddit.com",
-  "youtube.com",
-  "linkedin.com",
-  "pinterest.com",
-  "tiktok.com",
-  "medium.com",
-  "wikipedia.org",
-  "google.com",
-  "yahoo.com",
-  "bing.com",
-  "duckduckgo.com",
-  "threads.net",
-  "sulekha.com",
-  "justdial.com",
-  "indiamart.com",
-  "tradeindia.com",
-  "smergers.com",
-  "yellowpages.in",
-  "indiaonline.in",
-  "petbacker.com",
-  "revenuebase.ai",
-  "leadiq.com",
-  "apollo.io",
-  "zoominfo.com",
-  "lusha.com",
-  "signalhire.com",
-  "contactout.com",
-  "rocketreach.co",
-  "scribd.com",
-  "salezshark.com",
-  "gptengineer.app",
-  "lovable.dev",
-  "bytescraper.com",
-  "quikr.com",
-  "olx.in",
-  "crunchbase.com",
-  "github.com",
-  "play.google.com",
-  "apps.apple.com",
-  "vocal.media",
-  "leadstal.com",
-  "intercom.io",
-]);
+export { NON_COMPANY_DOMAINS };
 
 /**
  * Compute canonical prospect key based on normalized company name and domain or location
@@ -310,7 +263,12 @@ export class DiscoveryService {
             const mapped = val.results
               .map((r) => {
                 const normDomain = normalizeDomain(r.url || "");
-                if (!normDomain || NON_COMPANY_DOMAINS.has(normDomain) || extractedDomains.has(normDomain)) {
+                if (
+                  !normDomain ||
+                  isNonCompanyDomain(normDomain) ||
+                  extractedDomains.has(normDomain) ||
+                  isListicleOrDirectoryResult(r.title || "", r.url || "")
+                ) {
                   return null;
                 }
                 extractedDomains.add(normDomain);
@@ -365,9 +323,10 @@ export class DiscoveryService {
     for (const item of rawCandidates) {
       const compName = (item.companyName || "").trim();
       if (!compName) continue; // Reject any nameless candidates
+      if (isListicleOrDirectoryResult(compName, item.sourceUrl || item.website || "")) continue;
 
       const normDomain = normalizeDomain(item.website || item.url || "");
-      if (normDomain && NON_COMPANY_DOMAINS.has(normDomain)) continue; // Skip non-company domains (social/search/directories)
+      if (normDomain && isNonCompanyDomain(normDomain)) continue; // Skip non-company domains (social/search/directories)
 
       const tempKey = computeProspectKey({
         companyName: compName,

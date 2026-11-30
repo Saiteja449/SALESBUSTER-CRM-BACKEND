@@ -1281,52 +1281,69 @@ export const updateLead = async (req, res) => {
       lead.sla.firstActionAt = new Date();
     }
 
-    // Auto-folder mapping and cadence trigger on status changes
+const STATUS_TO_FOLDER_MAP = {
+  new: "New Leads",
+  "missed call": "New Leads",
+  "not attended": "Not Attended",
+  "not responding": "Not Responding",
+  "follow up": "Upcoming Followup",
+  priority: "Priority",
+  "job seeker": "Jobs",
+  jobs: "Jobs",
+  "collab opportunity": "Collab Opportunity",
+  "not interested": "Not Interested",
+  "price issue": "Price Issue",
+  irrelevant: "Irrelevant",
+  "installed app": "Installed App",
+  "job posted": "Job Posted",
+  dnd: "DND",
+  "future leads": "Future Leads",
+  converted: "Converted",
+};
+
+/**
+ * Applies folder, priority/DND flags, and automated cadence state for a lead status change.
+ */
+const applyStatusToLeadFolderAndCadence = (lead, rawStatus, orgSettings = {}) => {
+  if (!rawStatus) return;
+  const s = String(rawStatus).trim().toLowerCase();
+  const mappedFolder = STATUS_TO_FOLDER_MAP[s];
+  if (mappedFolder) {
+    lead.folder = mappedFolder;
+  }
+
+  if (s === "not responding") {
+    const maxFollowups = orgSettings.notRespondingMaxFollowups || 5;
+    const intervals = orgSettings.notRespondingIntervalDays || [1, 3, 6, 10, 15];
+    const firstInterval = intervals[0] || 1;
+    lead.cadence = {
+      type: "Active_NotResponding",
+      followupCount: 0,
+      maxFollowups,
+      cadenceStartDate: new Date(),
+      lastCadenceSentAt: null,
+      nextCadenceScheduledAt: new Date(Date.now() + firstInterval * 24 * 60 * 60 * 1000),
+    };
+  } else if (s === "future leads") {
+    const dripDays = orgSettings.futureLeadsDripIntervalDays || 15;
+    lead.cadence = {
+      type: "Drip_FutureLeads",
+      followupCount: 0,
+      maxFollowups: 0,
+      cadenceStartDate: new Date(),
+      lastCadenceSentAt: null,
+      nextCadenceScheduledAt: new Date(Date.now() + dripDays * 24 * 60 * 60 * 1000),
+    };
+  } else if (s === "dnd") {
+    lead.isOptedOut = true;
+  } else if (s === "priority") {
+    lead.priorityLevel = "High";
+  }
+};
+
+// Auto-folder mapping and cadence trigger on status changes
     if (updateData.status) {
-      const s = String(updateData.status).trim().toLowerCase();
-      if (s === "not responding") {
-        lead.folder = "Not Responding";
-        const orgSettings = req.organization?.workflowSettings || {};
-        const maxFollowups = orgSettings.notRespondingMaxFollowups || 5;
-        const intervals = orgSettings.notRespondingIntervalDays || [1, 3, 6, 10, 15];
-        const firstInterval = intervals[0] || 1;
-        lead.cadence = {
-          type: "Active_NotResponding",
-          followupCount: 0,
-          maxFollowups,
-          cadenceStartDate: new Date(),
-          lastCadenceSentAt: null,
-          nextCadenceScheduledAt: new Date(Date.now() + firstInterval * 24 * 60 * 60 * 1000),
-        };
-      } else if (s === "job seeker" || s === "jobs") {
-        lead.folder = "Jobs";
-      } else if (s === "collab opportunity") {
-        lead.folder = "Collab Opportunity";
-      } else if (s === "not interested") {
-        lead.folder = "Not Interested";
-      } else if (s === "price issue") {
-        lead.folder = "Price Issue";
-      } else if (s === "irrelevant") {
-        lead.folder = "Irrelevant";
-      } else if (s === "dnd") {
-        lead.folder = "DND";
-        lead.isOptedOut = true;
-      } else if (s === "future leads") {
-        lead.folder = "Future Leads";
-        const dripDays = req.organization?.workflowSettings?.futureLeadsDripIntervalDays || 15;
-        lead.cadence = {
-          type: "Drip_FutureLeads",
-          followupCount: 0,
-          maxFollowups: 0,
-          cadenceStartDate: new Date(),
-          lastCadenceSentAt: null,
-          nextCadenceScheduledAt: new Date(Date.now() + dripDays * 24 * 60 * 60 * 1000),
-        };
-      } else if (s === "priority") {
-        lead.priorityLevel = "High";
-      } else if (s === "follow up") {
-        lead.folder = "Upcoming Followup";
-      }
+      applyStatusToLeadFolderAndCadence(lead, updateData.status, req.organization?.workflowSettings || {});
     }
 
     const previousStatus = lead.status;
@@ -1560,8 +1577,24 @@ export const updateStatusByWebhook = async (req, res) => {
       "not_interested": "Not Interested",
       "not attended": "Not Attended",
       "not_attended": "Not Attended",
+      "not responding": "Not Responding",
+      "not_responding": "Not Responding",
+      "future leads": "Future Leads",
+      "future_leads": "Future Leads",
       "price issue": "Price Issue",
       "price_issue": "Price Issue",
+      "collab opportunity": "Collab Opportunity",
+      "collab_opportunity": "Collab Opportunity",
+      "job seeker": "Job Seeker",
+      "job_seeker": "Job Seeker",
+      "jobs": "Jobs",
+      "irrelevant": "Irrelevant",
+      "installed app": "Installed App",
+      "installed_app": "Installed App",
+      "job posted": "Job Posted",
+      "job_posted": "Job Posted",
+      "priority": "Priority",
+      "dnd": "DND",
       "converted": "Converted",
     };
 
@@ -1571,8 +1604,7 @@ export const updateStatusByWebhook = async (req, res) => {
     if (!targetStatus) {
       return res.status(400).json({
         success: false,
-        message:
-          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Price Issue", "Converted".',
+        message: "Invalid status provided.",
       });
     }
 
@@ -1634,6 +1666,7 @@ export const updateStatusByWebhook = async (req, res) => {
     // 6. STRICT UPDATE GUARD: Only the status field is updated!
     // Explicitly do not modify name, phone, email, assignedTo, notes, dealValue, etc.
     lead.status = targetStatus;
+    applyStatusToLeadFolderAndCadence(lead, targetStatus, req.organization?.workflowSettings || {});
     await lead.save();
 
     // 7. Notification and Real-time Socket Dispatch

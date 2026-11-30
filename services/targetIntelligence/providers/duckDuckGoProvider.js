@@ -1,39 +1,7 @@
 import BaseSearchProvider from "./baseProvider.js";
+import { isNonCompanyDomain, isListicleOrDirectoryResult } from "../domainFilter.js";
 
 const DUCKDUCKGO_HTML_URL = "https://html.duckduckgo.com/html/";
-
-const BLOCKED_DOMAINS = new Set([
-  "duckduckgo.com",
-  "facebook.com",
-  "instagram.com",
-  "twitter.com",
-  "x.com",
-  "quora.com",
-  "reddit.com",
-  "youtube.com",
-  "linkedin.com",
-  "pinterest.com",
-  "tiktok.com",
-  "wikipedia.org",
-  "justdial.com",
-  "sulekha.com",
-  "indiamart.com",
-  "tradeindia.com",
-  "yellowpages.in",
-  "indiaonline.in",
-  "idbf.in",
-  "mychitti.net",
-  "zaubacorp.com",
-  "tofler.in",
-  "thecompanycheck.com",
-  "tracxn.com",
-  "crunchbase.com",
-  "ambitionbox.com",
-  "glassdoor.co.in",
-  "glassdoor.com",
-  "naukri.com",
-  "indeed.com",
-]);
 
 function decodeHtmlEntities(str = "") {
   return String(str)
@@ -60,15 +28,6 @@ function unwrapDuckDuckGoUrl(rawHref = "") {
     return null;
   }
   return null;
-}
-
-function isBlockedDomain(domain = "") {
-  if (!domain) return true;
-  if (BLOCKED_DOMAINS.has(domain)) return true;
-  for (const blocked of BLOCKED_DOMAINS) {
-    if (domain.endsWith(`.${blocked}`)) return true;
-  }
-  return false;
 }
 
 function getRootDomain(urlStr = "") {
@@ -112,12 +71,12 @@ export class DuckDuckGoProvider extends BaseSearchProvider {
     const timeout = setTimeout(() => controller.abort(), 9000);
 
     const loc = city && city !== "All" ? city : "India";
-    const queries = [query];
+    const queries = [`${query} "about us" OR "contact" -top -list`];
     if (/pet/i.test(`${industry || ""} ${prompt || ""}`)) {
       queries.push(`veterinary hospital pet clinic ${loc}`);
       queries.push(`pet grooming boarding daycare ${loc}`);
     } else if (industry && industry !== "All") {
-      queries.push(`${industry} company ${loc} contact email`);
+      queries.push(`${industry} company ${loc} "contact" "email" -list -top`);
     }
 
     try {
@@ -177,9 +136,9 @@ export class DuckDuckGoProvider extends BaseSearchProvider {
         if (!targetUrl) continue;
 
         const domain = getRootDomain(targetUrl);
-        if (!domain || isBlockedDomain(domain) || seenDomains.has(domain)) continue;
-        // Skip aggregator listicles ("Top 10...", "Best 15...")
-        if (/^(top|best|\d+\s+best|\d+\s+top)\b/i.test(rawTitle)) continue;
+        if (!domain || isNonCompanyDomain(domain) || seenDomains.has(domain)) continue;
+        // Skip aggregator listicles ("Top 10...", "27 SaaS Companies...", "List of...")
+        if (isListicleOrDirectoryResult(rawTitle, targetUrl)) continue;
 
         seenDomains.add(domain);
 

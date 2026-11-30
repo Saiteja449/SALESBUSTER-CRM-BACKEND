@@ -1,4 +1,5 @@
 import BaseSearchProvider from "./baseProvider.js";
+import { NON_COMPANY_DOMAINS } from "../domainFilter.js";
 
 export class TavilySearchProvider extends BaseSearchProvider {
   constructor() {
@@ -40,41 +41,12 @@ export class TavilySearchProvider extends BaseSearchProvider {
       : [];
 
     const payload = {
-      query,
+      query: `${query} "about us" OR "contact" OR "founder" -top -list -directory`,
       search_depth: "advanced",
       include_answer: false,
       max_results: maxResults,
       exclude_domains: [
-        "facebook.com",
-        "instagram.com",
-        "twitter.com",
-        "x.com",
-        "quora.com",
-        "reddit.com",
-        "youtube.com",
-        "linkedin.com",
-        "pinterest.com",
-        "tiktok.com",
-        "wikipedia.org",
-        "sulekha.com",
-        "justdial.com",
-        "indiamart.com",
-        "tradeindia.com",
-        "smergers.com",
-        "yellowpages.in",
-        "revenuebase.ai",
-        "leadiq.com",
-        "apollo.io",
-        "zoominfo.com",
-        "scribd.com",
-        "salezshark.com",
-        "gptengineer.app",
-        "lovable.dev",
-        "bytescraper.com",
-        "play.google.com",
-        "apps.apple.com",
-        "vocal.media",
-        "leadstal.com",
+        ...Array.from(NON_COMPANY_DOMAINS),
         ...extraExcluded,
       ],
     };
