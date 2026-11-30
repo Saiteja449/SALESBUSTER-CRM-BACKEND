@@ -106,6 +106,13 @@ export const NON_COMPANY_DOMAINS = new Set([
   "forbes.com",
   "bloomberg.com",
   "reuters.com",
+  "tripadvisor.com",
+  "tripadvisor.in",
+  "bookmyshow.com",
+  "cybo.com",
+  "wordpress.com",
+  "blogspot.com",
+  "fullhyderabad.com",
 ]);
 
 export function isNonCompanyDomain(domain = "") {
@@ -123,7 +130,7 @@ export function isListicleOrDirectoryResult(title = "", url = "") {
   const u = String(url || "").toLowerCase();
 
   if (
-    /^(?:top|best|list\s+of|directory\s+of|\d[\d,]*\+?\s+(?:best|top|leading|saas|it|software|fintech|pet|companies|startups|firms|agencies|providers|clinics|stores))/i.test(
+    /^(?:the\s+\d+|top|best|list\s+of|directory\s+of|\d[\d,]*\+?\s+(?:best|top|leading|saas|it|software|fintech|pet|companies|startups|firms|agencies|providers|clinics|stores))/i.test(
       t
     )
   ) {
@@ -131,7 +138,7 @@ export function isListicleOrDirectoryResult(title = "", url = "") {
   }
 
   if (
-    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|market\s+overview|market\s+20\d{2}|investment\s+trends|overview\s+in\s+20\d{2}|top\s+\d+|best\s+\d+|companies\s+list)\b/i.test(
+    /\b(?:companies\s+in|startups\s+in|firms\s+in|agencies\s+in|near\s+you\s+in|companies\s+database|b2b\s+list|to\s+know|market\s+trends|market\s+overview|market\s+20\d{2}|investment\s+trends|overview\s+in\s+20\d{2}|top\s+\d+|best\s+\d+|companies\s+list)\b/i.test(
       t
     )
   ) {

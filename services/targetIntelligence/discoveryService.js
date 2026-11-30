@@ -8,6 +8,7 @@ import SecEdgarProvider from "./providers/secEdgarProvider.js";
 import GleifProvider from "./providers/gleifProvider.js";
 import WikidataProvider from "./providers/wikidataProvider.js";
 import GooglePlacesProvider from "./providers/googlePlacesProvider.js";
+import GoogleMapsScraperProvider from "./providers/googleMapsScraperProvider.js";
 import DiffbotProvider from "./providers/diffbotProvider.js";
 import TheCompaniesApiProvider from "./providers/theCompaniesApiProvider.js";
 import GeminiSearchProvider from "./providers/geminiProvider.js";
@@ -31,11 +32,46 @@ const secEdgarProvider = new SecEdgarProvider();
 const gleifProvider = new GleifProvider();
 const wikidataProvider = new WikidataProvider();
 const googlePlacesProvider = new GooglePlacesProvider();
+const googleMapsScraperProvider = new GoogleMapsScraperProvider();
 const diffbotProvider = new DiffbotProvider();
 const theCompaniesApiProvider = new TheCompaniesApiProvider();
 const geminiProvider = new GeminiSearchProvider();
 
 export { NON_COMPANY_DOMAINS };
+
+export function deriveBrandNameFromTitleAndDomain(rawTitle = "", normDomain = "") {
+  const domainRoot = String(normDomain || "")
+    .replace(/^www\./, "")
+    .split(".")[0]
+    .replace(/[-_]+/g, " ")
+    .trim();
+  const domainBrand = domainRoot
+    ? domainRoot.replace(/\b\w/g, (c) => c.toUpperCase())
+    : "";
+
+  const parts = String(rawTitle || "")
+    .split(/\s+[-|–—:•]\s+|[|–—•]/)
+    .map((p) => p.replace(/\b(home|official website|welcome to|services|page)\b/gi, "").trim())
+    .filter(Boolean);
+
+  const isGenericPageTitle = (s = "") =>
+    /^(?:movie|movies|tickets|book|best|top|home|welcome|outdoor|about|contact|services|products)\b|\b(?:in\s+[a-z]+|near\s+you)\b/i.test(
+      s.trim()
+    );
+
+  // If the domain brand appears in one of the title segments (e.g. "Movie Tickets in Hyderabad | District"), pick that segment
+  if (domainRoot && domainRoot.length >= 3) {
+    const brandSegment = parts.find((p) => p.toLowerCase().includes(domainRoot.toLowerCase()));
+    if (brandSegment && !isGenericPageTitle(brandSegment)) {
+      return brandSegment;
+    }
+  }
+
+  const nonGeneric = parts.find((p) => !isGenericPageTitle(p) && p.length >= 2 && p.length <= 50);
+  if (nonGeneric) return nonGeneric;
+
+  return domainBrand || parts[0] || normDomain;
+}
 
 /**
  * Compute canonical prospect key based on normalized company name and domain or location
@@ -141,6 +177,12 @@ export class DiscoveryService {
         count: 0,
         durationMs: 0,
         error: googlePlacesProvider.isConfigured() ? null : "GOOGLE_PLACES_API_KEY not configured",
+      },
+      googleMapsScraper: {
+        status: googleMapsScraperProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: googleMapsScraperProvider.isConfigured() ? null : "GOOGLE_MAPS_SCRAPER_URL not configured",
       },
       diffbotKg: {
         status: diffbotProvider.isConfigured() ? "pending" : "unconfigured",
@@ -373,6 +415,21 @@ export class DiscoveryService {
       );
     }
 
+    if (googleMapsScraperProvider.isConfigured()) {
+      providerTasks.push(
+        googleMapsScraperProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "googleMapsScraper", ...res }))
+          .catch((err) => ({
+            providerKey: "googleMapsScraper",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
+
     if (theCompaniesApiProvider.isConfigured()) {
       providerTasks.push(
         theCompaniesApiProvider
@@ -450,11 +507,7 @@ export class DiscoveryService {
                 }
                 extractedDomains.add(normDomain);
 
-                const titleClean =
-                  (r.title || "")
-                    .split(/\s+[-|–—:•]\s+|[|–—•]/)[0]
-                    ?.replace(/\b(home|best|top|official website|welcome to|services|page)\b/gi, "")
-                    ?.trim() || normDomain;
+                const titleClean = deriveBrandNameFromTitleAndDomain(r.title || "", normDomain);
 
                 return {
                   companyName: titleClean,
@@ -494,6 +547,7 @@ export class DiscoveryService {
             pKey === "gleif" ||
             pKey === "wikidata" ||
             pKey === "googlePlaces" ||
+            pKey === "googleMapsScraper" ||
             pKey === "diffbotKg" ||
             pKey === "theCompaniesApi"
           ) {

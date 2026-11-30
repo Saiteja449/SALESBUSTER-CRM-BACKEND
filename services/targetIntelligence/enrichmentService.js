@@ -521,13 +521,12 @@ Return JSON:
     }
   }
 
-  // LinkedIn Data API enrichment when a LinkedIn URL is discovered and description/phone is still missing
-  if (
-    rapidApiScraperProvider.isConfigured() &&
-    result.socialLinks?.linkedin &&
-    (!result.description || !result.businessPhone)
-  ) {
-    const liData = await rapidApiScraperProvider.fetchLinkedInData(result.socialLinks.linkedin).catch(() => null);
+  // LinkedIn enrichment (RapidAPI primary, SocialCrawl fallback) when a LinkedIn URL is discovered
+  if (result.socialLinks?.linkedin && (!result.description || !result.businessPhone)) {
+    const liData = rapidApiScraperProvider.isConfigured()
+      ? await rapidApiScraperProvider.fetchLinkedInData(result.socialLinks.linkedin).catch(() => null)
+      : null;
+
     if (liData) {
       if (!result.description && (liData.description || liData.tagline || liData.summary || liData.headline)) {
         result.description = String(liData.description || liData.tagline || liData.summary || liData.headline).trim();
@@ -543,6 +542,28 @@ Return JSON:
         accessedAt: new Date().toISOString(),
         provider: "RapidAPI LinkedIn Data API",
       });
+    } else {
+      const scLi = await enrichFromSocialCrawl({ linkedin: result.socialLinks.linkedin }).catch(() => null);
+      if (scLi) {
+        if (!result.description && scLi.bio) {
+          result.description = scLi.bio;
+        }
+        if (!result.businessPhone && scLi.phone) {
+          result.businessPhone = scLi.phone;
+          result.phoneType = "business";
+          result.phoneVerificationStatus = "unknown";
+        }
+        if (!result.businessEmail && scLi.email) {
+          result.businessEmail = scLi.email;
+          result.emailVerificationStatus = "unknown";
+        }
+        result.sources.push({
+          url: result.socialLinks.linkedin,
+          field: "linkedinProfile",
+          accessedAt: new Date().toISOString(),
+          provider: "SocialCrawl LinkedIn",
+        });
+      }
     }
   }
 

@@ -1,0 +1,28 @@
+version: "3.9"
+services:
+  google-maps-scraper:
+    image: gosom/google-maps-scraper:latest
+    container_name: sb-google-maps-scraper
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    command: ["-web", "-addr", ":8080", "-data-folder", "/gmapsdata"]
+    volumes:
+      - gmaps_data:/gmapsdata
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: sb-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+
+  crawl4ai:
+    image: unclecode/crawl4ai:latest
+    container_name: sb-crawl4ai
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11235:11235"
+
+volumes:
+  gmaps_data:
