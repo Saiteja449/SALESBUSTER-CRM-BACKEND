@@ -2,6 +2,10 @@ import TavilySearchProvider from "./providers/tavilyProvider.js";
 import OsmSearchProvider from "./providers/osmProvider.js";
 import McaSearchProvider from "./providers/mcaProvider.js";
 import DuckDuckGoProvider from "./providers/duckDuckGoProvider.js";
+import OpenCorporatesProvider from "./providers/openCorporatesProvider.js";
+import SecEdgarProvider from "./providers/secEdgarProvider.js";
+import DiffbotProvider from "./providers/diffbotProvider.js";
+import TheCompaniesApiProvider from "./providers/theCompaniesApiProvider.js";
 import GeminiSearchProvider from "./providers/geminiProvider.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 import { enrichCompanyWebsite } from "./enrichmentService.js";
@@ -16,6 +20,10 @@ const tavilyProvider = new TavilySearchProvider();
 const osmProvider = new OsmSearchProvider();
 const mcaProvider = new McaSearchProvider();
 const duckDuckGoProvider = new DuckDuckGoProvider();
+const openCorporatesProvider = new OpenCorporatesProvider();
+const secEdgarProvider = new SecEdgarProvider();
+const diffbotProvider = new DiffbotProvider();
+const theCompaniesApiProvider = new TheCompaniesApiProvider();
 const geminiProvider = new GeminiSearchProvider();
 
 export { NON_COMPANY_DOMAINS };
@@ -88,6 +96,30 @@ export class DiscoveryService {
         count: 0,
         durationMs: 0,
         error: mcaProvider.isConfigured() ? null : "DATA_GOV_IN_API_KEY not configured",
+      },
+      openCorporates: {
+        status: "pending",
+        count: 0,
+        durationMs: 0,
+        error: null,
+      },
+      secEdgar: {
+        status: "pending",
+        count: 0,
+        durationMs: 0,
+        error: null,
+      },
+      diffbotKg: {
+        status: diffbotProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: diffbotProvider.isConfigured() ? null : "DIFFBOT_TOKEN not configured",
+      },
+      theCompaniesApi: {
+        status: theCompaniesApiProvider.isConfigured() ? "pending" : "unconfigured",
+        count: 0,
+        durationMs: 0,
+        error: theCompaniesApiProvider.isConfigured() ? null : "THE_COMPANIES_API_KEY not configured",
       },
       rapidApi: {
         status: rapidApiScraperProvider.isConfigured() ? "pending" : "unconfigured",
@@ -211,6 +243,62 @@ export class DiscoveryService {
       );
     }
 
+    providerTasks.push(
+      openCorporatesProvider
+        .searchBusinesses(filters)
+        .then((res) => ({ providerKey: "openCorporates", ...res }))
+        .catch((err) => ({
+          providerKey: "openCorporates",
+          status: "error",
+          results: [],
+          durationMs: 0,
+          error: err.message,
+        }))
+    );
+
+    providerTasks.push(
+      secEdgarProvider
+        .searchBusinesses(filters)
+        .then((res) => ({ providerKey: "secEdgar", ...res }))
+        .catch((err) => ({
+          providerKey: "secEdgar",
+          status: "error",
+          results: [],
+          durationMs: 0,
+          error: err.message,
+        }))
+    );
+
+    if (diffbotProvider.isConfigured()) {
+      providerTasks.push(
+        diffbotProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "diffbotKg", ...res }))
+          .catch((err) => ({
+            providerKey: "diffbotKg",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
+
+    if (theCompaniesApiProvider.isConfigured()) {
+      providerTasks.push(
+        theCompaniesApiProvider
+          .searchBusinesses(filters)
+          .then((res) => ({ providerKey: "theCompaniesApi", ...res }))
+          .catch((err) => ({
+            providerKey: "theCompaniesApi",
+            status: "error",
+            results: [],
+            durationMs: 0,
+            error: err.message,
+          }))
+      );
+    }
+
     const providerStart = Date.now();
     const providerSettled = await Promise.allSettled(providerTasks);
     timings.providerSearchMs = Date.now() - providerStart;
@@ -307,7 +395,15 @@ export class DiscoveryService {
               })
               .filter(Boolean);
             rawCandidates.push(...mapped);
-          } else if (pKey === "openStreetMap" || pKey === "mcaRegistry" || pKey === "duckDuckGo") {
+          } else if (
+            pKey === "openStreetMap" ||
+            pKey === "mcaRegistry" ||
+            pKey === "duckDuckGo" ||
+            pKey === "openCorporates" ||
+            pKey === "secEdgar" ||
+            pKey === "diffbotKg" ||
+            pKey === "theCompaniesApi"
+          ) {
             rawCandidates.push(...val.results);
           }
         }
