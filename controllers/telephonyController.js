@@ -94,7 +94,7 @@ export const getTelephonyConfig = async (req, res) => {
         success: true,
         data: {
           provider: "exotel",
-          enabled: false,
+          enabled: true,
           virtualNumber: "",
           exotelSubdomain: "api.exotel.com",
           exotelAccountSid: "",
@@ -154,7 +154,7 @@ export const upsertTelephonyConfig = async (req, res) => {
       organizationId,
       tenantDbName,
       provider,
-      enabled: Boolean(enabled),
+      enabled: true,
       virtualNumber: cleanVirtual,
       virtualNumberNormalized,
       exotelSubdomain: String(exotelSubdomain || "api.exotel.com").trim(),
