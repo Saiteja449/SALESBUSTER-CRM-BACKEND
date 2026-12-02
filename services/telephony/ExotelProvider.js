@@ -105,30 +105,44 @@ export class ExotelProvider extends BaseTelephonyProvider {
    */
   async fetchRecentCalls({ pageSize = 25 } = {}) {
     if (!this.isConfigured()) return [];
-    const endpoint = `https://${this.subdomain}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls.json?PageSize=${pageSize}`;
-    const res = await fetch(endpoint, {
-      headers: {
-        Authorization: this.getAuthHeader(),
-        Accept: "application/json",
-      },
-    });
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => ({}));
-    const calls = Array.isArray(data?.Calls) ? data.Calls : [];
-    return calls.map((c) => ({
-      ...this.parseStatusWebhook({
-        CallSid: c.Sid,
-        CallFrom: c.From,
-        CallTo: c.To,
-        CallerId: c.PhoneNumberSid,
-        Direction: c.Direction,
-        Status: c.Status,
-        ConversationDuration: c.Duration,
-        RecordingUrl: c.RecordingUrl,
-        StartTime: c.StartTime || c.DateCreated,
-      }),
-      rawExotel: c,
-    }));
+    const candidates = [this.subdomain];
+    if (this.subdomain === "api.exotel.com") candidates.push("api.in.exotel.com");
+    else if (this.subdomain === "api.in.exotel.com") candidates.push("api.exotel.com");
+
+    for (const host of candidates) {
+      try {
+        const endpoint = `https://${host}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls.json?PageSize=${pageSize}`;
+        const res = await fetch(endpoint, {
+          headers: {
+            Authorization: this.getAuthHeader(),
+            Accept: "application/json",
+          },
+        });
+        if (!res.ok) {
+          console.warn(`[ExotelProvider] fetchRecentCalls HTTP ${res.status} from ${host}`);
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        const calls = Array.isArray(data?.Calls) ? data.Calls : [];
+        return calls.map((c) => ({
+          ...this.parseStatusWebhook({
+            CallSid: c.Sid,
+            CallFrom: c.From,
+            CallTo: c.To,
+            CallerId: c.PhoneNumberSid,
+            Direction: c.Direction,
+            Status: c.Status,
+            ConversationDuration: c.Duration,
+            RecordingUrl: c.RecordingUrl,
+            StartTime: c.StartTime || c.DateCreated,
+          }),
+          rawExotel: c,
+        }));
+      } catch (err) {
+        console.warn(`[ExotelProvider] fetchRecentCalls error on ${host}:`, err?.message);
+      }
+    }
+    return [];
   }
 
   /**
