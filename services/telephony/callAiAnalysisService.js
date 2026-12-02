@@ -1,6 +1,10 @@
 import { createGeminiClient, getGeminiApiKey } from "../../configs/gemini.js";
 
-const ANALYSIS_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const MODEL_FALLBACKS = [
+  process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash",
+].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
 
 async function downloadRecordingAsBase64(recordingUrl, telephonyConfig = null) {
   if (!recordingUrl) throw new Error("Recording URL is missing.");
@@ -97,21 +101,38 @@ export async function analyzeCallRecording({
     '- "coachingTips": array of 1-2 short actionable coaching tips for the executive',
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: ANALYSIS_MODEL,
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { text: prompt },
-          { inlineData: { data: base64, mimeType } },
+  let response = null;
+  let lastErr = null;
+  for (const modelName of MODEL_FALLBACKS) {
+    try {
+      response = await ai.models.generateContent({
+        model: modelName,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { data: base64, mimeType } },
+            ],
+          },
         ],
-      },
-    ],
-    config: {
-      responseMimeType: "application/json",
-    },
-  });
+        config: {
+          responseMimeType: "application/json",
+        },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || "");
+      if (!/503|429|404|UNAVAILABLE|high demand|overloaded|not found/i.test(msg)) {
+        throw err;
+      }
+      console.warn(`[TelephonyAI] Model ${modelName} unavailable, trying fallback:`, msg.slice(0, 120));
+    }
+  }
+  if (!response) {
+    throw lastErr || new Error("All Gemini models are currently unavailable.");
+  }
 
   const text =
     typeof response?.text === "function"
