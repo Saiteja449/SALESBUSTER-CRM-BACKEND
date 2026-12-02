@@ -52,6 +52,16 @@ const userSchema = mongoose.Schema(
       type: String,
       default: "",
     },
+    department: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    callAvailability: {
+      type: String,
+      enum: ["available", "busy", "offline"],
+      default: "available",
+    },
     status: {
       type: String,
       enum: ["active", "inactive"],

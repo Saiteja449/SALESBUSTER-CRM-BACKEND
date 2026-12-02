@@ -157,6 +157,7 @@ export const checkSubscriptionActive = (req, res, next) => {
     path.startsWith("/api/auth/reset-password") ||
     path.startsWith("/api/static-chat") ||
     path.startsWith("/api/whatsapp/cloud/webhook") ||
+    path.startsWith("/api/telephony/webhooks") ||
     path.startsWith("/api/meta/webhook") ||
     path.startsWith("/api/webhooks/meta") ||
     path.startsWith("/api/leads/webhook/status") ||

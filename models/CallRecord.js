@@ -83,6 +83,34 @@ const callRecordSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       default: null,
     },
+    provider: {
+      type: String,
+      default: "",
+      index: true,
+    },
+    virtualNumber: {
+      type: String,
+      default: "",
+    },
+    providerCallId: {
+      type: String,
+      default: "",
+      index: true,
+    },
+    ivrSelection: {
+      digit: { type: String, default: "" },
+      label: { type: String, default: "" },
+      department: { type: String, default: "" },
+      routingStrategy: { type: String, default: "" },
+      routedToBackup: { type: Boolean, default: false },
+    },
+    aiAnalysis: {
+      summary: { type: String, default: "" },
+      sentiment: { type: String, default: "" },
+      objections: { type: [String], default: [] },
+      performanceScore: { type: Number, default: null },
+      analyzedAt: { type: Date, default: null },
+    },
     metadata: {
       type: mongoose.Schema.Types.Mixed,
       default: {},

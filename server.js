@@ -43,6 +43,9 @@ import instagramRoutes from "./routes/instagramRoutes.js";
 import marketingRoiRoutes from "./routes/marketingRoiRoutes.js";
 import cashfreeRoutes from "./routes/cashfreeRoutes.js";
 import developerRoutes from "./routes/developerRoutes.js";
+import telephonyRoutes from "./routes/telephonyRoutes.js";
+import telephonyWebhookRoutes from "./routes/telephonyWebhookRoutes.js";
+import ivrRoutes from "./routes/ivrRoutes.js";
 import apiActivityLogger from "./middleware/apiActivityLogger.js";
 import { recordApiActivityLog } from "./services/telemetryService.js";
 
@@ -81,14 +84,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Middlewares
-app.use(
-  helmet({
-    contentSecurityPolicy: false,
-    crossOriginEmbedderPolicy: false,
-    crossOriginResourcePolicy: { policy: "cross-origin" },
-  })
-);
-app.use(cors(corsOptions));
+// app.use(
+//   helmet({
+//     contentSecurityPolicy: false,
+//     crossOriginEmbedderPolicy: false,
+//     crossOriginResourcePolicy: { policy: "cross-origin" },
+//   })
+// );
+// app.use(cors(corsOptions));
 app.use(apiLimiter);
 
 app.use(
@@ -138,6 +141,9 @@ app.use("/api/target-intelligence", targetIntelligenceRoutes);
 app.use("/api/showcase-services", showcaseServiceRoutes);
 app.use("/api/instagram", instagramRoutes);
 app.use("/api/marketing-roi", marketingRoiRoutes);
+app.use("/api/telephony/webhooks", telephonyWebhookRoutes);
+app.use("/api/telephony", telephonyRoutes);
+app.use("/api/ivr", ivrRoutes);
 app.use("/api/payment/cashfree", cashfreeRoutes);
 app.use("/api/s", shortUrlRoutes);
 app.use("/api/app-guide-video", appGuideVideoRoutes);

@@ -335,6 +335,16 @@ const organizationSchema = new mongoose.Schema(
         default: false,
         index: true,
       },
+      cloudTelephony: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
+      ivrSystem: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
     },
     addonEntitlements: [
       {

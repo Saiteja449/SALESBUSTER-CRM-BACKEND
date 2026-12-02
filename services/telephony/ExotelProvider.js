@@ -1,0 +1,177 @@
+import BaseTelephonyProvider from "./BaseTelephonyProvider.js";
+
+function normalizeIndianPhone(phone = "") {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.length === 10) return `0${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `0${digits.slice(2)}`;
+  return String(phone).trim();
+}
+
+function mapExotelStatus(rawStatus = "") {
+  const s = String(rawStatus || "").toLowerCase().trim();
+  if (s === "completed" || s === "answered") return "connected";
+  if (s === "busy" || s === "no-answer" || s === "noanswer") return "missed";
+  if (s === "failed" || s === "canceled" || s === "cancelled") return "not-connected";
+  return "missed";
+}
+
+export class ExotelProvider extends BaseTelephonyProvider {
+  constructor(config = {}) {
+    super("exotel");
+    this.subdomain = (config.exotelSubdomain || process.env.EXOTEL_SUBDOMAIN || "api.exotel.com").trim();
+    this.accountSid = (config.exotelAccountSid || process.env.EXOTEL_ACCOUNT_SID || "").trim();
+    this.apiKey = (config.exotelApiKey || process.env.EXOTEL_API_KEY || "").trim();
+    this.apiToken = (config.exotelApiToken || process.env.EXOTEL_API_TOKEN || "").trim();
+  }
+
+  isConfigured() {
+    return Boolean(this.accountSid && this.apiKey && this.apiToken);
+  }
+
+  getAuthHeader() {
+    const token = Buffer.from(`${this.apiKey}:${this.apiToken}`).toString("base64");
+    return `Basic ${token}`;
+  }
+
+  /**
+   * Two-legged Click-to-Call with number masking:
+   * Exotel dials From (Executive) first, then bridges To (Customer),
+   * displaying CallerId (Organization's Exophone virtual number) to both parties.
+   */
+  async initiateClickToCall({
+    fromExecutivePhone,
+    toCustomerPhone,
+    virtualNumber,
+    statusCallbackUrl,
+    customField = "",
+    record = true,
+  }) {
+    if (!this.isConfigured()) {
+      throw new Error("Exotel credentials (Account SID, API Key, API Token) are not configured.");
+    }
+
+    const from = normalizeIndianPhone(fromExecutivePhone);
+    const to = normalizeIndianPhone(toCustomerPhone);
+    const callerId = String(virtualNumber || "").trim();
+
+    if (!from || !to || !callerId) {
+      throw new Error("Executive phone, customer phone, and virtual number are required for Click-to-Call.");
+    }
+
+    const endpoint = `https://${this.subdomain}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls/connect.json`;
+    const body = new URLSearchParams({
+      From: from,
+      To: to,
+      CallerId: callerId,
+      CallType: "trans",
+      Record: record ? "true" : "false",
+    });
+
+    if (statusCallbackUrl) {
+      body.set("StatusCallback", statusCallbackUrl);
+    }
+    if (customField) {
+      body.set("CustomField", String(customField).slice(0, 250));
+    }
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: this.getAuthHeader(),
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: body.toString(),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.RestException?.Message || data?.message || `Exotel API error (${res.status})`;
+      throw new Error(msg);
+    }
+
+    const call = data?.Call || data;
+    return {
+      provider: "exotel",
+      providerCallId: call?.Sid || call?.CallSid || "",
+      status: call?.Status || "queued",
+      raw: data,
+    };
+  }
+
+  /**
+   * Parses Exotel Passthru / Inbound call webhook (GET query or POST body)
+   */
+  parseInboundWebhook(payload = {}, query = {}) {
+    const src = { ...query, ...payload };
+    return {
+      provider: "exotel",
+      providerCallId: String(src.CallSid || src.CallUUID || "").trim(),
+      fromNumber: String(src.CallFrom || src.From || "").trim(),
+      virtualNumber: String(src.CallTo || src.To || "").trim(),
+      digits: String(src.digits || src.Digits || "").replace(/["']/g, "").trim(),
+      direction: String(src.Direction || "incoming").toLowerCase(),
+      customField: String(src.CustomField || "").trim(),
+      raw: src,
+    };
+  }
+
+  /**
+   * Parses Exotel StatusCallback / CDR webhook
+   */
+  parseStatusWebhook(payload = {}, query = {}) {
+    const src = { ...query, ...payload };
+    const directionRaw = String(src.Direction || src.CallType || "incoming").toLowerCase();
+    const mappedStatus = mapExotelStatus(src.Status || src.CallStatus);
+    const callType =
+      mappedStatus === "missed" && !directionRaw.includes("out")
+        ? "missed"
+        : directionRaw.includes("out")
+        ? "outgoing"
+        : "incoming";
+
+    return {
+      provider: "exotel",
+      providerCallId: String(src.CallSid || src.CallUUID || "").trim(),
+      fromNumber: String(src.CallFrom || src.From || "").trim(),
+      toNumber: String(src.CallTo || src.To || "").trim(),
+      dialWhomNumber: String(src.DialWhomNumber || "").trim(),
+      virtualNumber: String(src.CallTo || src.CallerId || "").trim(),
+      callType,
+      callStatus: mappedStatus,
+      duration: parseInt(src.ConversationDuration || src.DialCallDuration || src.Duration || "0", 10) || 0,
+      recordingUrl: src.RecordingUrl ? String(src.RecordingUrl).trim() : null,
+      digits: String(src.digits || src.Digits || "").replace(/["']/g, "").trim(),
+      customField: String(src.CustomField || "").trim(),
+      calledAt: src.StartTime ? new Date(src.StartTime) : new Date(),
+      raw: src,
+    };
+  }
+
+  /**
+   * Formats Exotel-compatible JSON routing response for Passthru / Connect applets
+   */
+  buildPassthruResponse({
+    action = "connect",
+    targetPhones = [],
+    greetingText = "",
+    digitsSelected = "",
+    routedToBackup = false,
+    meta = {},
+  }) {
+    return {
+      status: action === "reject" ? 404 : 200,
+      provider: "exotel",
+      action,
+      destination: targetPhones[0] || "",
+      destination_numbers: targetPhones,
+      greeting: greetingText || undefined,
+      digits: digitsSelected || undefined,
+      routedToBackup,
+      ...meta,
+    };
+  }
+}
+
+export default ExotelProvider;

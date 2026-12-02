@@ -29,6 +29,9 @@ import TargetContact from "../models/TargetContact.js";
 import TargetList from "../models/TargetList.js";
 import ProviderUsage from "../models/ProviderUsage.js";
 import CallRecord from "../models/CallRecord.js";
+import TelephonyConfig, { telephonyConfigSchema } from "../models/TelephonyConfig.js";
+import IvrConfig, { ivrConfigSchema } from "../models/IvrConfig.js";
+import Team, { teamSchema } from "../models/Team.js";
 import Organization, { organizationSchema } from "../models/Organization.js";
 import AuthUser, { authUserSchema } from "../models/AuthUser.js";
 import AppRelease, { appReleaseSchema } from "../models/AppRelease.js";
@@ -127,6 +130,9 @@ export const getMasterModels = () => {
     UserSession:
       masterDb.models.UserSession ||
       masterDb.model("UserSession", userSessionSchema),
+    TelephonyConfig:
+      masterDb.models.TelephonyConfig ||
+      masterDb.model("TelephonyConfig", telephonyConfigSchema),
     SystemSettings:
       masterDb.models.SystemSettings ||
       masterDb.model("SystemSettings", SystemSettings.schema),
@@ -244,6 +250,12 @@ export const getTenantModels = (tenantDbName) => {
     CallRecord:
       db.models.CallRecord ||
       db.model("CallRecord", CallRecord.schema),
+    IvrConfig:
+      db.models.IvrConfig ||
+      db.model("IvrConfig", ivrConfigSchema),
+    Team:
+      db.models.Team ||
+      db.model("Team", teamSchema),
     MarketingCampaign:
       db.models.MarketingCampaign ||
       db.model("MarketingCampaign", marketingCampaignSchema),

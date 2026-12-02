@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
 const PRIMARY_MODEL = process.env.CARD_VISION_MODEL || "gemini-3.5-flash-lite";
-const FALLBACK_MODEL = "gemini-2.5-flash";
+const FALLBACK_MODEL = "gemini-3.8-flash";
 
 /**
  * Extracts structured contact & company details from a business card image using Gemini Multimodal Vision.

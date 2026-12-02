@@ -1,0 +1,29 @@
+import express from "express";
+import { protect } from "../middleware/authMiddleware.js";
+import { requireAddon } from "../middleware/addonMiddleware.js";
+import {
+  clickToCall,
+  getCallHistory,
+  getTelephonyConfig,
+  upsertTelephonyConfig,
+  getTeams,
+  createTeam,
+  deleteTeam,
+  updateMyAvailability,
+} from "../controllers/telephonyController.js";
+
+const router = express.Router();
+
+router.use(protect);
+router.use(requireAddon("cloudTelephony"));
+
+router.post("/call", clickToCall);
+router.get("/calls", getCallHistory);
+router.get("/config", getTelephonyConfig);
+router.put("/config", upsertTelephonyConfig);
+router.get("/teams", getTeams);
+router.post("/teams", createTeam);
+router.delete("/teams/:id", deleteTeam);
+router.patch("/availability", updateMyAvailability);
+
+export default router;

@@ -344,6 +344,8 @@ export const isOrganizationAddonActive = (org, addonId, now = new Date()) => {
     target_intelligence: "targetIntelligence",
     instagram_automation: "instagramAutomation",
     marketing_roi: "marketingRoi",
+    cloud_telephony: "cloudTelephony",
+    ivr_system: "ivrSystem",
   }[addonId] || addonId;
   return Boolean(org?.addons?.[legacyKey] ||
     (addonId === "whatsapp_campaigns" && org?.hasWhatsAppCampaignsAddon) ||
@@ -357,6 +359,8 @@ const setOrganizationAddon = (org, addonId, enabled) => {
     target_intelligence: "targetIntelligence",
     instagram_automation: "instagramAutomation",
     marketing_roi: "marketingRoi",
+    cloud_telephony: "cloudTelephony",
+    ivr_system: "ivrSystem",
   }[addonId] || addonId;
   org.addons = org.addons || {};
   org.addons[key] = enabled;
