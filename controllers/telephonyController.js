@@ -38,8 +38,12 @@ export const clickToCall = async (req, res) => {
 export const getCallHistory = async (req, res) => {
   try {
     const organizationId = req.organization?._id || req.user?.organizationId;
-    if (String(req.query.sync || "") === "1" || String(req.query.sync || "") === "true") {
-      await syncExotelCalls({ organizationId, tenantModels: req.tenantModels }).catch(() => {});
+    let syncInfo = null;
+    if (String(req.query.sync || "") !== "0") {
+      syncInfo = await syncExotelCalls({ organizationId, tenantModels: req.tenantModels }).catch((e) => ({
+        synced: 0,
+        error: e?.message,
+      }));
     }
     const { CallRecord } = req.tenantModels;
     const {
@@ -81,6 +85,7 @@ export const getCallHistory = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: items,
+      syncInfo,
       pagination: { page: pageNum, limit: pageSize, total, pages: Math.ceil(total / pageSize) },
     });
   } catch (err) {
