@@ -424,6 +424,42 @@ export const adminAssignVirtualNumber = async (req, res) => {
   }
 };
 
+export const streamCallRecording = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { CallRecord } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
+
+    const callRecord = await CallRecord.findById(req.params.id).lean();
+    if (!callRecord?.recordingUrl) {
+      return res.status(404).json({ success: false, message: "Recording not found." });
+    }
+
+    const headers = { Accept: "audio/*,*/*" };
+    if (/exotel\.com/i.test(callRecord.recordingUrl)) {
+      const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+      const key = cfg?.exotelApiKey || process.env.EXOTEL_API_KEY || "";
+      const token = cfg?.exotelApiToken || process.env.EXOTEL_API_TOKEN || "";
+      if (key && token) {
+        headers.Authorization = `Basic ${Buffer.from(`${key}:${token}`).toString("base64")}`;
+      }
+    }
+
+    const upstream = await fetch(callRecord.recordingUrl, { headers });
+    if (!upstream.ok) {
+      return res.status(502).json({ success: false, message: `Upstream recording error (${upstream.status})` });
+    }
+
+    const contentType = upstream.headers.get("content-type") || "audio/mpeg";
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Content-Length", buf.length);
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load recording" });
+  }
+};
+
 export const analyzeCallRecord = async (req, res) => {
   try {
     const organizationId = req.organization?._id || req.user?.organizationId;

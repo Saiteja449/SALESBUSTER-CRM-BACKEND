@@ -151,7 +151,7 @@ export class ExotelProvider extends BaseTelephonyProvider {
               Direction: c.Direction,
               Status: c.Status,
               ConversationDuration: c.Duration ?? c.ConversationDuration,
-              RecordingUrl: c.RecordingUrl,
+              RecordingUrl: c.RecordingUrl || (Array.isArray(c.Recordings) ? c.Recordings[0]?.Url : "") || "",
               StartTime: c.StartTime || c.DateCreated,
             }),
             rawExotel: c,

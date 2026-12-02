@@ -252,36 +252,52 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
     }
   }
 
-  // 2. Core Cloud Telephony direct routing: Lead Owner -> Fallback Executive -> Any Active Exec
+  // 2. Core Cloud Telephony Sequential Hunt: Lead Owner -> Fallback Executive -> Available Active Execs
   // Never route an inbound call back to the caller's own phone number
   const callerLast10 = normalizeLast10(parsed.fromNumber);
-  const isNotCaller = (u) => Boolean(u?.phone) && normalizeLast10(u.phone) !== callerLast10;
+  const huntExecs = [];
+  const seenPhones = new Set();
 
-  let targetExec = null;
+  const pushIfEligible = (u) => {
+    if (!u?.phone) return;
+    if (String(u.callAvailability || "available") === "offline") return;
+    const p10 = normalizeLast10(u.phone);
+    if (!p10 || p10 === callerLast10 || seenPhones.has(p10)) return;
+    seenPhones.add(p10);
+    huntExecs.push(u);
+  };
+
   if (lead?.assignedTo) {
     const owner = await User.findOne({ _id: lead.assignedTo, status: "active", phone: { $ne: "" } }).lean();
-    if (isNotCaller(owner)) targetExec = owner;
+    pushIfEligible(owner);
   }
-  if (!targetExec && config.fallbackExecutiveId) {
+  if (config.fallbackExecutiveId) {
     const fb = await User.findOne({ _id: config.fallbackExecutiveId, status: "active", phone: { $ne: "" } }).lean();
-    if (isNotCaller(fb)) targetExec = fb;
-  }
-  if (!targetExec) {
-    const activeUsers = await User.find({ status: "active", phone: { $ne: "" } }).lean();
-    targetExec = activeUsers.find(isNotCaller) || null;
+    pushIfEligible(fb);
   }
 
+  const activeUsers = await User.find({ status: "active", phone: { $ne: "" } }).lean();
+  const sortedActive = [...activeUsers].sort((a, b) => {
+    const aAvail = (a.callAvailability || "available") === "available" ? 0 : 1;
+    const bAvail = (b.callAvailability || "available") === "available" ? 0 : 1;
+    return aAvail - bAvail;
+  });
+  for (const u of sortedActive) {
+    pushIfEligible(u);
+  }
+
+  const primaryExec = huntExecs[0] || null;
   if (!lead && parsed.fromNumber) {
-    lead = await findOrCreateLeadByPhone(Lead, parsed.fromNumber, targetExec);
+    lead = await findOrCreateLeadByPhone(Lead, parsed.fromNumber, primaryExec);
   }
 
   return provider.buildPassthruResponse({
-    action: targetExec ? "connect" : "reject",
-    targetPhones: targetExec?.phone ? [targetExec.phone] : [],
+    action: huntExecs.length > 0 ? "connect" : "reject",
+    targetPhones: huntExecs.map((u) => u.phone),
     meta: {
       leadId: lead?._id ? String(lead._id) : null,
       leadName: lead?.name || null,
-      executiveId: targetExec?._id ? String(targetExec._id) : null,
+      executiveId: primaryExec?._id ? String(primaryExec._id) : null,
     },
   });
 }

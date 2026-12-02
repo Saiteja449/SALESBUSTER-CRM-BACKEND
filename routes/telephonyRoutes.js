@@ -14,6 +14,7 @@ import {
   adminAssignVirtualNumber,
   analyzeCallRecord,
   getExecutiveCallPerformance,
+  streamCallRecording,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -23,6 +24,7 @@ router.use(requireAddon("cloudTelephony"));
 
 router.post("/call", clickToCall);
 router.get("/calls", getCallHistory);
+router.get("/calls/:id/recording", streamCallRecording);
 router.post("/calls/:id/analyze", analyzeCallRecord);
 router.get("/performance", getExecutiveCallPerformance);
 router.get("/config", getTelephonyConfig);
