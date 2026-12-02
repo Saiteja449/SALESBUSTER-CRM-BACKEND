@@ -126,12 +126,16 @@ export class ExotelProvider extends BaseTelephonyProvider {
         const calls = Array.isArray(data?.Calls) ? data.Calls : [];
         return calls.map((item) => {
           const c = item?.Call || item;
+          const virtualNum = c.PhoneNumber || c.PhoneNumberSid || c.CallerId || "";
+          const toNum = c.To || c.CallTo || "";
+          const dialWhom = toNum && virtualNum && toNum !== virtualNum ? toNum : "";
           return {
             ...this.parseStatusWebhook({
               CallSid: c.Sid || c.CallSid,
               CallFrom: c.From || c.CallFrom,
-              CallTo: c.To || c.CallTo,
-              CallerId: c.PhoneNumberSid || c.CallerId,
+              CallTo: virtualNum || toNum,
+              DialWhomNumber: dialWhom,
+              CallerId: virtualNum,
               Direction: c.Direction,
               Status: c.Status,
               ConversationDuration: c.Duration ?? c.ConversationDuration,

@@ -441,7 +441,8 @@ export async function syncExotelCalls({ organizationId, tenantModels }) {
       payload: {
         CallSid: call.providerCallId,
         CallFrom: call.fromNumber,
-        CallTo: call.toNumber || config.virtualNumber,
+        CallTo: config.virtualNumber || call.virtualNumber || call.toNumber,
+        DialWhomNumber: call.dialWhomNumber || "",
         CallerId: config.virtualNumber,
         Direction: call.callType === "outgoing" ? "outbound-api" : "incoming",
         Status: call.callStatus === "connected" ? "completed" : call.callStatus === "missed" ? "no-answer" : "failed",
@@ -450,7 +451,10 @@ export async function syncExotelCalls({ organizationId, tenantModels }) {
         StartTime: call.calledAt,
         CustomField: JSON.stringify({ orgId: String(organizationId) }),
       },
-    }).catch(() => null);
+    }).catch((err) => {
+      console.error("[syncExotelCalls] handleStatusCallWebhook error:", err?.message);
+      return null;
+    });
     synced++;
   }
 
