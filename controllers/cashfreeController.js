@@ -57,6 +57,18 @@ export const CASHFREE_PRICING_CATALOG = {
       currency: "INR",
       title: "Marketing ROI Analytics Add-on",
     },
+    cloud_telephony: {
+      quarterlyAmount: 2997,
+      yearlyAmount: 11988,
+      currency: "INR",
+      title: "Cloud Telephony (Exotel) Add-on",
+    },
+    ivr_system: {
+      quarterlyAmount: 1497,
+      yearlyAmount: 5988,
+      currency: "INR",
+      title: "IVR System Add-on",
+    },
   },
   subscription: {
     starter: {
