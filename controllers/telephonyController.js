@@ -271,6 +271,12 @@ export const inboundWebhook = async (req, res) => {
       payload: req.body || {},
       query: req.query || {},
     });
+    if (String(req.query?.format || "").toLowerCase() === "text") {
+      const numbers = Array.isArray(result.destination_numbers)
+        ? result.destination_numbers.filter(Boolean).join(",")
+        : result.destination || "";
+      return res.status(numbers ? 200 : 404).type("text/plain").send(numbers);
+    }
     return res.status(result.status || 200).json(result);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
