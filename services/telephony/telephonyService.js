@@ -51,17 +51,23 @@ export async function resolveOrgAndTenantByVirtualNumber(virtualNumber) {
 
   const { TelephonyConfig, Organization } = getMasterModels();
   const config = await TelephonyConfig.findOne({
-    enabled: true,
+    enabled: { $ne: false },
     $or: [
       { virtualNumberNormalized: last10 },
       { virtualNumber: { $regex: `${last10}$` } },
     ],
   }).lean();
 
-  if (!config) return null;
+  if (!config) {
+    console.warn(`[TelephonyLookup] No TelephonyConfig matched last10=${last10}`);
+    return null;
+  }
 
   const org = await Organization.findById(config.organizationId).lean();
-  if (!org) return null;
+  if (!org) {
+    console.warn(`[TelephonyLookup] Organization ${config.organizationId} not found`);
+    return null;
+  }
 
   const tenantModels = getTenantModels(config.tenantDbName || org.tenantDbName);
   return { config, org, tenantModels };
@@ -247,15 +253,22 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
   }
 
   // 2. Core Cloud Telephony direct routing: Lead Owner -> Fallback Executive -> Any Active Exec
+  // Never route an inbound call back to the caller's own phone number
+  const callerLast10 = normalizeLast10(parsed.fromNumber);
+  const isNotCaller = (u) => Boolean(u?.phone) && normalizeLast10(u.phone) !== callerLast10;
+
   let targetExec = null;
   if (lead?.assignedTo) {
-    targetExec = await User.findOne({ _id: lead.assignedTo, status: "active", phone: { $ne: "" } }).lean();
+    const owner = await User.findOne({ _id: lead.assignedTo, status: "active", phone: { $ne: "" } }).lean();
+    if (isNotCaller(owner)) targetExec = owner;
   }
   if (!targetExec && config.fallbackExecutiveId) {
-    targetExec = await User.findOne({ _id: config.fallbackExecutiveId, status: "active", phone: { $ne: "" } }).lean();
+    const fb = await User.findOne({ _id: config.fallbackExecutiveId, status: "active", phone: { $ne: "" } }).lean();
+    if (isNotCaller(fb)) targetExec = fb;
   }
   if (!targetExec) {
-    targetExec = await User.findOne({ status: "active", phone: { $ne: "" } }).lean();
+    const activeUsers = await User.find({ status: "active", phone: { $ne: "" } }).lean();
+    targetExec = activeUsers.find(isNotCaller) || null;
   }
 
   if (!lead && parsed.fromNumber) {
