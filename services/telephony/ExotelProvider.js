@@ -205,7 +205,9 @@ export class ExotelProvider extends BaseTelephonyProvider {
       callType,
       callStatus: mappedStatus,
       duration: parseInt(src.ConversationDuration || src.DialCallDuration || src.Duration || "0", 10) || 0,
-      recordingUrl: src.RecordingUrl ? String(src.RecordingUrl).trim() : null,
+      recordingUrl: (src.RecordingUrl || src.PreSignedRecordingUrl)
+        ? String(src.RecordingUrl || src.PreSignedRecordingUrl).trim()
+        : null,
       digits: String(src.digits || src.Digits || "").replace(/["']/g, "").trim(),
       customField: String(src.CustomField || "").trim(),
       calledAt: src.StartTime ? new Date(src.StartTime) : new Date(),
