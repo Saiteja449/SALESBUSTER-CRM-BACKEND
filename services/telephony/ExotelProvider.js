@@ -124,20 +124,23 @@ export class ExotelProvider extends BaseTelephonyProvider {
         }
         const data = await res.json().catch(() => ({}));
         const calls = Array.isArray(data?.Calls) ? data.Calls : [];
-        return calls.map((c) => ({
-          ...this.parseStatusWebhook({
-            CallSid: c.Sid,
-            CallFrom: c.From,
-            CallTo: c.To,
-            CallerId: c.PhoneNumberSid,
-            Direction: c.Direction,
-            Status: c.Status,
-            ConversationDuration: c.Duration,
-            RecordingUrl: c.RecordingUrl,
-            StartTime: c.StartTime || c.DateCreated,
-          }),
-          rawExotel: c,
-        }));
+        return calls.map((item) => {
+          const c = item?.Call || item;
+          return {
+            ...this.parseStatusWebhook({
+              CallSid: c.Sid || c.CallSid,
+              CallFrom: c.From || c.CallFrom,
+              CallTo: c.To || c.CallTo,
+              CallerId: c.PhoneNumberSid || c.CallerId,
+              Direction: c.Direction,
+              Status: c.Status,
+              ConversationDuration: c.Duration ?? c.ConversationDuration,
+              RecordingUrl: c.RecordingUrl,
+              StartTime: c.StartTime || c.DateCreated,
+            }),
+            rawExotel: c,
+          };
+        });
       } catch (err) {
         console.warn(`[ExotelProvider] fetchRecentCalls error on ${host}:`, err?.message);
       }

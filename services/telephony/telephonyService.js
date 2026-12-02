@@ -431,6 +431,7 @@ export async function syncExotelCalls({ organizationId, tenantModels }) {
   }
 
   const recentCalls = await provider.fetchRecentCalls({ pageSize: 25 }).catch(() => []);
+  console.log(`[syncExotelCalls] org=${organizationId} fetched=${recentCalls.length}`);
   let synced = 0;
 
   for (const call of recentCalls) {
