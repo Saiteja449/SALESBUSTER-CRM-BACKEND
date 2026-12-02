@@ -5,6 +5,7 @@ import {
   handleStatusCallWebhook,
   syncExotelCalls,
 } from "../services/telephony/telephonyService.js";
+import { analyzeCallRecording } from "../services/telephony/callAiAnalysisService.js";
 
 function maskSecret(val = "") {
   const s = String(val || "").trim();
@@ -318,9 +319,22 @@ export const inboundWebhook = async (req, res) => {
       query: req.query || {},
     });
     if (String(req.query?.format || "").toLowerCase() === "text") {
-      const numbers = Array.isArray(result.destination_numbers)
-        ? result.destination_numbers.filter(Boolean).join(",")
-        : result.destination || "";
+      const rawList = Array.isArray(result.destination_numbers)
+        ? result.destination_numbers.filter(Boolean)
+        : result.destination
+        ? [result.destination]
+        : [];
+      const numbers = rawList
+        .map((n) => {
+          const digits = String(n).replace(/\D/g, "");
+          if (digits.length === 10) return `0${digits}`;
+          if (digits.length === 12 && digits.startsWith("91")) return `0${digits.slice(2)}`;
+          return String(n).trim();
+        })
+        .join(",");
+      console.log(
+        `[ExotelInbound] from=${req.query?.CallFrom || req.body?.CallFrom || ""} to=${req.query?.CallTo || req.body?.CallTo || ""} -> ${numbers || "NONE"}`
+      );
       return res.status(numbers ? 200 : 404).type("text/plain").send(numbers);
     }
     return res.status(result.status || 200).json(result);
@@ -407,6 +421,86 @@ export const adminAssignVirtualNumber = async (req, res) => {
     return res.status(200).json({ success: true, message: "Organization telephony updated." });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || "Failed to assign virtual number" });
+  }
+};
+
+export const analyzeCallRecord = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { CallRecord } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
+
+    const callRecord = await CallRecord.findById(req.params.id).lean();
+    if (!callRecord) {
+      return res.status(404).json({ success: false, message: "Call record not found." });
+    }
+    if (!callRecord.recordingUrl) {
+      return res.status(400).json({ success: false, message: "This call has no recording URL to analyze." });
+    }
+
+    const telephonyConfig = await TelephonyConfig.findOne({ organizationId }).lean();
+    const aiAnalysis = await analyzeCallRecording({
+      callRecord,
+      organization: req.organization,
+      telephonyConfig,
+      CallRecordModel: CallRecord,
+    });
+
+    return res.status(200).json({ success: true, data: aiAnalysis });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "AI call analysis failed" });
+  }
+};
+
+export const getExecutiveCallPerformance = async (req, res) => {
+  try {
+    const { CallRecord } = req.tenantModels;
+    const rows = await CallRecord.aggregate([
+      { $match: { "aiAnalysis.analyzedAt": { $ne: null } } },
+      {
+        $group: {
+          _id: { salespersonId: "$salespersonId", salespersonName: "$salespersonName" },
+          analyzedCalls: { $sum: 1 },
+          avgScore: { $avg: "$aiAnalysis.performanceScore" },
+          positiveCount: {
+            $sum: { $cond: [{ $eq: ["$aiAnalysis.sentiment", "positive"] }, 1, 0] },
+          },
+          neutralCount: {
+            $sum: { $cond: [{ $eq: ["$aiAnalysis.sentiment", "neutral"] }, 1, 0] },
+          },
+          negativeCount: {
+            $sum: { $cond: [{ $eq: ["$aiAnalysis.sentiment", "negative"] }, 1, 0] },
+          },
+          allObjections: { $push: "$aiAnalysis.objections" },
+        },
+      },
+      { $sort: { avgScore: -1 } },
+    ]);
+
+    const data = rows.map((r) => {
+      const flatObj = (r.allObjections || []).flat().filter(Boolean);
+      const counts = new Map();
+      for (const o of flatObj) counts.set(o, (counts.get(o) || 0) + 1);
+      const topObjections = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([text]) => text);
+
+      return {
+        salespersonId: r._id.salespersonId,
+        salespersonName: r._id.salespersonName || "Unassigned",
+        analyzedCalls: r.analyzedCalls,
+        avgScore: Math.round(r.avgScore || 0),
+        positiveCount: r.positiveCount,
+        neutralCount: r.neutralCount,
+        negativeCount: r.negativeCount,
+        topObjections,
+      };
+    });
+
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load executive call performance" });
   }
 };
 

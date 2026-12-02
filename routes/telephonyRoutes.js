@@ -12,6 +12,8 @@ import {
   updateMyAvailability,
   adminListTelephonyOrgs,
   adminAssignVirtualNumber,
+  analyzeCallRecord,
+  getExecutiveCallPerformance,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -21,6 +23,8 @@ router.use(requireAddon("cloudTelephony"));
 
 router.post("/call", clickToCall);
 router.get("/calls", getCallHistory);
+router.post("/calls/:id/analyze", analyzeCallRecord);
+router.get("/performance", getExecutiveCallPerformance);
 router.get("/config", getTelephonyConfig);
 router.put("/config", upsertTelephonyConfig);
 router.get("/teams", getTeams);

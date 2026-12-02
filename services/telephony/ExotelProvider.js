@@ -59,7 +59,6 @@ export class ExotelProvider extends BaseTelephonyProvider {
       throw new Error("Executive phone, customer phone, and virtual number are required for Click-to-Call.");
     }
 
-    const endpoint = `https://${this.subdomain}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls/connect.json`;
     const body = new URLSearchParams({
       From: from,
       To: to,
@@ -75,29 +74,42 @@ export class ExotelProvider extends BaseTelephonyProvider {
       body.set("CustomField", String(customField).slice(0, 250));
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: this.getAuthHeader(),
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: body.toString(),
-    });
+    const hosts = [this.subdomain];
+    if (this.subdomain === "api.exotel.com") hosts.push("api.in.exotel.com");
+    else if (this.subdomain === "api.in.exotel.com") hosts.push("api.exotel.com");
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.RestException?.Message || data?.message || `Exotel API error (${res.status})`;
-      throw new Error(msg);
+    let lastError = "Exotel API error";
+    for (const host of hosts) {
+      const endpoint = `https://${host}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls/connect.json`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: this.getAuthHeader(),
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: body.toString(),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const call = data?.Call || data;
+        return {
+          provider: "exotel",
+          providerCallId: call?.Sid || call?.CallSid || "",
+          status: call?.Status || "queued",
+          raw: data,
+        };
+      }
+
+      lastError = data?.RestException?.Message || data?.message || `Exotel API error (${res.status})`;
+      console.warn(`[ExotelProvider] initiateClickToCall failed on ${host}:`, lastError);
+      if (res.status !== 401 && res.status !== 404) {
+        break;
+      }
     }
 
-    const call = data?.Call || data;
-    return {
-      provider: "exotel",
-      providerCallId: call?.Sid || call?.CallSid || "",
-      status: call?.Status || "queued",
-      raw: data,
-    };
+    throw new Error(lastError);
   }
 
   /**

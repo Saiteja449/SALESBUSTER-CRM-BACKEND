@@ -109,6 +109,7 @@ const callRecordSchema = new mongoose.Schema(
       sentiment: { type: String, default: "" },
       objections: { type: [String], default: [] },
       performanceScore: { type: Number, default: null },
+      coachingTips: { type: [String], default: [] },
       analyzedAt: { type: Date, default: null },
     },
     metadata: {

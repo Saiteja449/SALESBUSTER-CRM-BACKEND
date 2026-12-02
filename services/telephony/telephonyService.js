@@ -3,6 +3,8 @@ import { isAddonActive } from "../addonEntitlementService.js";
 import { recordCallEvent } from "../callEventService.js";
 import { getTelephonyProvider } from "./telephonyManager.js";
 import { resolveIvrRoute } from "./ivrRoutingService.js";
+import { analyzeCallRecording } from "./callAiAnalysisService.js";
+import { getGeminiApiKey } from "../../configs/gemini.js";
 import { getISTDateString } from "../../ai/assistant/dateUtils.js";
 
 function normalizeLast10(phone = "") {
@@ -407,6 +409,24 @@ export async function handleStatusCallWebhook({ providerName = "exotel", payload
         author: execUser?.name || "Cloud Telephony",
       }).catch(() => {});
     }
+  }
+
+  // Auto-trigger Phase 2 AI Call Analysis in background when a recording is available
+  if (
+    parsed.recordingUrl &&
+    parsed.duration >= 5 &&
+    eventResult?.callRecord?._id &&
+    !eventResult?.callRecord?.aiAnalysis?.analyzedAt &&
+    getGeminiApiKey(org)
+  ) {
+    analyzeCallRecording({
+      callRecord: { ...eventResult.callRecord.toObject?.() || eventResult.callRecord, recordingUrl: parsed.recordingUrl },
+      organization: org,
+      telephonyConfig: config,
+      CallRecordModel: CallRecord,
+    }).catch((aiErr) => {
+      console.warn("[TelephonyAI] Background call analysis skipped:", aiErr?.message);
+    });
   }
 
   return {
