@@ -101,6 +101,37 @@ export class ExotelProvider extends BaseTelephonyProvider {
   }
 
   /**
+   * Fetches recent call logs (CDRs) directly from Exotel REST API
+   */
+  async fetchRecentCalls({ pageSize = 25 } = {}) {
+    if (!this.isConfigured()) return [];
+    const endpoint = `https://${this.subdomain}/v1/Accounts/${encodeURIComponent(this.accountSid)}/Calls.json?PageSize=${pageSize}`;
+    const res = await fetch(endpoint, {
+      headers: {
+        Authorization: this.getAuthHeader(),
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    const calls = Array.isArray(data?.Calls) ? data.Calls : [];
+    return calls.map((c) => ({
+      ...this.parseStatusWebhook({
+        CallSid: c.Sid,
+        CallFrom: c.From,
+        CallTo: c.To,
+        CallerId: c.PhoneNumberSid,
+        Direction: c.Direction,
+        Status: c.Status,
+        ConversationDuration: c.Duration,
+        RecordingUrl: c.RecordingUrl,
+        StartTime: c.StartTime || c.DateCreated,
+      }),
+      rawExotel: c,
+    }));
+  }
+
+  /**
    * Parses Exotel Passthru / Inbound call webhook (GET query or POST body)
    */
   parseInboundWebhook(payload = {}, query = {}) {

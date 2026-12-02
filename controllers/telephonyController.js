@@ -3,6 +3,7 @@ import {
   initiateClickToCall,
   handleInboundCallWebhook,
   handleStatusCallWebhook,
+  syncExotelCalls,
 } from "../services/telephony/telephonyService.js";
 
 function maskSecret(val = "") {
@@ -36,6 +37,10 @@ export const clickToCall = async (req, res) => {
 
 export const getCallHistory = async (req, res) => {
   try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    if (String(req.query.sync || "") === "1" || String(req.query.sync || "") === "true") {
+      await syncExotelCalls({ organizationId, tenantModels: req.tenantModels }).catch(() => {});
+    }
     const { CallRecord } = req.tenantModels;
     const {
       callType,

@@ -15,8 +15,32 @@ export async function findLeadByPhone(LeadModel, rawPhone) {
   const last10 = normalizeLast10(rawPhone);
   if (!last10) return null;
   return await LeadModel.findOne({
-    phone: { $regex: `${last10}$` },
+    $or: [
+      { phone: { $regex: `${last10}$` } },
+      { phoneNormalized: { $regex: `${last10}$` } },
+    ],
   }).lean();
+}
+
+export async function findOrCreateLeadByPhone(LeadModel, rawPhone, assignedExec = null) {
+  const existing = await findLeadByPhone(LeadModel, rawPhone);
+  if (existing) return existing;
+  if (!LeadModel || !rawPhone) return null;
+  const last10 = normalizeLast10(rawPhone);
+  if (last10.length < 10) return null;
+
+  try {
+    const created = await LeadModel.create({
+      name: `Caller ${last10}`,
+      phone: String(rawPhone).trim(),
+      source: "Call",
+      status: "new",
+      assignedTo: assignedExec?._id || null,
+    });
+    return created.toObject ? created.toObject() : created;
+  } catch {
+    return await findLeadByPhone(LeadModel, rawPhone);
+  }
 }
 
 export async function resolveOrgAndTenantByVirtualNumber(virtualNumber) {
@@ -153,7 +177,7 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
   }
 
   const { Lead, User, CallRecord } = tenantModels;
-  const lead = await findLeadByPhone(Lead, parsed.fromNumber);
+  let lead = await findLeadByPhone(Lead, parsed.fromNumber);
   const ivrActive = isAddonActive(org, "ivrSystem");
 
   // 1. Check IVR Add-On if enabled for this organization
@@ -174,6 +198,10 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
           greetingText: ivrResult.greetingText,
           meta: { options: ivrResult.options, timeoutSeconds: ivrResult.timeoutSeconds },
         });
+      }
+
+      if (!lead && parsed.fromNumber) {
+        lead = await findOrCreateLeadByPhone(Lead, parsed.fromNumber, ivrResult.executives?.[0] || null);
       }
 
       if (ivrResult.ivrSelection && parsed.providerCallId && CallRecord) {
@@ -226,6 +254,10 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
   }
   if (!targetExec) {
     targetExec = await User.findOne({ status: "active", phone: { $ne: "" } }).lean();
+  }
+
+  if (!lead && parsed.fromNumber) {
+    lead = await findOrCreateLeadByPhone(Lead, parsed.fromNumber, targetExec);
   }
 
   return provider.buildPassthruResponse({
@@ -295,6 +327,12 @@ export async function handleStatusCallWebhook({ providerName = "exotel", payload
   }
   if (!execUser && lead?.assignedTo) {
     execUser = await User.findById(lead.assignedTo).lean().catch(() => null);
+  }
+  if (!execUser) {
+    execUser = await User.findOne({ status: "active", phone: { $ne: "" } }).lean();
+  }
+  if (!lead && customerPhone && parsed.callType !== "outgoing") {
+    lead = await findOrCreateLeadByPhone(Lead, customerPhone, execUser);
   }
 
   const eventResult = await recordCallEvent({
@@ -379,8 +417,48 @@ export async function handleStatusCallWebhook({ providerName = "exotel", payload
   };
 }
 
+/**
+ * Syncs recent calls directly from Exotel Calls API into CallRecord, Leads & Followups
+ */
+export async function syncExotelCalls({ organizationId, tenantModels }) {
+  const { TelephonyConfig } = getMasterModels();
+  const config = await TelephonyConfig.findOne({ organizationId, enabled: true }).lean();
+  if (!config) return { synced: 0 };
+
+  const provider = getTelephonyProvider(config);
+  if (typeof provider.fetchRecentCalls !== "function" || !provider.isConfigured()) {
+    return { synced: 0 };
+  }
+
+  const recentCalls = await provider.fetchRecentCalls({ pageSize: 25 }).catch(() => []);
+  let synced = 0;
+
+  for (const call of recentCalls) {
+    if (!call.providerCallId) continue;
+    await handleStatusCallWebhook({
+      providerName: config.provider,
+      payload: {
+        CallSid: call.providerCallId,
+        CallFrom: call.fromNumber,
+        CallTo: call.toNumber || config.virtualNumber,
+        CallerId: config.virtualNumber,
+        Direction: call.callType === "outgoing" ? "outbound-api" : "incoming",
+        Status: call.callStatus === "connected" ? "completed" : call.callStatus === "missed" ? "no-answer" : "failed",
+        ConversationDuration: String(call.duration || 0),
+        RecordingUrl: call.recordingUrl || "",
+        StartTime: call.calledAt,
+        CustomField: JSON.stringify({ orgId: String(organizationId) }),
+      },
+    }).catch(() => null);
+    synced++;
+  }
+
+  return { synced };
+}
+
 export default {
   initiateClickToCall,
   handleInboundCallWebhook,
   handleStatusCallWebhook,
+  syncExotelCalls,
 };
