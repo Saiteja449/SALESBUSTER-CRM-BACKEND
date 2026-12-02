@@ -20,6 +20,11 @@ const telephonyConfigSchema = new mongoose.Schema(
       enum: ["exotel"],
       default: "exotel",
     },
+    mode: {
+      type: String,
+      enum: ["reseller", "byo"],
+      default: "reseller",
+    },
     enabled: {
       type: Boolean,
       default: true,
@@ -29,6 +34,11 @@ const telephonyConfigSchema = new mongoose.Schema(
       required: true,
       trim: true,
       index: true,
+    },
+    existingBusinessNumber: {
+      type: String,
+      trim: true,
+      default: "",
     },
     virtualNumberNormalized: {
       type: String,

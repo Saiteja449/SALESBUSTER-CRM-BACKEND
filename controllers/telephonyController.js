@@ -93,19 +93,32 @@ export const getCallHistory = async (req, res) => {
   }
 };
 
+function isSuperAdminUser(req) {
+  return (
+    req.user?.role === "super_admin" ||
+    req.user?.role === "Super Admin" ||
+    req.authType === "super_admin"
+  );
+}
+
 export const getTelephonyConfig = async (req, res) => {
   try {
     const organizationId = req.organization?._id || req.user?.organizationId;
     const { TelephonyConfig } = getMasterModels();
     const config = await TelephonyConfig.findOne({ organizationId }).lean();
+    const hasMasterEnv = Boolean(
+      process.env.EXOTEL_ACCOUNT_SID && process.env.EXOTEL_API_KEY && process.env.EXOTEL_API_TOKEN
+    );
 
     if (!config) {
       return res.status(200).json({
         success: true,
         data: {
           provider: "exotel",
+          mode: "reseller",
           enabled: true,
           virtualNumber: "",
+          existingBusinessNumber: "",
           exotelSubdomain: "api.exotel.com",
           exotelAccountSid: "",
           exotelApiKey: "",
@@ -113,17 +126,26 @@ export const getTelephonyConfig = async (req, res) => {
           recordingEnabled: true,
           missedCallAutoFollowup: true,
           fallbackExecutiveId: null,
+          hasCredentials: hasMasterEnv,
+          isSuperAdmin: isSuperAdminUser(req),
         },
       });
     }
 
+    const showCreds = isSuperAdminUser(req) || config.mode === "byo";
     return res.status(200).json({
       success: true,
       data: {
         ...config,
-        exotelApiKey: maskSecret(config.exotelApiKey),
-        exotelApiToken: maskSecret(config.exotelApiToken),
-        hasCredentials: Boolean(config.exotelAccountSid && config.exotelApiKey && config.exotelApiToken),
+        mode: config.mode || "reseller",
+        existingBusinessNumber: config.existingBusinessNumber || "",
+        exotelAccountSid: showCreds ? config.exotelAccountSid || "" : "",
+        exotelApiKey: showCreds ? maskSecret(config.exotelApiKey) : "",
+        exotelApiToken: showCreds ? maskSecret(config.exotelApiToken) : "",
+        hasCredentials: Boolean(
+          (config.exotelAccountSid && config.exotelApiKey && config.exotelApiToken) || hasMasterEnv
+        ),
+        isSuperAdmin: isSuperAdminUser(req),
       },
     });
   } catch (err) {
@@ -139,8 +161,9 @@ export const upsertTelephonyConfig = async (req, res) => {
 
     const {
       provider = "exotel",
-      enabled = true,
-      virtualNumber,
+      mode = "reseller",
+      virtualNumber = "",
+      existingBusinessNumber = "",
       exotelSubdomain = "api.exotel.com",
       exotelAccountSid = "",
       exotelApiKey = "",
@@ -151,40 +174,53 @@ export const upsertTelephonyConfig = async (req, res) => {
       fallbackExecutiveId = null,
     } = req.body || {};
 
-    if (!virtualNumber || !String(virtualNumber).trim()) {
-      return res.status(400).json({ success: false, message: "Virtual number (Exophone) is required." });
+    const existing = await TelephonyConfig.findOne({ organizationId });
+    const effectiveMode = mode === "byo" ? "byo" : "reseller";
+    const resolvedVirtual =
+      effectiveMode === "reseller" && existing?.virtualNumber && !isSuperAdminUser(req)
+        ? existing.virtualNumber
+        : String(virtualNumber || existing?.virtualNumber || "").trim();
+
+    if (!resolvedVirtual) {
+      return res.status(400).json({
+        success: false,
+        message: "Virtual number is not assigned yet. Contact your Super Admin or switch to BYO Exotel mode.",
+      });
     }
 
-    const cleanVirtual = String(virtualNumber).trim();
-    const virtualDigits = cleanVirtual.replace(/\D/g, "");
+    const virtualDigits = resolvedVirtual.replace(/\D/g, "");
     const virtualNumberNormalized = virtualDigits.length >= 10 ? virtualDigits.slice(-10) : virtualDigits;
 
-    const existing = await TelephonyConfig.findOne({ organizationId });
     const updatePayload = {
       organizationId,
       tenantDbName,
       provider,
+      mode: effectiveMode,
       enabled: true,
-      virtualNumber: cleanVirtual,
+      virtualNumber: resolvedVirtual,
       virtualNumberNormalized,
-      exotelSubdomain: String(exotelSubdomain || "api.exotel.com").trim(),
-      exotelAccountSid: String(exotelAccountSid || existing?.exotelAccountSid || "").trim(),
-      exotelAppId: String(exotelAppId || existing?.exotelAppId || "").trim(),
+      existingBusinessNumber: String(existingBusinessNumber || "").trim(),
       recordingEnabled: Boolean(recordingEnabled),
       missedCallAutoFollowup: Boolean(missedCallAutoFollowup),
       fallbackExecutiveId: fallbackExecutiveId || null,
     };
 
-    if (exotelApiKey && !String(exotelApiKey).includes("••••")) {
-      updatePayload.exotelApiKey = String(exotelApiKey).trim();
-    } else if (existing?.exotelApiKey) {
-      updatePayload.exotelApiKey = existing.exotelApiKey;
-    }
+    if (effectiveMode === "byo" || isSuperAdminUser(req)) {
+      updatePayload.exotelSubdomain = String(exotelSubdomain || existing?.exotelSubdomain || "api.exotel.com").trim();
+      updatePayload.exotelAccountSid = String(exotelAccountSid || existing?.exotelAccountSid || "").trim();
+      updatePayload.exotelAppId = String(exotelAppId || existing?.exotelAppId || "").trim();
 
-    if (exotelApiToken && !String(exotelApiToken).includes("••••")) {
-      updatePayload.exotelApiToken = String(exotelApiToken).trim();
-    } else if (existing?.exotelApiToken) {
-      updatePayload.exotelApiToken = existing.exotelApiToken;
+      if (exotelApiKey && !String(exotelApiKey).includes("••••")) {
+        updatePayload.exotelApiKey = String(exotelApiKey).trim();
+      } else if (existing?.exotelApiKey) {
+        updatePayload.exotelApiKey = existing.exotelApiKey;
+      }
+
+      if (exotelApiToken && !String(exotelApiToken).includes("••••")) {
+        updatePayload.exotelApiToken = String(exotelApiToken).trim();
+      } else if (existing?.exotelApiToken) {
+        updatePayload.exotelApiToken = existing.exotelApiToken;
+      }
     }
 
     const saved = await TelephonyConfig.findOneAndUpdate(
@@ -290,6 +326,87 @@ export const inboundWebhook = async (req, res) => {
     return res.status(result.status || 200).json(result);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const adminListTelephonyOrgs = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req)) {
+      return res.status(403).json({ success: false, message: "Super Admin access required." });
+    }
+    const { Organization, TelephonyConfig } = getMasterModels();
+    const [orgs, configs] = await Promise.all([
+      Organization.find({}).select("name tenantDbName status addons").sort({ createdAt: -1 }).lean(),
+      TelephonyConfig.find({}).lean(),
+    ]);
+
+    const configByOrg = new Map(configs.map((c) => [String(c.organizationId), c]));
+    const rows = orgs.map((o) => {
+      const cfg = configByOrg.get(String(o._id));
+      return {
+        organizationId: o._id,
+        name: o.name,
+        status: o.status,
+        cloudTelephony: Boolean(o.addons?.cloudTelephony),
+        ivrSystem: Boolean(o.addons?.ivrSystem),
+        virtualNumber: cfg?.virtualNumber || "",
+        existingBusinessNumber: cfg?.existingBusinessNumber || "",
+        mode: cfg?.mode || "reseller",
+      };
+    });
+
+    return res.status(200).json({ success: true, data: rows });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to list organizations" });
+  }
+};
+
+export const adminAssignVirtualNumber = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req)) {
+      return res.status(403).json({ success: false, message: "Super Admin access required." });
+    }
+    const { orgId } = req.params;
+    const { virtualNumber = "", cloudTelephony, ivrSystem } = req.body || {};
+    const { Organization, TelephonyConfig } = getMasterModels();
+
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ success: false, message: "Organization not found." });
+    }
+
+    if (cloudTelephony !== undefined || ivrSystem !== undefined) {
+      org.addons = org.addons || {};
+      if (cloudTelephony !== undefined) org.addons.cloudTelephony = Boolean(cloudTelephony);
+      if (ivrSystem !== undefined) org.addons.ivrSystem = Boolean(ivrSystem);
+      org.markModified("addons");
+      await org.save();
+    }
+
+    const cleanVirtual = String(virtualNumber || "").trim();
+    if (cleanVirtual) {
+      const digits = cleanVirtual.replace(/\D/g, "");
+      const virtualNumberNormalized = digits.length >= 10 ? digits.slice(-10) : digits;
+      await TelephonyConfig.findOneAndUpdate(
+        { organizationId: org._id },
+        {
+          $set: {
+            organizationId: org._id,
+            tenantDbName: org.tenantDbName,
+            provider: "exotel",
+            mode: "reseller",
+            enabled: true,
+            virtualNumber: cleanVirtual,
+            virtualNumberNormalized,
+          },
+        },
+        { upsert: true }
+      );
+    }
+
+    return res.status(200).json({ success: true, message: "Organization telephony updated." });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to assign virtual number" });
   }
 };
 

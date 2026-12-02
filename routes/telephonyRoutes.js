@@ -10,6 +10,8 @@ import {
   createTeam,
   deleteTeam,
   updateMyAvailability,
+  adminListTelephonyOrgs,
+  adminAssignVirtualNumber,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -25,5 +27,7 @@ router.get("/teams", getTeams);
 router.post("/teams", createTeam);
 router.delete("/teams/:id", deleteTeam);
 router.patch("/availability", updateMyAvailability);
+router.get("/admin/orgs", adminListTelephonyOrgs);
+router.put("/admin/assign/:orgId", adminAssignVirtualNumber);
 
 export default router;
