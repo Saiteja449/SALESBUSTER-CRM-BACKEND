@@ -393,20 +393,20 @@ export async function handleStatusCallWebhook({ providerName = "exotel", payload
     },
   });
 
-  if (CallRecord && parsed.providerCallId) {
-    await CallRecord.updateOne(
-      { callEventId: parsed.providerCallId },
-      {
-        $set: {
-          provider: config.provider,
-          virtualNumber: config.virtualNumber,
-          providerCallId: parsed.providerCallId,
-          callStatus: parsed.callStatus,
-          duration: parsed.duration,
-          ...(parsed.recordingUrl ? { recordingUrl: parsed.recordingUrl } : {}),
-        },
-      }
-    ).catch(() => {});
+  if (CallRecord && (eventResult?.callRecord?._id || parsed.providerCallId)) {
+    const filter = eventResult?.callRecord?._id
+      ? { _id: eventResult.callRecord._id }
+      : { $or: [{ callEventId: parsed.providerCallId }, { providerCallId: parsed.providerCallId }] };
+    await CallRecord.updateOne(filter, {
+      $set: {
+        provider: config.provider,
+        virtualNumber: config.virtualNumber,
+        providerCallId: parsed.providerCallId,
+        callStatus: parsed.callStatus,
+        duration: parsed.duration,
+        ...(parsed.recordingUrl ? { recordingUrl: parsed.recordingUrl } : {}),
+      },
+    }).catch(() => {});
   }
 
   // Missed call automation: Notification + Auto Follow-up
