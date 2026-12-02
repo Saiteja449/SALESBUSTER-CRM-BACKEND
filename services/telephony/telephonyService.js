@@ -25,8 +25,11 @@ export async function resolveOrgAndTenantByVirtualNumber(virtualNumber) {
 
   const { TelephonyConfig, Organization } = getMasterModels();
   const config = await TelephonyConfig.findOne({
-    virtualNumberNormalized: last10,
     enabled: true,
+    $or: [
+      { virtualNumberNormalized: last10 },
+      { virtualNumber: { $regex: `${last10}$` } },
+    ],
   }).lean();
 
   if (!config) return null;

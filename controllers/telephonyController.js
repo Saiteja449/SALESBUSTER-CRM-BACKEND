@@ -145,13 +145,18 @@ export const upsertTelephonyConfig = async (req, res) => {
       return res.status(400).json({ success: false, message: "Virtual number (Exophone) is required." });
     }
 
+    const cleanVirtual = String(virtualNumber).trim();
+    const virtualDigits = cleanVirtual.replace(/\D/g, "");
+    const virtualNumberNormalized = virtualDigits.length >= 10 ? virtualDigits.slice(-10) : virtualDigits;
+
     const existing = await TelephonyConfig.findOne({ organizationId });
     const updatePayload = {
       organizationId,
       tenantDbName,
       provider,
       enabled: Boolean(enabled),
-      virtualNumber: String(virtualNumber).trim(),
+      virtualNumber: cleanVirtual,
+      virtualNumberNormalized,
       exotelSubdomain: String(exotelSubdomain || "api.exotel.com").trim(),
       exotelAccountSid: String(exotelAccountSid || existing?.exotelAccountSid || "").trim(),
       exotelAppId: String(exotelAppId || existing?.exotelAppId || "").trim(),
