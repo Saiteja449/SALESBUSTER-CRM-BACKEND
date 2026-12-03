@@ -731,6 +731,8 @@ export const fulfillOrderBenefits = async (order) => {
         subscriptionEndDate: endDate,
         status: "active",
         tenantDbName,
+        initialCredentialsEmailSent: false,
+        credentialsProvisionOrderId: order.orderId,
         notes: order.notes || "Subscribed via Cashfree Payment Gateway",
         aiSettings: getDefaultAISettings(orgDisplayName),
       });
@@ -793,6 +795,9 @@ export const fulfillOrderBenefits = async (order) => {
         org.amountPaid = (org.amountPaid || 0) + (order.orderAmount || 0);
       } else if (order.purpose === "subscription") {
         if (order.planId) {
+          const wasGuestAccount =
+            org.accountType === "guest" ||
+            Boolean(org.email && org.email.includes("@guest.salesbuster.ai"));
           const matchedRenewPlan = findPlanInCatalog(order.planId, fulfillPlanCatalog);
           const { term: renewTerm, durationMonths: renewMonths } = resolvePlanTermAndMonths(
             matchedRenewPlan,
@@ -828,7 +833,7 @@ export const fulfillOrderBenefits = async (order) => {
           org.seats = Math.max(org.seats || 1, totalSeats);
 
           // Upgrade Guest organization to full CRM workspace on paid subscription
-          if (org.accountType === "guest" || (org.email && org.email.includes("@guest.salesbuster.ai"))) {
+          if (wasGuestAccount) {
             const custName = (order.customerDetails?.customerName || "").trim() || "SalesBuster Customer";
             const rawCompanyName = (order.customerDetails?.companyName || "").trim();
             const cleanEmail = (order.customerDetails?.customerEmail || "").toLowerCase().trim();
@@ -885,62 +890,102 @@ export const fulfillOrderBenefits = async (order) => {
               }
             }
 
-            temporaryPassword = generateSecurePassword(custName);
-            isNewAccount = true;
-            const salt = await bcrypt.genSalt(10);
-            const hashedPassword = await bcrypt.hash(temporaryPassword, salt);
+            const shouldProvisionGuestCredentials =
+              !org.initialCredentialsEmailSent ||
+              org.credentialsProvisionOrderId === order.orderId;
 
-            let ownerAuth = await AuthUser.findOne({ organizationId: org._id, isOrgOwner: true });
-            if (!ownerAuth && cleanEmail) {
-              ownerAuth = await AuthUser.findOne({ email: cleanEmail });
-            }
-            if (ownerAuth) {
-              if (cleanEmail) ownerAuth.email = cleanEmail;
-              ownerAuth.password = hashedPassword;
-              ownerAuth.name = `${custName} Admin`;
-              ownerAuth.accountType = "crm";
-              ownerAuth.role = "sales manager";
-              ownerAuth.tenantDbName = org.tenantDbName;
-              ownerAuth.isOrgOwner = true;
-              ownerAuth.status = "active";
-              await ownerAuth.save();
-            } else if (cleanEmail) {
-              ownerAuth = await AuthUser.create({
-                email: cleanEmail,
-                phone: cleanPhone || undefined,
-                password: hashedPassword,
-                name: `${custName} Admin`,
-                role: "sales manager",
-                accountType: "crm",
-                organizationId: org._id,
-                tenantDbName: org.tenantDbName,
-                isOrgOwner: true,
-                status: "active",
-              });
-            }
+            if (shouldProvisionGuestCredentials && !org.initialCredentialsEmailSent) {
+              org.credentialsProvisionOrderId = order.orderId;
+              temporaryPassword = generateSecurePassword(custName);
+              isNewAccount = true;
+              const salt = await bcrypt.genSalt(10);
+              const hashedPassword = await bcrypt.hash(temporaryPassword, salt);
 
-            if (org.tenantDbName && ownerAuth) {
-              try {
-                const tenantModels = getTenantModels(org.tenantDbName);
-                await tenantModels.User.findOneAndUpdate(
-                  { _id: ownerAuth._id },
-                  {
-                    $set: {
-                      name: `${custName} Admin`,
-                      email: cleanEmail || ownerAuth.email,
-                      password: hashedPassword,
-                      role: "sales manager",
-                      organizationId: org._id,
-                      isOrgOwner: true,
-                      status: "active",
+              let ownerAuth = await AuthUser.findOne({ organizationId: org._id, isOrgOwner: true });
+              if (!ownerAuth && cleanEmail) {
+                ownerAuth = await AuthUser.findOne({ email: cleanEmail });
+              }
+              if (ownerAuth) {
+                if (cleanEmail) ownerAuth.email = cleanEmail;
+                ownerAuth.password = hashedPassword;
+                ownerAuth.name = `${custName} Admin`;
+                ownerAuth.accountType = "crm";
+                ownerAuth.role = "sales manager";
+                ownerAuth.tenantDbName = org.tenantDbName;
+                ownerAuth.isOrgOwner = true;
+                ownerAuth.status = "active";
+                await ownerAuth.save();
+              } else if (cleanEmail) {
+                ownerAuth = await AuthUser.create({
+                  email: cleanEmail,
+                  phone: cleanPhone || undefined,
+                  password: hashedPassword,
+                  name: `${custName} Admin`,
+                  role: "sales manager",
+                  accountType: "crm",
+                  organizationId: org._id,
+                  tenantDbName: org.tenantDbName,
+                  isOrgOwner: true,
+                  status: "active",
+                });
+              }
+
+              if (org.tenantDbName && ownerAuth) {
+                try {
+                  const tenantModels = getTenantModels(org.tenantDbName);
+                  await tenantModels.User.findOneAndUpdate(
+                    { _id: ownerAuth._id },
+                    {
+                      $set: {
+                        name: `${custName} Admin`,
+                        email: cleanEmail || ownerAuth.email,
+                        password: hashedPassword,
+                        role: "sales manager",
+                        organizationId: org._id,
+                        isOrgOwner: true,
+                        status: "active",
+                      },
                     },
-                  },
-                  { upsert: true }
-                );
-              } catch (tErr) {
-                console.warn("[CashfreeFulfillment] Tenant owner sync warning:", tErr.message);
+                    { upsert: true }
+                  );
+                } catch (tErr) {
+                  console.warn("[CashfreeFulfillment] Tenant owner sync warning:", tErr.message);
+                }
               }
             }
+          }
+        }
+      }
+
+      // Safe retry: if initial provisioning order's credentials email failed previously,
+      // allow re-generating & sending initial credentials without resetting existing accounts' passwords.
+      if (
+        !isNewAccount &&
+        !org.initialCredentialsEmailSent &&
+        org.credentialsProvisionOrderId === order.orderId
+      ) {
+        const custName = (order.customerDetails?.customerName || "").trim() || org.name || "SalesBuster Customer";
+        const cleanEmail = (order.customerDetails?.customerEmail || org.email || "").toLowerCase().trim();
+        temporaryPassword = generateSecurePassword(custName);
+        isNewAccount = true;
+        const salt = await bcrypt.genSalt(10);
+        const hashedPassword = await bcrypt.hash(temporaryPassword, salt);
+        const ownerAuth =
+          (await AuthUser.findOne({ organizationId: org._id, isOrgOwner: true })) ||
+          (cleanEmail ? await AuthUser.findOne({ email: cleanEmail }) : null);
+        if (ownerAuth) {
+          ownerAuth.password = hashedPassword;
+          await ownerAuth.save();
+        }
+        if (org.tenantDbName && ownerAuth) {
+          try {
+            const tenantModels = getTenantModels(org.tenantDbName);
+            await tenantModels.User.updateOne(
+              { _id: ownerAuth._id },
+              { $set: { password: hashedPassword } }
+            );
+          } catch (tErr) {
+            console.warn("[CashfreeFulfillment] Tenant owner retry password sync warning:", tErr.message);
           }
         }
       }
@@ -974,16 +1019,31 @@ export const fulfillOrderBenefits = async (order) => {
             process.env.FRONTEND_URL ||
             "https://betaapp.salesbuster.ai/";
 
+          const sendCredentials = Boolean(
+            isNewAccount && temporaryPassword && !org?.initialCredentialsEmailSent
+          );
           const emailResult = await sendPaymentReceiptEmail({
             order,
             organization: org,
-            temporaryPassword,
-            isNewAccount,
+            temporaryPassword: sendCredentials ? temporaryPassword : null,
+            isNewAccount: sendCredentials,
             loginUrl: appLoginUrl,
           });
 
           if (emailResult) {
             order.receiptEmailSent = true;
+            if (sendCredentials && org?._id && typeof Organization?.updateOne === "function") {
+              await Organization.updateOne(
+                { _id: org._id, initialCredentialsEmailSent: { $ne: true } },
+                {
+                  $set: {
+                    initialCredentialsEmailSent: true,
+                    initialCredentialsEmailSentAt: new Date(),
+                  },
+                }
+              );
+              org.initialCredentialsEmailSent = true;
+            }
             console.log(`[CashfreeFulfillment] Payment receipt email sent to ${targetEmail}`);
           } else {
             if (order._id && typeof CashfreeOrder?.updateOne === "function") {
@@ -2424,6 +2484,7 @@ export const resendInvoiceHandler = async (req, res) => {
     const sent = await sendPaymentReceiptEmail({
       order,
       organization: org || {},
+      temporaryPassword: null,
       isNewAccount: false,
       loginUrl: process.env.APP_URL || process.env.FRONTEND_URL || "https://salesbuster.ai/beta",
     });

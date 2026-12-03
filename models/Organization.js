@@ -280,6 +280,18 @@ const organizationSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    initialCredentialsEmailSent: {
+      type: Boolean,
+      default: false,
+    },
+    initialCredentialsEmailSentAt: {
+      type: Date,
+      default: null,
+    },
+    credentialsProvisionOrderId: {
+      type: String,
+      default: "",
+    },
     nextBillingDate: {
       type: Date,
       default: null,

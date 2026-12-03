@@ -524,9 +524,10 @@ export const sendPasswordResetEmail = async ({
 };
 
 /**
- * Sends a formal payment receipt & subscription confirmation email
+ * Builds the subject, text, and HTML payload for payment receipt emails.
+ * Login credentials and temporary password are included ONLY on initial account provisioning.
  */
-export const sendPaymentReceiptEmail = async ({
+export const buildPaymentReceiptEmailPayload = ({
   order,
   organization,
   temporaryPassword,
@@ -620,6 +621,34 @@ export const sendPaymentReceiptEmail = async ({
     .replace(/Website Subscription:/gi, "CRM Subscription:")
     .replace(/\s*\(Most Popular\)/gi, "")
     .trim();
+
+  const showInitialCredentials = Boolean(isNewAccount && temporaryPassword);
+
+  const credentialsSectionHtml = showInitialCredentials
+    ? `
+      <!-- Workspace Login Credentials Box -->
+      <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; padding: 20px; margin-bottom: 24px;">
+        <h3 style="margin: 0 0 8px 0; color: #15803d; font-size: 14px; font-weight: 700;">🔐 CRM Access Credentials</h3>
+        <p style="margin: 0 0 14px 0; color: #166534; font-size: 13px;">Your workspace <strong>${orgName}</strong> is active. Use these details to access your CRM:</p>
+        
+        <div style="background: #ffffff; border: 1px dashed #86efac; border-radius: 8px; padding: 14px 18px; margin-bottom: 12px;">
+          <div style="margin-bottom: 8px;">
+            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">CRM URL:</span>
+            <div style="font-size: 14px; font-weight: 700; color: #0284c7; font-family: monospace;">${appLoginUrl}</div>
+          </div>
+          <div style="margin-bottom: 8px;">
+            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">Login Email:</span>
+            <div style="font-size: 15px; font-weight: 700; color: #0f172a; font-family: monospace;">${customerEmail}</div>
+          </div>
+          <div>
+            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">Temporary Password:</span>
+            <div style="font-size: 15px; font-weight: 700; color: #0284c7; font-family: monospace; letter-spacing: 0.5px;">${temporaryPassword}</div>
+          </div>
+        </div>
+        <p style="margin: 0; color: #64748b; font-size: 12px;">* For security reasons, please change your password after logging in.</p>
+      </div>
+    `
+    : "";
 
   const htmlMessage = `
 <!DOCTYPE html>
@@ -716,36 +745,12 @@ export const sendPaymentReceiptEmail = async ({
         </table>
       </div>
 
-      <!-- Workspace Login Credentials Box -->
-      <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; padding: 20px; margin-bottom: 24px;">
-        <h3 style="margin: 0 0 8px 0; color: #15803d; font-size: 14px; font-weight: 700;">🔐 CRM Access Credentials</h3>
-        <p style="margin: 0 0 14px 0; color: #166534; font-size: 13px;">Your workspace <strong>${orgName}</strong> is active. Use these details to access your CRM:</p>
-        
-        <div style="background: #ffffff; border: 1px dashed #86efac; border-radius: 8px; padding: 14px 18px; margin-bottom: 12px;">
-          <div style="margin-bottom: 8px;">
-            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">CRM URL:</span>
-            <div style="font-size: 14px; font-weight: 700; color: #0284c7; font-family: monospace;">${appLoginUrl}</div>
-          </div>
-          <div style="margin-bottom: 8px;">
-            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">Login Email:</span>
-            <div style="font-size: 15px; font-weight: 700; color: #0f172a; font-family: monospace;">${customerEmail}</div>
-          </div>
-          <div>
-            <span style="font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase;">${temporaryPassword ? "Temporary Password:" : "Password:"}</span>
-            <div style="font-size: 15px; font-weight: 700; color: #0284c7; font-family: monospace; letter-spacing: 0.5px;">${temporaryPassword || `<a href="${appLoginUrl.replace(/\/+$/, "")}/forgot-password" style="color: #0284c7; text-decoration: underline;">Reset / Forgot Password →</a>`}</div>
-          </div>
-        </div>
-        ${
-          temporaryPassword
-            ? `<p style="margin: 0; color: #64748b; font-size: 12px;">* For security reasons, please change your password after logging in.</p>`
-            : ""
-        }
-      </div>
+      ${credentialsSectionHtml}
 
       <!-- Action Button -->
       <div style="text-align: center; margin-bottom: 28px;">
         <a href="${appLoginUrl}" style="display: inline-block; background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%); color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 10px; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);">
-          ${isNewAccount ? "Log In to Your SalesBuster Workspace →" : "Access Your CRM Dashboard →"}
+          ${showInitialCredentials ? "Log In to Your SalesBuster Workspace →" : "Access Your CRM Dashboard →"}
         </a>
       </div>
 
@@ -765,15 +770,21 @@ export const sendPaymentReceiptEmail = async ({
 </html>
   `;
 
-  return await sendEmail({
+  const subject = `Tax Invoice (${invoiceNumber}) & Payment Receipt: ${planTitle}`;
+  const message = `Thank you for your payment!\n\nInvoice Number: ${invoiceNumber}\nOrder ID: ${orderId}\nPlan: ${planTitle}\nAmount Paid: ${formattedAmount}\nPayment Method: ${paymentMethod}\nPayment Reference: ${paymentId}\nValid Until: ${validityDate}\n\nYour PDF Tax Invoice (${invoiceNumber}.pdf) is attached to this email.\n\n${
+    showInitialCredentials
+      ? `Your Login Credentials:\nLogin URL: ${appLoginUrl}\nEmail: ${customerEmail}\nPassword: ${temporaryPassword}\n\nPlease change your password upon logging in.\n\n`
+      : `CRM Login URL: ${appLoginUrl}\n\n`
+  }SalesBuster CRM Support: info@salesbuster.ai`;
+
+  return {
     email: customerEmail,
-    subject: `Tax Invoice (${invoiceNumber}) & Payment Receipt: ${planTitle}`,
-    message: `Thank you for your payment!\n\nInvoice Number: ${invoiceNumber}\nOrder ID: ${orderId}\nPlan: ${planTitle}\nAmount Paid: ${formattedAmount}\nPayment Method: ${paymentMethod}\nPayment Reference: ${paymentId}\nValid Until: ${validityDate}\n\nYour PDF Tax Invoice (${invoiceNumber}.pdf) is attached to this email.\n\n${
-      isNewAccount && temporaryPassword
-        ? `Your Login Credentials:\nLogin URL: ${appLoginUrl}\nEmail: ${customerEmail}\nPassword: ${temporaryPassword}\n\nPlease change your password upon logging in.\n\n`
-        : `Login URL: ${appLoginUrl}\n\n`
-    }SalesBuster CRM Support: info@salesbuster.ai`,
+    subject,
+    message,
     htmlMessage,
+    invoiceNumber,
+    showInitialCredentials,
+    appLoginUrl,
     attachments: [
       {
         filename: `${invoiceNumber}.pdf`,
@@ -781,5 +792,25 @@ export const sendPaymentReceiptEmail = async ({
         contentType: "application/pdf",
       },
     ],
+  };
+};
+
+/**
+ * Sends a formal payment receipt & subscription confirmation email
+ */
+export const sendPaymentReceiptEmail = async ({
+  order,
+  organization,
+  temporaryPassword,
+  isNewAccount = false,
+  loginUrl,
+}) => {
+  const payload = buildPaymentReceiptEmailPayload({
+    order,
+    organization,
+    temporaryPassword,
+    isNewAccount,
+    loginUrl,
   });
+  return await sendEmail(payload);
 };
