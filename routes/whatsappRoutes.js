@@ -28,7 +28,7 @@ import {
   triggerCoexistenceSync,
 } from "../controllers/whatsappCoexistenceController.js";
 import { extractLiveVoiceDetails } from "../controllers/managerLiveVoiceController.js";
-import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
+import { protect, requireCrmAccount, requireManagerOrOwner } from "../middleware/authMiddleware.js";
 import { getMasterModels } from "../services/tenantManager.js";
 
 const router = express.Router();
@@ -173,24 +173,6 @@ router.post(
   sendDocumentMessage
 );
 
-// Middleware to restrict administrative WhatsApp actions to managers, super admins, or owners
-const requireManagerOrOwner = (req, res, next) => {
-  const role = (req.user?.role || "").toLowerCase().trim();
-  if (
-    role === "sales manager" ||
-    role === "super_admin" ||
-    role === "super admin" ||
-    role === "admin" ||
-    Boolean(req.user?.isOrgOwner)
-  ) {
-    return next();
-  }
-  return res.status(403).json({
-    success: false,
-    message: "Access forbidden: Manager or Administrator privileges required",
-  });
-};
-
 // Standard authenticated routes
 router.use(protect);
 router.use(requireCrmAccount);
@@ -200,15 +182,15 @@ router.get("/settings", getGlobalSettings);
 router.post("/settings", requireManagerOrOwner, updateGlobalSettings);
 router.post("/my-ai-toggle", toggleMyAIAutoReply);
 
-// Official Meta Cloud API Coexistence Endpoints
-router.post("/coexistence/onboard", onboardCoexistenceAccount);
-router.post("/coexistence/disconnect", disconnectCoexistenceAccount);
+// Official Meta Cloud API Coexistence Endpoints (Restricted to manager/admin)
+router.post("/coexistence/onboard", requireManagerOrOwner, onboardCoexistenceAccount);
+router.post("/coexistence/disconnect", requireManagerOrOwner, disconnectCoexistenceAccount);
 router.get("/coexistence/status", getCoexistenceStatus);
-router.post("/coexistence/sync", triggerCoexistenceSync);
+router.post("/coexistence/sync", requireManagerOrOwner, triggerCoexistenceSync);
 
 // WhatsApp Line Status & Logout (Official Meta Cloud API)
 router.get("/status", getStatus);
-router.post("/logout", logoutClient);
+router.post("/logout", requireManagerOrOwner, logoutClient);
 
 // Chats and Messages
 router.get("/conversations", getConversations);

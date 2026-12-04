@@ -8,13 +8,6 @@ export const waAccountSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
-    // Multi-User: Null for company/manager shared account, or specific User ID for sales rep
-    userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-      default: null,
-      index: true,
-    },
     wabaId: {
       type: String,
       required: true,
@@ -99,7 +92,6 @@ export const waAccountSchema = new mongoose.Schema(
 );
 
 waAccountSchema.index({ organizationId: 1, status: 1 });
-waAccountSchema.index({ organizationId: 1, userId: 1 });
 
 const WAAccount = mongoose.models.WAAccount || mongoose.model("WAAccount", waAccountSchema);
 export default WAAccount;

@@ -8,11 +8,6 @@ export const instagramAccountSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
-    userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-      default: null,
-    },
     instagramBusinessId: {
       type: String,
       required: true,

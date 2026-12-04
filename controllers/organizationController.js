@@ -663,18 +663,18 @@ export const updateOrganizationWhatsAppLimit = async (req, res) => {
   try {
     let { whatsappLineLimit, whatsappConnectionMode } = req.body;
 
-    // Accept "single" / "double" aliases
+    // Accept "single" / "1" alias; dual/multi-line mode is no longer supported
     if (!whatsappLineLimit && whatsappConnectionMode) {
       const mode = String(whatsappConnectionMode).toLowerCase().trim();
       if (mode === "single" || mode === "1") whatsappLineLimit = 1;
-      else if (mode === "double" || mode === "dual" || mode === "2") whatsappLineLimit = 2;
+      else whatsappLineLimit = 2;
     }
 
     const limit = parseInt(whatsappLineLimit, 10);
-    if (![1, 2].includes(limit)) {
+    if (limit !== 1) {
       return res.status(400).json({
         success: false,
-        message: "whatsappLineLimit must be 1 (Single Line) or 2 (Dual Lines). You can also pass whatsappConnectionMode: 'single' or 'double'.",
+        message: "Only 1 WhatsApp connection (Single Line) is allowed per organization.",
       });
     }
 

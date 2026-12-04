@@ -174,7 +174,7 @@ export const handleInstagramWebhook = async (req, res) => {
  * POST /api/instagram/onboard
  */
 export const onboardInstagramAccount = async (req, res) => {
-  const { accessToken, userId, targetInstagramId } = req.body;
+  const { accessToken, targetInstagramId } = req.body;
   const organizationId = req.user?.organizationId || req.organization?._id;
 
   if (!organizationId) {
@@ -318,7 +318,6 @@ export const onboardInstagramAccount = async (req, res) => {
       {
         $set: {
           organizationId,
-          userId: userId || req.user?._id || null,
           instagramBusinessId: igId,
           facebookPageId: pageId,
           pageAccessTokenEncrypted: encryptedPageToken,
@@ -343,7 +342,6 @@ export const onboardInstagramAccount = async (req, res) => {
           {
             $set: {
               organizationId,
-              userId: userId || req.user?._id || null,
               instagramBusinessId: igId,
               facebookPageId: pageId,
               pageAccessTokenEncrypted: encryptedPageToken,

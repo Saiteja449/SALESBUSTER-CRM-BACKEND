@@ -342,12 +342,20 @@ export const onboardCoexistenceAccount = async (req, res) => {
     }
 
     // -------------------------------------------------------------
-    // STEP 6: Multi-User / Rep Line Assignment Logic
+    // STEP 6: Enforce Single Organization WhatsApp Connection
     // -------------------------------------------------------------
-    const isSalesRep =
-      req.user?.role === "sales person" ||
-      req.user?.role === "sales representative";
-    const assignedUserId = isSalesRep ? req.user._id : null;
+    const existingActive = await WAAccount.findOne({
+      organizationId,
+      status: { $in: ["onboarding", "syncing", "connected"] },
+      phoneNumberId: { $ne: phoneNumberId },
+    }).lean();
+
+    if (existingActive) {
+      return res.status(409).json({
+        success: false,
+        message: `Only one WhatsApp connection is allowed per organization. Please disconnect the existing line (${existingActive.displayPhone || existingActive.phoneNumberId}) before connecting a new one.`,
+      });
+    }
 
     // -------------------------------------------------------------
     // STEP 7: Persist WAAccount in Database
@@ -358,7 +366,6 @@ export const onboardCoexistenceAccount = async (req, res) => {
 
     const accountPayload = {
       organizationId,
-      userId: assignedUserId,
       wabaId,
       phoneNumberId,
       displayPhone,
@@ -449,7 +456,7 @@ export const onboardCoexistenceAccount = async (req, res) => {
         status: account.status,
         isOnBizApp: account.isOnBizApp,
         syncDeadline: account.syncDeadline,
-        isRepLine: Boolean(assignedUserId),
+        isRepLine: false,
       },
     });
   } catch (error) {
@@ -469,17 +476,12 @@ export const disconnectCoexistenceAccount = async (req, res) => {
   try {
     const { phoneNumberId, accountId } = req.body;
     const organizationId = req.user?.organizationId || req.organization?._id;
-    const isSalesRep =
-      req.user?.role === "sales person" ||
-      req.user?.role === "sales representative";
 
     const query = { organizationId };
     if (accountId) {
       query._id = accountId;
     } else if (phoneNumberId) {
       query.phoneNumberId = phoneNumberId;
-    } else if (isSalesRep) {
-      query.userId = req.user._id;
     }
 
     // 1. Mark disconnected across Default DB
@@ -546,23 +548,17 @@ export const getCoexistenceStatus = async (req, res) => {
       req.user?.role === "sales representative";
 
     if (isSalesRep) {
-      // Rep sees their personal line or organization fallback
-      let account = await WAAccount.findOne({
+      // Salespersons use the single organization-level WhatsApp line (read-only status)
+      const account = await WAAccount.findOne({
         organizationId,
-        userId: req.user._id,
-      }).lean();
-
-      if (!account) {
-        // Fallback to org line for reading
-        account = await WAAccount.findOne({
-          organizationId,
-          userId: null,
-        }).lean();
-      }
+        status: { $in: ["connected", "syncing"] },
+      })
+        .sort({ updatedAt: -1 })
+        .lean();
 
       return res.status(200).json({
         success: true,
-        isRepSession: true,
+        isRepSession: false,
         account: account
           ? {
               id: account._id,
@@ -578,9 +574,8 @@ export const getCoexistenceStatus = async (req, res) => {
       });
     }
 
-    // Admins and Managers see all lines in the organization
+    // Admins and Managers see the organization line
     const accounts = await WAAccount.find({ organizationId })
-      .populate("userId", "name email role phone")
       .lean();
 
     return res.status(200).json({
@@ -591,8 +586,8 @@ export const getCoexistenceStatus = async (req, res) => {
         displayPhone: acc.displayPhone,
         status: acc.status,
         isOnBizApp: acc.isOnBizApp,
-        assignedUser: acc.userId,
-        isOrgLine: !acc.userId,
+        assignedUser: null,
+        isOrgLine: true,
         syncDeadline: acc.syncDeadline,
         historyProgress: acc.historyProgress,
         historySharingDeclined: acc.historySharingDeclined,

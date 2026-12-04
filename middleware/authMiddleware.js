@@ -327,5 +327,25 @@ export const requireCrmAccount = (req, res, next) => {
   next();
 };
 
+/**
+ * Role guard: restricts administrative actions to Sales Managers, Admins, Super Admins, or Org Owners.
+ */
+export const requireManagerOrOwner = (req, res, next) => {
+  const role = (req.user?.role || "").toLowerCase().trim();
+  if (
+    role === "sales manager" ||
+    role === "super_admin" ||
+    role === "super admin" ||
+    role === "admin" ||
+    Boolean(req.user?.isOrgOwner)
+  ) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    message: "Access forbidden: Manager or Administrator privileges required",
+  });
+};
+
 // Aliases for compatibility
 export const requireAuth = protect;

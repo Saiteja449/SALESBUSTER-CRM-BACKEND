@@ -234,7 +234,7 @@ const organizationSchema = new mongoose.Schema(
     },
     whatsappLineLimit: {
       type: Number,
-      enum: [1, 2],
+      enum: [1],
       default: 1,
     },
     addons: {

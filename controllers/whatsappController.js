@@ -65,8 +65,7 @@ export const getStatus = async (req, res) => {
         // tenant copy must not mask the connected master/default copy.
         waAccount = await findActiveWhatsAppAccount(
           [AccountModel, MasterWA, WAAccount],
-          orgId,
-          { isSalesRep, userId: req.user?._id }
+          orgId
         );
         // Fallback 3: Check Organization.whatsappCloudSettings
         if (!waAccount) {
@@ -99,15 +98,15 @@ export const getStatus = async (req, res) => {
             connectedPhone: waAccount.displayPhone || waAccount.phoneNumberId,
             connectedName: waAccount.businessName || "WhatsApp Business (Official)",
             isPrimary: true,
-            label: isSalesRep ? "My WhatsApp Line" : "Official WhatsApp Line",
-            isRepSession: Boolean(waAccount.userId),
+            label: "Official WhatsApp Line",
+            isRepSession: false,
             isCoexistence: true,
             phoneNumberId: waAccount.phoneNumberId,
             syncDeadline: waAccount.syncDeadline,
             historyProgress: waAccount.historyProgress,
           },
         ],
-        isRepSession: isSalesRep,
+        isRepSession: false,
         whatsappLineLimit: 1,
       });
     }
@@ -116,19 +115,19 @@ export const getStatus = async (req, res) => {
     return res.status(200).json({
       sessions: [
         {
-          sessionId: orgId ? (isSalesRep ? `org_${orgId}_user_${req.user._id}` : `org_${orgId}`) : "device_1",
+          sessionId: orgId ? `org_${orgId}` : "device_1",
           organizationId: orgId,
           status: "disconnected",
           qrCode: "",
           connectedPhone: "",
           connectedName: "",
           isPrimary: true,
-          label: isSalesRep ? "My WhatsApp Line" : "Company WhatsApp Line",
-          isRepSession: isSalesRep,
+          label: "Company WhatsApp Line",
+          isRepSession: false,
           isCoexistence: true,
         },
       ],
-      isRepSession: isSalesRep,
+      isRepSession: false,
       whatsappLineLimit: 1,
     });
   } catch (error) {
@@ -148,11 +147,7 @@ export const logoutClient = async (req, res) => {
         : null;
 
     if (orgId) {
-      const query = { organizationId: orgId };
-      if (req.user?.role === "sales person") {
-        query.userId = req.user._id;
-      }
-      await WAAccount.updateMany(query, { $set: { status: "disconnected" } });
+      await WAAccount.updateMany({ organizationId: orgId }, { $set: { status: "disconnected" } });
     }
 
     res.status(200).json({
@@ -562,20 +557,10 @@ export const sendMessage = async (req, res) => {
     const AccountModel = req.tenantModels?.WAAccount || WAAccount;
     if (orgId && AccountModel && typeof AccountModel.findOne === "function") {
       try {
-        if (senderRole === "sales person") {
-          waAccount = await AccountModel.findOne({
-            organizationId: orgId,
-            userId: req.user._id,
-            status: { $in: ["connected", "syncing"] },
-          });
-        }
-        if (!waAccount) {
-          waAccount = await AccountModel.findOne({
-            organizationId: orgId,
-            userId: null,
-            status: { $in: ["connected", "syncing"] },
-          });
-        }
+        waAccount = await AccountModel.findOne({
+          organizationId: orgId,
+          status: { $in: ["connected", "syncing"] },
+        }).sort({ updatedAt: -1 });
       } catch (_) {}
     }
 
@@ -1501,20 +1486,10 @@ export const sendTemplateToLead = async (req, res) => {
     const AccountModel = req.tenantModels?.WAAccount || (hasDbConnection ? WAAccount : null);
     if (orgId && AccountModel && typeof AccountModel.findOne === "function") {
       try {
-        if (senderRole === "sales person") {
-          waAccount = await AccountModel.findOne({
-            organizationId: orgId,
-            userId: req.user._id,
-            status: { $in: ["connected", "syncing"] },
-          });
-        }
-        if (!waAccount) {
-          waAccount = await AccountModel.findOne({
-            organizationId: orgId,
-            userId: null,
-            status: { $in: ["connected", "syncing"] },
-          });
-        }
+        waAccount = await AccountModel.findOne({
+          organizationId: orgId,
+          status: { $in: ["connected", "syncing"] },
+        }).sort({ updatedAt: -1 });
       } catch (_) {}
     }
 

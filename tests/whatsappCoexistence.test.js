@@ -13,13 +13,15 @@ import Message from "../models/Message.js";
 import { verifyMetaSignature } from "../controllers/whatsappWebhookController.js";
 import { runMigration } from "../scripts/migrateCloudSettingsToWAAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
+import { requireManagerOrOwner } from "../middleware/authMiddleware.js";
+import { instagramAccountSchema } from "../models/InstagramAccount.js";
 
 describe("WhatsApp Coexistence - Database Models & Schemas", () => {
-  it("WAAccount schema defines all required coexistence fields and statuses", () => {
+  it("WAAccount schema defines all required coexistence fields and removes rep userId", () => {
     const paths = waAccountSchema.paths;
 
     assert.ok(paths.organizationId, "organizationId should exist");
-    assert.ok(paths.userId, "userId should exist");
+    assert.equal(paths.userId, undefined, "userId should be removed for single org-level connection");
     assert.ok(paths.wabaId, "wabaId should exist");
     assert.ok(paths.phoneNumberId, "phoneNumberId should exist");
     assert.ok(paths.displayPhone, "displayPhone should exist");
@@ -110,22 +112,16 @@ describe("WhatsApp Coexistence - Active account lookup", () => {
     assert.equal(masterModel.queries.length, 1);
   });
 
-  it("checks a sales rep line before falling back to the organization line", async () => {
+  it("uses organization-level lookup regardless of sales rep context", async () => {
     const model = makeModel(null);
     await findActiveWhatsAppAccount([model], "org-1", {
       isSalesRep: true,
       userId: "user-1",
     });
 
-    assert.equal(model.queries.length, 2);
+    assert.equal(model.queries.length, 1);
     assert.deepEqual(model.queries[0], {
       organizationId: "org-1",
-      userId: "user-1",
-      status: { $in: ["connected", "syncing"] },
-    });
-    assert.deepEqual(model.queries[1], {
-      organizationId: "org-1",
-      userId: null,
       status: { $in: ["connected", "syncing"] },
     });
   });
@@ -239,6 +235,50 @@ describe("WhatsApp Coexistence - Single Connection Policy (Sales Manager & Organ
   it("guarantees whatsappLineLimit is fixed to 1 for all organizations", () => {
     const defaultLineLimit = 1;
     assert.equal(defaultLineLimit, 1, "Manager and reps must have strictly 1 line limit");
+  });
+
+  it("removes userId from InstagramAccount schema so Instagram is org-level only", () => {
+    assert.equal(
+      instagramAccountSchema.paths.userId,
+      undefined,
+      "InstagramAccount.userId should be removed"
+    );
+  });
+
+  it("requireManagerOrOwner blocks salesperson roles with 403 and allows sales manager", () => {
+    const runGuard = (user) => {
+      let statusCode = null;
+      let body = null;
+      let nextCalled = false;
+      const res = {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(payload) {
+          body = payload;
+          return this;
+        },
+      };
+      requireManagerOrOwner({ user }, res, () => {
+        nextCalled = true;
+      });
+      return { statusCode, body, nextCalled };
+    };
+
+    const repResult = runGuard({ role: "sales person" });
+    assert.equal(repResult.nextCalled, false);
+    assert.equal(repResult.statusCode, 403);
+
+    const telecallerResult = runGuard({ role: "telecaller" });
+    assert.equal(telecallerResult.nextCalled, false);
+    assert.equal(telecallerResult.statusCode, 403);
+
+    const managerResult = runGuard({ role: "sales manager" });
+    assert.equal(managerResult.nextCalled, true);
+
+    const ownerResult = runGuard({ role: "employee", isOrgOwner: true });
+    assert.equal(ownerResult.nextCalled, true);
   });
 });
 

@@ -91,10 +91,11 @@ export const DEFAULT_ADDON_CATALOG = [];
 
 export const getEffectiveAddonCatalog = (sysSettings) => {
   const normalize = (addon) => {
-    const legacyPrice = Number(addon.price) || 0;
+    const raw = typeof addon?.toObject === "function" ? addon.toObject() : addon;
+    const legacyPrice = Number(raw.price) || 0;
     return {
-      ...addon,
-      price: Number.isFinite(Number(addon.price)) ? Number(addon.price) : legacyPrice,
+      ...raw,
+      price: Number.isFinite(Number(raw.price)) ? Number(raw.price) : legacyPrice,
     };
   };
   if (Array.isArray(sysSettings?.addonCatalog)) {
@@ -143,25 +144,26 @@ export const DEFAULT_PLAN_CATALOG = [
 
 export const getEffectivePlanCatalog = (sysSettings) => {
   const normalize = (plan) => {
-    const id = String(plan.id || "").trim().toLowerCase();
-    const durationMonths = Number.isFinite(Number(plan.durationMonths)) && Number(plan.durationMonths) > 0
-      ? Number(plan.durationMonths)
+    const raw = typeof plan?.toObject === "function" ? plan.toObject() : plan;
+    const id = String(raw.id || "").trim().toLowerCase();
+    const durationMonths = Number.isFinite(Number(raw.durationMonths)) && Number(raw.durationMonths) > 0
+      ? Number(raw.durationMonths)
       : id === "yearly" || id === "annual"
       ? 12
       : 3;
-    const price = Number(plan.price) || 0;
+    const price = Number(raw.price) || 0;
     const monthly = Math.round(price / durationMonths);
     const defaultPeriod = durationMonths === 12
       ? `year (₹${monthly.toLocaleString("en-IN")}/mo)`
       : `quarter (₹${monthly.toLocaleString("en-IN")}/mo)`;
     return {
-      ...plan,
+      ...raw,
       id,
       price,
       durationMonths,
-      period: plan.period || defaultPeriod,
-      features: Array.isArray(plan.features) ? plan.features : [],
-      isActive: plan.isActive !== false,
+      period: raw.period || defaultPeriod,
+      features: Array.isArray(raw.features) ? raw.features : [],
+      isActive: raw.isActive !== false,
     };
   };
   if (Array.isArray(sysSettings?.planCatalog)) {

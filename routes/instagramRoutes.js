@@ -16,7 +16,7 @@ import {
   markInstagramConversationRead,
   sendInstagramAgentMessage,
 } from "../controllers/instagramController.js";
-import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
+import { protect, requireCrmAccount, requireManagerOrOwner } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
@@ -25,17 +25,17 @@ router.get("/webhook", verifyInstagramWebhook);
 router.post("/webhook", handleInstagramWebhook);
 
 // Protected Account & Status endpoints
-router.post("/onboard", protect, requireCrmAccount, onboardInstagramAccount);
+router.post("/onboard", protect, requireCrmAccount, requireManagerOrOwner, onboardInstagramAccount);
 router.get("/status", protect, requireCrmAccount, getInstagramStatus);
-router.post("/disconnect", protect, requireCrmAccount, disconnectInstagramAccount);
-router.post("/subscribe-webhooks", protect, requireCrmAccount, resubscribeInstagramWebhooks);
-router.post("/sync-comments", protect, requireCrmAccount, syncInstagramCommentsHandler);
+router.post("/disconnect", protect, requireCrmAccount, requireManagerOrOwner, disconnectInstagramAccount);
+router.post("/subscribe-webhooks", protect, requireCrmAccount, requireManagerOrOwner, resubscribeInstagramWebhooks);
+router.post("/sync-comments", protect, requireCrmAccount, requireManagerOrOwner, syncInstagramCommentsHandler);
 
 // Protected Automation Rules CRUD
-router.get("/rules", protect, requireCrmAccount, getAutomationRules);
-router.post("/rules", protect, requireCrmAccount, createAutomationRule);
-router.put("/rules/:id", protect, requireCrmAccount, updateAutomationRule);
-router.delete("/rules/:id", protect, requireCrmAccount, deleteAutomationRule);
+router.get("/rules", protect, requireCrmAccount, requireManagerOrOwner, getAutomationRules);
+router.post("/rules", protect, requireCrmAccount, requireManagerOrOwner, createAutomationRule);
+router.put("/rules/:id", protect, requireCrmAccount, requireManagerOrOwner, updateAutomationRule);
+router.delete("/rules/:id", protect, requireCrmAccount, requireManagerOrOwner, deleteAutomationRule);
 
 // Protected Unified Inbox Conversation & Message endpoints
 router.get("/conversations", protect, requireCrmAccount, getInstagramConversations);
