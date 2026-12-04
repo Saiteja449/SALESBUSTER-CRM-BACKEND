@@ -183,10 +183,9 @@ test("handleMissedCall - Same SIM called: does NOT include secondary number noti
       Lead: { findOne: async () => mockLead },
       Followup: { create: async () => ({}) },
       Message: { findOne: async () => null },
-      WhatsAppSession: {
+      WAAccount: {
         findOne: async () => ({
-          sessionId: `user_${repId}`,
-          connectedPhone: "919876500001", // Connected on SIM 1
+          displayPhone: "919876500001", // Connected on SIM 1
         }),
       },
     },
@@ -224,10 +223,9 @@ test("handleMissedCall - Different SIM called: includes 'You have contacted this
       Lead: { findOne: async () => mockLead },
       Followup: { create: async () => ({}) },
       Message: { findOne: async () => null },
-      WhatsAppSession: {
+      WAAccount: {
         findOne: async () => ({
-          sessionId: `user_${repId}`,
-          connectedPhone: "919876500001", // Connected on SIM 1
+          displayPhone: "919876500001", // Connected on SIM 1
         }),
       },
     },
@@ -325,11 +323,10 @@ test("handleMissedCall - Sales Manager token logs missed call on Rep SIM: resolv
           }),
         }),
       },
-      WhatsAppSession: {
+      WAAccount: {
         findOne: () => ({
           lean: async () => ({
-            sessionId: `org_${orgId}_user_${repId}`,
-            connectedPhone: "919876500005",
+            displayPhone: "919876500005",
           }),
         }),
       },

@@ -4,6 +4,7 @@ import { buildLeadAudienceQuery } from "../controllers/whatsappCloudController.j
 import { normalizePhoneNumber } from "../controllers/whatsappCloudController.js";
 import { renderRecipientParameters } from "../controllers/whatsappCampaignController.js";
 import { processCampaignQueue } from "./whatsappCampaignWorker.js";
+import { isAddonActive } from "./addonEntitlementService.js";
 import { getIO } from "../socket/socket.js";
 
 let schedulerInterval = null;
@@ -274,6 +275,7 @@ export const checkAndRunScheduledCampaigns = async () => {
 
     for (const org of organizations) {
       if (!org.tenantDbName) continue;
+      if (!isAddonActive(org, "whatsappCampaigns")) continue;
       try {
         const tenantModels = getTenantModels(org.tenantDbName);
         const { WhatsAppCampaign } = tenantModels;

@@ -2,7 +2,6 @@ import mongoose from "mongoose";
 import Lead from "../models/Lead.js";
 import Message from "../models/Message.js";
 import Conversation from "../models/Conversation.js";
-import WhatsAppSession from "../models/WhatsAppSession.js";
 import User from "../models/User.js";
 import { getMasterModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
@@ -19,7 +18,6 @@ const getModels = (req) => {
     LeadModel: req.tenantModels?.Lead || (hasDb ? Lead : null),
     MessageModel: req.tenantModels?.Message || (hasDb ? Message : null),
     ConversationModel: req.tenantModels?.Conversation || (hasDb ? Conversation : null),
-    WhatsAppSessionModel: req.tenantModels?.WhatsAppSession || (hasDb ? WhatsAppSession : null),
     UserModel: req.tenantModels?.User || (hasDb ? User : null),
   };
 };
@@ -1272,7 +1270,7 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
       return res.status(400).json({ success: false, message: "Organization context is required." });
     }
 
-    const { UserModel, WhatsAppSessionModel } = getModels(req);
+    const { UserModel } = getModels(req);
 
     // Fetch all active sales reps (case-insensitive and handles spelling variations)
     const reps = await UserModel.find({
@@ -1298,18 +1296,10 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
         const repAccount = accounts.find(
           (a) => a.userId && a.userId.toString() === rep._id.toString()
         );
-        let dbSession = null;
-        try {
-          if (WhatsAppSessionModel && WhatsAppSessionModel.findOne) {
-            dbSession = await WhatsAppSessionModel.findOne({ sessionId: repSessionId })
-              .select("status connectedPhone connectedName updatedAt errorMessage")
-              .lean();
-          }
-        } catch (e) {}
 
-        const status = repAccount?.status || dbSession?.status || "disconnected";
-        const connectedPhone = repAccount?.displayPhone || dbSession?.connectedPhone || "";
-        const connectedName = repAccount?.businessName || dbSession?.connectedName || "";
+        const status = repAccount?.status || "disconnected";
+        const connectedPhone = repAccount?.displayPhone || "";
+        const connectedName = repAccount?.businessName || "";
 
         return {
           userId: rep._id,
@@ -1320,8 +1310,8 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
           status,
           connectedPhone,
           connectedName,
-          lastSeen: repAccount?.updatedAt || dbSession?.updatedAt || null,
-          errorMessage: dbSession?.errorMessage || "",
+          lastSeen: repAccount?.updatedAt || null,
+          errorMessage: "",
           isCoexistence: true,
         };
       })

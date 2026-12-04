@@ -8,7 +8,6 @@ import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 import AILog from "../models/AILog.js";
 import SystemSettings from "../models/SystemSettings.js";
-import WhatsAppSession from "../models/WhatsAppSession.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
 import fs from "fs";
@@ -43,7 +42,6 @@ const getModels = (req) => ({
   MessageModel: req?.tenantModels?.Message || Message,
   AILogModel: req?.tenantModels?.AILog || AILog,
   SystemSettingsModel: req?.tenantModels?.SystemSettings || SystemSettings,
-  WhatsAppSessionModel: req?.tenantModels?.WhatsAppSession || WhatsAppSession,
   CallRecordModel: req?.tenantModels?.CallRecord || (mongoose.models.CallRecord || CallRecord),
   AnalyticsModel: req?.tenantModels?.TelecallerAnalytics || (mongoose.models.TelecallerAnalytics || TelecallerAnalytics),
 });
@@ -2008,7 +2006,6 @@ export const handleMissedCall = async (req, res) => {
       FollowupModel,
       MessageModel,
       UserModel,
-      WhatsAppSessionModel,
       CallRecordModel,
       AnalyticsModel,
     } = getModels(req);
@@ -2093,10 +2090,6 @@ export const handleMissedCall = async (req, res) => {
     }
 
     const canQueryUsers = Boolean(req?.tenantModels?.User || (mongoose.connection?.readyState === 1 && UserModel));
-    const canQuerySessions = Boolean(
-      req?.tenantModels?.WhatsAppSession ||
-      (mongoose.connection?.readyState === 1 && (WhatsAppSessionModel || WhatsAppSession))
-    );
 
     const rawRepIdentifier = String(
       req.body.salesRepId ||
@@ -2146,46 +2139,24 @@ export const handleMissedCall = async (req, res) => {
       }
     }
 
-    if (!resolvedRep && receivedLast10 && (canQuerySessions || typeof getWhatsAppStatus === "function")) {
+    if (!resolvedRep && receivedLast10 && typeof getWhatsAppStatus === "function") {
       try {
-        if (canQuerySessions) {
-          const SessionModel =
-            WhatsAppSessionModel ||
-            req?.tenantModels?.WhatsAppSession ||
-            (mongoose.connection?.readyState === 1 ? WhatsAppSession : null);
-          if (SessionModel) {
-            const matchingSession = await SessionModel.findOne({
-              sessionId: { $regex: "_user_" },
-              connectedPhone: { $regex: receivedLast10 + "$" },
-            }).lean();
-            if (matchingSession && matchingSession.sessionId && canQueryUsers) {
-              const repMatch = matchingSession.sessionId.match(/_user_([a-fA-F0-9]{24})/);
-              if (repMatch && UserModel) {
-                resolvedRep = await UserModel.findById(repMatch[1])
-                  .select("name email phone role organizationId")
-                  .lean();
-              }
-            }
-          }
-        }
-        if (!resolvedRep && typeof getWhatsAppStatus === "function") {
-          const memStatuses = getWhatsAppStatus(orgId) || [];
-          const memMatch = memStatuses.find(
-            (m) =>
-              m.sessionId?.includes("_user_") &&
-              String(m.connectedPhone || "").replace(/\D/g, "").endsWith(receivedLast10)
-          );
-          if (memMatch && memMatch.sessionId && canQueryUsers) {
-            const repMatch = memMatch.sessionId.match(/_user_([a-fA-F0-9]{24})/);
-            if (repMatch && UserModel) {
-              resolvedRep = await UserModel.findById(repMatch[1])
-                .select("name email phone role organizationId")
-                .lean();
-            }
+        const memStatuses = getWhatsAppStatus(orgId) || [];
+        const memMatch = memStatuses.find(
+          (m) =>
+            m.sessionId?.includes("_user_") &&
+            String(m.connectedPhone || "").replace(/\D/g, "").endsWith(receivedLast10)
+        );
+        if (memMatch && memMatch.sessionId && canQueryUsers) {
+          const repMatch = memMatch.sessionId.match(/_user_([a-fA-F0-9]{24})/);
+          if (repMatch && UserModel) {
+            resolvedRep = await UserModel.findById(repMatch[1])
+              .select("name email phone role organizationId")
+              .lean();
           }
         }
       } catch (sessFindErr) {
-        console.warn("[Missed Call] Error resolving rep from WhatsAppSession:", sessFindErr.message);
+        console.warn("[Missed Call] Error resolving rep from WhatsApp status:", sessFindErr.message);
       }
     }
 
@@ -2398,18 +2369,18 @@ export const handleMissedCall = async (req, res) => {
                   activeConnectedPhone = mem.connectedPhone;
                 }
               }
-              if (!activeConnectedPhone && targetSessionId) {
-                const SessionModel =
-                  WhatsAppSessionModel ||
-                  req.tenantModels?.WhatsAppSession ||
-                  (mongoose.connection?.readyState === 1 ? WhatsAppSession : null);
-                if (SessionModel) {
-                  const q = SessionModel.findOne({ sessionId: targetSessionId });
-                  const dbSession = typeof q?.lean === "function" ? await q.lean() : await q;
-                  if (dbSession?.connectedPhone) {
-                    activeConnectedPhone = dbSession.connectedPhone;
-                  }
+              if (!activeConnectedPhone && req.tenantModels?.WAAccount?.findOne) {
+                const q = req.tenantModels.WAAccount.findOne({
+                  organizationId: orgId,
+                  status: { $in: ["connected", "syncing"] },
+                });
+                const waAcc = typeof q?.lean === "function" ? await q.lean() : await q;
+                if (waAcc?.displayPhone) {
+                  activeConnectedPhone = waAcc.displayPhone;
                 }
+              }
+              if (!activeConnectedPhone && req.organization?.whatsappCloudSettings?.displayPhoneNumber) {
+                activeConnectedPhone = req.organization.whatsappCloudSettings.displayPhoneNumber;
               }
             } catch (pErr) {
               console.warn("[Missed Call] Error retrieving active WhatsApp connected phone:", pErr.message);

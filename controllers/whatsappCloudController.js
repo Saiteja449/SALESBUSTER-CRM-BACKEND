@@ -1,19 +1,16 @@
 import {
-  verifyCredentials,
   fetchTemplates,
   uploadResumableMedia,
   createMessageTemplate,
   deleteMessageTemplate,
 } from "../services/whatsappCloudService.js";
 import {
-  encryptApiKey,
   decryptApiKey,
   maskApiKey,
 } from "../utils/encryption.js";
 import { getMasterModels } from "../services/tenantManager.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
-import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 
 /**
  * Normalizes phone string to clean digits only.
@@ -143,100 +140,6 @@ export const getCloudStatus = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-/**
- * Connects and verifies WhatsApp Business Account credentials for the organization.
- */
-export const connectCloudAccount = async (req, res) => {
-  try {
-    const { wabaId, phoneNumberId, accessToken, messagesPerSecond } = req.body;
-    if (!wabaId || !phoneNumberId) {
-      return res.status(400).json({
-        success: false,
-        message: "wabaId and phoneNumberId are required.",
-      });
-    }
-
-    const { Organization } = getMasterModels();
-    const org = await Organization.findById(req.organization._id);
-    if (!org) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Organization not found." });
-    }
-
-    const channelGate = await assertCanConnectChannel(org, req.tenantModels, "whatsapp");
-    if (!channelGate.allowed) {
-      return res.status(channelGate.status).json({
-        success: false,
-        code: channelGate.code,
-        activeChannel: channelGate.activeChannel,
-        message: channelGate.message,
-      });
-    }
-
-    // Use provided token or fall back to previously saved encrypted token
-    let tokenToUse = accessToken ? accessToken.trim() : "";
-    if (!tokenToUse && org.whatsappCloudSettings?.accessTokenEncrypted) {
-      tokenToUse = decryptApiKey(
-        org.whatsappCloudSettings.accessTokenEncrypted,
-      );
-    }
-
-    if (!tokenToUse) {
-      return res.status(400).json({
-        success: false,
-        message: "Meta Access Token is required.",
-      });
-    }
-
-    // 1. Verify against Meta Graph API
-    const verified = await verifyCredentials(phoneNumberId.trim(), tokenToUse);
-
-    // 2. Encrypt token using AES-256-GCM if a new token was provided, else keep existing
-    const encryptedToken = accessToken
-      ? encryptApiKey(tokenToUse)
-      : org.whatsappCloudSettings.accessTokenEncrypted;
-
-    // 3. Save to Master Organization record
-    org.whatsappCloudSettings = {
-      isConfigured: true,
-      wabaId: wabaId.trim(),
-      phoneNumberId: phoneNumberId.trim(),
-      displayPhoneNumber: verified.displayPhoneNumber || "",
-      verifiedName: verified.verifiedName || "",
-      accessTokenEncrypted: encryptedToken,
-      qualityRating: verified.qualityRating || "UNKNOWN",
-      messagingLimitTier: verified.messagingLimitTier || "TIER_1K",
-      messagesPerSecond: messagesPerSecond
-        ? Math.min(80, Math.max(1, parseInt(messagesPerSecond)))
-        : 5,
-      webhookVerifyToken: org.whatsappCloudSettings?.webhookVerifyToken || "",
-      lastSyncedAt: new Date(),
-    };
-
-    await org.save();
-
-    res.status(200).json({
-      success: true,
-      message: "WhatsApp Business Account connected successfully.",
-      data: {
-        isConfigured: true,
-        verifiedName: verified.verifiedName,
-        displayPhoneNumber: verified.displayPhoneNumber,
-        qualityRating: verified.qualityRating,
-        messagingLimitTier: verified.messagingLimitTier,
-      },
-    });
-  } catch (error) {
-    const metaMessage = error.meta?.message || error.message;
-    res.status(400).json({
-      success: false,
-      message: `Failed to connect WhatsApp account: ${metaMessage}`,
-      error: error.meta || null,
-    });
   }
 };
 

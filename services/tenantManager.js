@@ -14,7 +14,6 @@ import AssignmentState from "../models/AssignmentState.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
 import SystemSettings from "../models/SystemSettings.js";
 import WhatsAppAuthState from "../models/WhatsAppAuthState.js";
-import WhatsAppSession from "../models/WhatsAppSession.js";
 import WhatsAppTemplate from "../models/WhatsAppTemplate.js";
 import WhatsAppCampaign from "../models/WhatsAppCampaign.js";
 import WhatsAppCampaignRecipient from "../models/WhatsAppCampaignRecipient.js";
@@ -179,9 +178,6 @@ export const getTenantModels = (tenantDbName) => {
     WhatsAppAuthState:
       db.models.WhatsAppAuthState ||
       db.model("WhatsAppAuthState", WhatsAppAuthState.schema),
-    WhatsAppSession:
-      db.models.WhatsAppSession ||
-      db.model("WhatsAppSession", WhatsAppSession.schema),
     WhatsAppTemplate:
       db.models.WhatsAppTemplate ||
       db.model("WhatsAppTemplate", WhatsAppTemplate.schema),

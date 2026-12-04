@@ -3,7 +3,6 @@ import multer from "multer";
 import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
 import {
   getCloudStatus,
-  connectCloudAccount,
   disconnectCloudAccount,
   syncTemplates,
   getTemplates,
@@ -59,7 +58,6 @@ router.use(requireAddon("whatsappCampaigns"));
 
 // 1. Account & Health (Configuration restricted to manager/admin)
 router.get("/status", requireManagerOrOwner, getCloudStatus);
-router.post("/connect", requireManagerOrOwner, connectCloudAccount);
 router.post("/disconnect", requireManagerOrOwner, disconnectCloudAccount);
 
 // 2. Templates (Mutations restricted to manager/admin)
