@@ -34,7 +34,6 @@ import AuthUser, { authUserSchema } from "../models/AuthUser.js";
 import AppRelease, { appReleaseSchema } from "../models/AppRelease.js";
 import WAAccount, { waAccountSchema } from "../models/WhatsAppAccount.js";
 import WAContact, { waContactSchema } from "../models/WhatsAppContact.js";
-import WAMessage, { waMessageSchema } from "../models/WhatsAppMessage.js";
 import WAWebhookEvent, { waWebhookEventSchema } from "../models/WhatsAppWebhookEvent.js";
 import ShowcaseService, { showcaseServiceSchema } from "../models/ShowcaseService.js";
 import ShortUrl, { shortUrlSchema } from "../models/ShortUrl.js";
@@ -202,8 +201,6 @@ export const getTenantModels = (tenantDbName) => {
       db.models.WAAccount || db.model("WAAccount", waAccountSchema),
     WAContact:
       db.models.WAContact || db.model("WAContact", waContactSchema),
-    WAMessage:
-      db.models.WAMessage || db.model("WAMessage", waMessageSchema),
     WAWebhookEvent:
       db.models.WAWebhookEvent || db.model("WAWebhookEvent", waWebhookEventSchema),
     InstagramAccount:

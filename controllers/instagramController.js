@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
+import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 import {
   sendInstagramMessage,
   handleIncomingInstagramComment,
@@ -186,6 +187,21 @@ export const onboardInstagramAccount = async (req, res) => {
   }
 
   try {
+    const { Organization } = getMasterModels();
+    const org =
+      req.organization ||
+      (Organization ? await Organization.findById(organizationId).lean() : null);
+    const tenantModels =
+      req.tenantModels || (org?.tenantDbName ? getTenantModels(org.tenantDbName) : null);
+    const channelGate = await assertCanConnectChannel(org, tenantModels, "instagram");
+    if (!channelGate.allowed) {
+      return res.status(channelGate.status).json({
+        success: false,
+        code: channelGate.code,
+        activeChannel: channelGate.activeChannel,
+        message: channelGate.message,
+      });
+    }
     // 0. Optional Upgrade: Exchange for 60-day Long-Lived Token if META_APP_SECRET is configured
     // This allows Meta to return permanent (never-expiring) Page Access Tokens
     let effectiveUserToken = accessToken;
@@ -310,7 +326,6 @@ export const onboardInstagramAccount = async (req, res) => {
     }
 
     // 3. Persist in Database
-    const tenantModels = req.tenantModels || getTenantModels(req.organization?.tenantDbName);
     const { InstagramAccount } = tenantModels;
 
     const account = await InstagramAccount.findOneAndUpdate(

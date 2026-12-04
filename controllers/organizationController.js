@@ -233,12 +233,14 @@ export const provisionOrganization = async (req, res) => {
         biAnalyst: Boolean(addons?.biAnalyst),
         targetIntelligence: Boolean(addons?.targetIntelligence),
         marketingRoi: Boolean(addons?.marketingRoi),
+        extraAppConnections: Boolean(addons?.extraAppConnections),
       },
       addonEntitlements: [
         ["whatsappCampaigns", "whatsapp_campaigns"],
         ["biAnalyst", "bi_analyst"],
         ["targetIntelligence", "target_intelligence"],
         ["marketingRoi", "marketing_roi"],
+        ["extraAppConnections", "extra_app_connections"],
       ].filter(([key]) => Boolean(addons?.[key])).map(([, addonId]) => ({ addonId, startsAt: startDate, expiresAt: endDate, source: "admin" })),
       aiSettings: getDefaultAISettings(name.trim()),
       createdBy: req.user?._id || null,
@@ -724,7 +726,7 @@ export const updateOrganizationWhatsAppLimit = async (req, res) => {
 // @access  Protected (Super Admin)
 export const updateOrganizationAddons = async (req, res) => {
   try {
-    const { whatsappCampaigns, biAnalyst, targetIntelligence, marketingRoi } = req.body;
+    const { whatsappCampaigns, biAnalyst, targetIntelligence, marketingRoi, extraAppConnections } = req.body;
 
     const { Organization } = getMasterModels();
     const org = await Organization.findById(req.params.id);
@@ -737,7 +739,7 @@ export const updateOrganizationAddons = async (req, res) => {
     }
 
     if (!org.addons) {
-      org.addons = { whatsappCampaigns: false, biAnalyst: false, targetIntelligence: false, marketingRoi: false };
+      org.addons = { whatsappCampaigns: false, biAnalyst: false, targetIntelligence: false, marketingRoi: false, extraAppConnections: false };
     }
 
     if (whatsappCampaigns !== undefined) {
@@ -755,6 +757,10 @@ export const updateOrganizationAddons = async (req, res) => {
     if (marketingRoi !== undefined) {
       org.addons.marketingRoi = Boolean(marketingRoi);
       syncAdminAddonEntitlement(org, "marketing_roi", Boolean(marketingRoi));
+    }
+    if (extraAppConnections !== undefined) {
+      org.addons.extraAppConnections = Boolean(extraAppConnections);
+      syncAdminAddonEntitlement(org, "extra_app_connections", Boolean(extraAppConnections));
     }
 
     org.markModified("addons");
@@ -2184,8 +2190,10 @@ export const upgradeGuestOrganization = async (req, res) => {
         whatsappCampaigns: Boolean(addons.whatsappCampaigns ?? org.addons?.whatsappCampaigns),
         biAnalyst: Boolean(addons.biAnalyst ?? org.addons?.biAnalyst),
         targetIntelligence: Boolean(addons.targetIntelligence ?? org.addons?.targetIntelligence),
+        marketingRoi: Boolean(addons.marketingRoi ?? org.addons?.marketingRoi),
+        extraAppConnections: Boolean(addons.extraAppConnections ?? org.addons?.extraAppConnections),
       };
-      for (const [key, addonId] of [["whatsappCampaigns", "whatsapp_campaigns"], ["biAnalyst", "bi_analyst"], ["targetIntelligence", "target_intelligence"], ["marketingRoi", "marketing_roi"]]) {
+      for (const [key, addonId] of [["whatsappCampaigns", "whatsapp_campaigns"], ["biAnalyst", "bi_analyst"], ["targetIntelligence", "target_intelligence"], ["marketingRoi", "marketing_roi"], ["extraAppConnections", "extra_app_connections"]]) {
         if (addons[key] !== undefined) syncAdminAddonEntitlement(org, addonId, Boolean(addons[key]));
       }
     }

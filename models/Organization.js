@@ -258,6 +258,11 @@ const organizationSchema = new mongoose.Schema(
         default: false,
         index: true,
       },
+      extraAppConnections: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
     },
     addonEntitlements: [
       {

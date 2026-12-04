@@ -13,6 +13,7 @@ import {
 import { getMasterModels } from "../services/tenantManager.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
+import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 
 /**
  * Normalizes phone string to clean digits only.
@@ -164,6 +165,16 @@ export const connectCloudAccount = async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Organization not found." });
+    }
+
+    const channelGate = await assertCanConnectChannel(org, req.tenantModels, "whatsapp");
+    if (!channelGate.allowed) {
+      return res.status(channelGate.status).json({
+        success: false,
+        code: channelGate.code,
+        activeChannel: channelGate.activeChannel,
+        message: channelGate.message,
+      });
     }
 
     // Use provided token or fall back to previously saved encrypted token

@@ -3,6 +3,7 @@ import WAAccount from "../models/WhatsAppAccount.js";
 import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { enqueueSyncJob, processInitialSync } from "../services/whatsappSyncService.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
+import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 
 const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION || "v26.0";
 const getGraphApiBaseUrl = () =>
@@ -43,6 +44,22 @@ export const onboardCoexistenceAccount = async (req, res) => {
   }
 
   try {
+    const { Organization } = getMasterModels();
+    const org =
+      req.organization ||
+      (Organization ? await Organization.findById(organizationId).lean() : null);
+    const tenantModels =
+      req.tenantModels || (org?.tenantDbName ? getTenantModels(org.tenantDbName) : null);
+    const channelGate = await assertCanConnectChannel(org, tenantModels, "whatsapp");
+    if (!channelGate.allowed) {
+      return res.status(channelGate.status).json({
+        success: false,
+        code: channelGate.code,
+        activeChannel: channelGate.activeChannel,
+        message: channelGate.message,
+      });
+    }
+
     // -------------------------------------------------------------
     // STEP 1: Exchange Authorization Code for System/User Access Token
     // -------------------------------------------------------------

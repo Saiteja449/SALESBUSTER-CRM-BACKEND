@@ -4,6 +4,7 @@ const ADDON_KEYS = {
   targetIntelligence: "target_intelligence",
   instagramAutomation: "instagram_automation",
   marketingRoi: "marketing_roi",
+  extraAppConnections: "extra_app_connections",
 };
 
 /** Legacy boolean grants remain active unless a dated entitlement exists. */
