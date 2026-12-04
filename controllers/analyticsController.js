@@ -559,11 +559,24 @@ export const refreshAILimits = async (req, res) => {
       });
     }
 
+    const orgId = req.user?.organizationId || req.organization?._id;
     const groqApiKey = process.env.GROQ_API_KEY;
     if (!groqApiKey) {
       return res
         .status(200)
         .json({ success: false, message: "No Groq API Key found" });
+    }
+
+    if (orgId) {
+      const { checkWalletBalance } = await import("../services/aiWalletService.js");
+      const walletCheck = await checkWalletBalance(orgId);
+      if (!walletCheck.allowed) {
+        return res.status(402).json({
+          success: false,
+          code: walletCheck.code,
+          message: walletCheck.reason,
+        });
+      }
     }
 
     // Call the Groq API to get headers
@@ -599,6 +612,22 @@ export const refreshAILimits = async (req, res) => {
       response.headers.get("x-ratelimit-reset-requests") || "N/A";
     const resetTokens =
       response.headers.get("x-ratelimit-reset-tokens") || "N/A";
+
+    if (orgId) {
+      const bodyJson = await response.json().catch(() => null);
+      const { deductAiWalletUsage, extractTokenUsage } = await import(
+        "../services/aiWalletService.js"
+      );
+      const usage = extractTokenUsage(bodyJson);
+      await deductAiWalletUsage({
+        organizationId: orgId,
+        model: "llama-3.3-70b-versatile",
+        feature: "marketing_roi",
+        inputTokens: usage.inputTokens || 2,
+        outputTokens: usage.outputTokens || 1,
+        totalTokens: usage.totalTokens || 3,
+      });
+    }
 
     const { AILimitModel } = getModels(req);
     let limit = await AILimitModel.findOne();

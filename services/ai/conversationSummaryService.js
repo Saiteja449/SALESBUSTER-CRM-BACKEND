@@ -1,4 +1,10 @@
 import { createGeminiClient, GEMINI_MODELS } from "../../configs/gemini.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../aiWalletService.js";
 
 /**
  * Conversation Summary Service using Gemini Flash (gemini-3.5-flash).
@@ -85,7 +91,15 @@ Respond ONLY with a valid JSON object matching this schema:
 }
 `;
 
-  const ai = createGeminiClient(organization);
+  const orgId = organization?._id || organization;
+  if (orgId) {
+    const walletCheck = await checkWalletBalance(orgId);
+    if (!walletCheck.allowed) {
+      throw new Error(walletCheck.reason);
+    }
+  }
+
+  const ai = createGeminiClient();
   const modelName = GEMINI_MODELS.EXTRACTION_SUMMARY;
 
   const response = await ai.models.generateContent({
@@ -98,6 +112,19 @@ Respond ONLY with a valid JSON object matching this schema:
   });
 
   const rawText = response.text || "";
+  if (orgId) {
+    const usage = extractTokenUsage(response);
+    const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+    const outTok = usage.outputTokens || estimateTokensFromText(rawText);
+    await deductAiWalletUsage({
+      organizationId: orgId,
+      model: modelName,
+      feature: "conversation_summary",
+      inputTokens: inTok,
+      outputTokens: outTok,
+      totalTokens: usage.totalTokens || inTok + outTok,
+    });
+  }
   try {
     const cleanJson = rawText
       .replace(/^```(?:json)?\s*/i, "")

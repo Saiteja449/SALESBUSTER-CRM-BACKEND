@@ -282,12 +282,32 @@ const organizationSchema = new mongoose.Schema(
         source: { type: String, enum: ["payment", "admin"], default: "payment" },
       },
     ],
-    aiSettings: {
-      geminiApiKey: {
-        type: String,
-        default: "",
-        trim: true,
+    aiWallet: {
+      balanceInr: {
+        type: Number,
+        default: 0,
+        min: 0,
       },
+      totalCreditedInr: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      totalDeductedInr: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      lastRechargedAt: {
+        type: Date,
+        default: null,
+      },
+      lastDeductedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+    aiSettings: {
       isAiConfigured: {
         type: Boolean,
         default: false,
@@ -401,23 +421,6 @@ const organizationSchema = new mongoose.Schema(
           type: Number,
           default: 500,
         },
-        quotaSplit: {
-          whatsappAi: {
-            type: Number,
-            default: 250,
-            min: 0,
-          },
-          calls: {
-            type: Number,
-            default: 250,
-            min: 0,
-          },
-          biAnalyst: {
-            type: Number,
-            default: 0,
-            min: 0,
-          },
-        },
         lastResetAt: {
           type: Date,
           default: Date.now,
@@ -498,7 +501,6 @@ const organizationSchema = new mongoose.Schema(
  */
 export const getDefaultAISettings = (orgName = "") => {
   return {
-    geminiApiKey: "",
     isAiConfigured: false,
     aiSetupCompletedAt: null,
     companyName: orgName || "Our Company",
@@ -577,11 +579,6 @@ export const getDefaultAISettings = (orgName = "") => {
       biAnalystCalls: 0,
       totalApiCalls: 0,
       dailyQuotaLimit: 500,
-      quotaSplit: {
-        whatsappAi: 250,
-        calls: 250,
-        biAnalyst: 0,
-      },
       lastResetAt: new Date(),
     },
   };

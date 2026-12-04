@@ -2,6 +2,12 @@ import fs from "fs";
 import path from "path";
 import dotenv from "dotenv";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "./aiWalletService.js";
 import { GoogleAIFileManager } from "@google/generative-ai/server";
 
 dotenv.config();
@@ -50,12 +56,21 @@ export const extractProspectDetailsFromVoice = async (
   requestId = "untracked",
   options = {},
 ) => {
-  const activeKey = customApiKey || process.env.GEMINI_API_KEY;
+  // const activeKey = customApiKey || process.env.GEMINI_API_KEY;
 
   if (!fs.existsSync(filePath)) {
     throw new Error(`Audio recording file not found at: ${filePath}`);
   }
 
+  const organizationId = options.organizationId || null;
+  if (organizationId) {
+    const walletCheck = await checkWalletBalance(organizationId);
+    if (!walletCheck.allowed) {
+      throw new Error(walletCheck.reason);
+    }
+  }
+
+  const activeKey = process.env.GEMINI_API_KEY;
   if (!activeKey) {
     throw new Error("Gemini AI API key is not configured for voice prospect extraction.");
   }
@@ -142,6 +157,19 @@ Example format:
     ]);
 
     const responseText = result.response.text().trim();
+    if (organizationId) {
+      const usage = extractTokenUsage(result);
+      const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+      const outTok = usage.outputTokens || estimateTokensFromText(responseText);
+      await deductAiWalletUsage({
+        organizationId,
+        model: modelName,
+        feature: "voice_prospect",
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: usage.totalTokens || inTok + outTok,
+      });
+    }
     console.info(`[VoiceExtraction][${requestId}] Gemini response received`, {
       durationMs: Date.now() - generationStartedAt,
       responseLength: responseText.length,
@@ -201,6 +229,19 @@ Example format:
           { text: cityPrompt },
         ]);
         const cityResponseText = cityResult.response.text().trim();
+        if (organizationId) {
+          const usage = extractTokenUsage(cityResult);
+          const inTok = usage.inputTokens || estimateTokensFromText(cityPrompt);
+          const outTok = usage.outputTokens || estimateTokensFromText(cityResponseText);
+          await deductAiWalletUsage({
+            organizationId,
+            model: modelName,
+            feature: "voice_prospect",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            totalTokens: usage.totalTokens || inTok + outTok,
+          });
+        }
         const cleanCityResponse = cityResponseText
           .replace(/^```(?:json)?\s*/i, "")
           .replace(/\s*```$/i, "")

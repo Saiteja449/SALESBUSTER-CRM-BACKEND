@@ -6,7 +6,6 @@ import Followup from "../models/Followup.js";
 import Notification from "../models/Notification.js";
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
-import AILog from "../models/AILog.js";
 import SystemSettings from "../models/SystemSettings.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
@@ -40,7 +39,6 @@ const getModels = (req) => ({
   NotificationModel: req?.tenantModels?.Notification || Notification,
   ConversationModel: req?.tenantModels?.Conversation || Conversation,
   MessageModel: req?.tenantModels?.Message || Message,
-  AILogModel: req?.tenantModels?.AILog || AILog,
   SystemSettingsModel: req?.tenantModels?.SystemSettings || SystemSettings,
   CallRecordModel: req?.tenantModels?.CallRecord || (mongoose.models.CallRecord || CallRecord),
   AnalyticsModel: req?.tenantModels?.TelecallerAnalytics || (mongoose.models.TelecallerAnalytics || TelecallerAnalytics),
@@ -156,7 +154,7 @@ const triggerAudioAnalysis = async (
     console.log(
       `[AudioAnalysis] Starting background transcription and analysis for lead ${leadId}, recording ${recordingId}`,
     );
-    const result = await analyzeAudioFile(filePath, mimeType, orgApiKey);
+    const result = await analyzeAudioFile(filePath, mimeType, { organizationId: orgId });
 
     let transcription = "";
     let analysis = "";
@@ -2454,20 +2452,11 @@ export const handleMissedCall = async (req, res) => {
             // --------------------------------------------------------
             let waAccount = null;
             if (orgId) {
-              if (req.user?.role === "sales person") {
-                waAccount = await WAAccount.findOne({
-                  organizationId: orgId,
-                  userId: req.user._id,
-                  status: { $in: ["connected", "syncing"] },
-                });
-              }
-              if (!waAccount) {
-                waAccount = await WAAccount.findOne({
-                  organizationId: orgId,
-                  userId: null,
-                  status: { $in: ["connected", "syncing"] },
-                });
-              }
+              waAccount = await WAAccount.findOne({
+                organizationId: orgId,
+                userId: null,
+                status: { $in: ["connected", "syncing"] },
+              });
             }
 
             if (waAccount && waAccount.accessTokenEncrypted) {

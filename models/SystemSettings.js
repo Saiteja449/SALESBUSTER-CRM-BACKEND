@@ -76,6 +76,18 @@ const systemSettingsSchema = new mongoose.Schema(
         popular: { type: Boolean, default: false },
         saveBadge: { type: String, default: "", trim: true },
         features: [{ type: String, trim: true }],
+        aiWalletCreditsInr: { type: Number, default: 0, min: 0 },
+        isActive: { type: Boolean, default: true },
+      },
+    ],
+    aiModelPricing: [
+      {
+        modelId: { type: String, required: true, trim: true },
+        displayName: { type: String, required: true, trim: true },
+        provider: { type: String, default: "google", trim: true },
+        inputRatePer1MInr: { type: Number, default: 0, min: 0 },
+        outputRatePer1MInr: { type: Number, default: 0, min: 0 },
+        perRequestFlatInr: { type: Number, default: 0, min: 0 },
         isActive: { type: Boolean, default: true },
       },
     ],

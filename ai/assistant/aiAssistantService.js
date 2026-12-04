@@ -9,8 +9,12 @@ import { buildAssistantTools } from "./tools/index.js";
 import { getISTDateBoundaries } from "./dateUtils.js";
 import { executeToolCall } from "./toolRunner.js";
 import { fingerprintToolCall } from "./securityUtils.js";
-import { decryptApiKey } from "../../utils/encryption.js";
 import { recordAiUsage } from "../../services/aiUsageService.js";
+import {
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../../services/aiWalletService.js";
 
 /**
  * Safely extracts plain text from LLM response content:
@@ -112,15 +116,22 @@ export const runSalesManagerAssistant = async ({
   const startTime = Date.now();
   const WALL_CLOCK_LIMIT_MS = 45000; // 45-second total turn budget for multi-tool CRM queries
 
-  // 1. Resolve Gemini API Key
-  const geminiApiKey =
-    decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+  // 1. Resolve Platform Gemini API Key
+  const geminiApiKey = process.env.GEMINI_API_KEY;
 
   if (!geminiApiKey) {
     throw new Error(
-      "Google Gemini API Key is not configured for your organization or server. Please configure it in Organization Settings."
+      "Google Gemini API Key is not configured on the server. Please set GEMINI_API_KEY."
     );
   }
+
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  const accumulateUsage = (resObj) => {
+    const u = extractTokenUsage(resObj);
+    totalInputTokens += u.inputTokens;
+    totalOutputTokens += u.outputTokens;
+  };
 
   // 2. Initialize Gemini Model with configurable primary and fallback capability
   const PRIMARY_MODEL = process.env.AI_ASSISTANT_MODEL || "gemini-3.5-flash-lite";
@@ -316,6 +327,7 @@ QUERY PLANNING & EXECUTION INVARIANTS:
     }
 
     messages.push(aiResponse);
+    accumulateUsage(aiResponse);
 
     // Check if the model called ask_clarification
     const clarificationCall = aiResponse.tool_calls?.find((tc) => tc.name === "ask_clarification");
@@ -457,6 +469,7 @@ QUERY PLANNING & EXECUTION INVARIANTS:
       ];
 
       const synthesisRes = await directModel.invoke(synthesisPrompt);
+      accumulateUsage(synthesisRes);
       if (synthesisRes && synthesisRes.content) {
         const rawText = extractTextFromAiContent(synthesisRes.content);
         const parsed = parseOptionsFromText(rawText);
@@ -494,6 +507,7 @@ QUERY PLANNING & EXECUTION INVARIANTS:
       ];
 
       const rewriteRes = await directModel.invoke(rewritePrompt);
+      accumulateUsage(rewriteRes);
       if (rewriteRes && rewriteRes.content) {
         const rewrittenText = extractTextFromAiContent(rewriteRes.content);
         const parsed = parseOptionsFromText(rewrittenText);
@@ -512,7 +526,22 @@ QUERY PLANNING & EXECUTION INVARIANTS:
     }
   }
 
-  // 9. Track Diagnostics & AI Usage
+  // 9. Track Diagnostics & AI Wallet Usage
+  const orgId = organization?._id || organization;
+  if (orgId) {
+    const inTok = totalInputTokens || estimateTokensFromText(userMessage);
+    const outTok = totalOutputTokens || estimateTokensFromText(finalReply);
+    await deductAiWalletUsage({
+      organizationId: orgId,
+      model: modelUsed,
+      feature: "bi_analyst",
+      inputTokens: inTok,
+      outputTokens: outTok,
+      totalTokens: inTok + outTok,
+      metadata: { iterations: iterationLogs.length },
+    });
+  }
+
   console.log(
     `[AI Assistant Diagnostics]\n` +
       JSON.stringify(

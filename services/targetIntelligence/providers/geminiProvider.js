@@ -1,5 +1,10 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import BaseSearchProvider from "./baseProvider.js";
+import {
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../../aiWalletService.js";
 
 const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
@@ -33,7 +38,7 @@ export class GeminiSearchProvider extends BaseSearchProvider {
   /**
    * Interpret prompt into structured ICP filters (No employeeCount, No social media)
    */
-  async interpretPrompt(promptText, apiKey) {
+  async interpretPrompt(promptText, apiKey, organizationId = null) {
     if (!promptText || !promptText.trim()) return null;
 
     if (apiKey) {
@@ -58,6 +63,19 @@ DO NOT include employee counts or social media links.`;
 
         const result = await executeWithBoundedRetry(() => model.generateContent(instruction));
         const text = result?.response?.text();
+        if (organizationId) {
+          const usage = extractTokenUsage(result);
+          const inTok = usage.inputTokens || estimateTokensFromText(instruction);
+          const outTok = usage.outputTokens || estimateTokensFromText(text);
+          await deductAiWalletUsage({
+            organizationId,
+            model: CONFIGURED_GEMINI_MODEL,
+            feature: "target_intelligence",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            totalTokens: usage.totalTokens || inTok + outTok,
+          });
+        }
         if (text) {
           return JSON.parse(text);
         }
@@ -172,6 +190,19 @@ Return ONLY a valid JSON array of objects:
 
       const result = await executeWithBoundedRetry(() => model.generateContent(promptInstruction));
       const text = result?.response?.text();
+      if (filters?.organizationId) {
+        const usage = extractTokenUsage(result);
+        const inTok = usage.inputTokens || estimateTokensFromText(promptInstruction);
+        const outTok = usage.outputTokens || estimateTokensFromText(text);
+        await deductAiWalletUsage({
+          organizationId: filters.organizationId,
+          model: CONFIGURED_GEMINI_MODEL,
+          feature: "target_intelligence",
+          inputTokens: inTok,
+          outputTokens: outTok,
+          totalTokens: usage.totalTokens || inTok + outTok,
+        });
+      }
       if (text) {
         const parsed = JSON.parse(text);
         if (Array.isArray(parsed) && parsed.length > 0) {

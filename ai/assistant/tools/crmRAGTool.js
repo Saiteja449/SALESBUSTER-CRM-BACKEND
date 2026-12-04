@@ -4,7 +4,7 @@ import { QdrantClient } from "@qdrant/js-client-rest";
 import { QdrantVectorStore } from "@langchain/qdrant";
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { getOrgCollectionName } from "../../../services/knowledgeService.js";
-import { decryptApiKey } from "../../../utils/encryption.js";
+import { deductAiWalletUsage, estimateTokensFromText } from "../../../services/aiWalletService.js";
 
 /**
  * Creates RAG tool for CRM Feature Guide & Documentation
@@ -15,8 +15,7 @@ export const createCRMRAGTool = ({ organization }) => {
       try {
         const qdrantUrl = process.env.CLUSTER_ENDPOINT;
         const qdrantApiKey = process.env.QDRANT_API_KEY;
-        const geminiApiKey =
-          decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+        const geminiApiKey = process.env.GEMINI_API_KEY;
 
         if (!qdrantUrl || !qdrantApiKey || !geminiApiKey) {
           return JSON.stringify({
@@ -37,6 +36,17 @@ export const createCRMRAGTool = ({ organization }) => {
 
         const collectionsRes = await client.getCollections();
         const existingNames = new Set((collectionsRes.collections || []).map((c) => c.name));
+        if (organization?._id) {
+          const embTokens = estimateTokensFromText(query);
+          await deductAiWalletUsage({
+            organizationId: organization._id,
+            model: "gemini-embedding-2",
+            feature: "embeddings",
+            inputTokens: embTokens,
+            outputTokens: 0,
+            totalTokens: embTokens,
+          });
+        }
 
         const matchedChunks = [];
 

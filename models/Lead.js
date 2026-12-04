@@ -407,7 +407,6 @@ leadSchema.pre("findOneAndDelete", async function () {
     await getModel("Followup").deleteMany({ leadId: id });
     await getModel("Conversation").deleteMany({ leadId: id });
     await getModel("Message").deleteMany({ leadId: id });
-    await getModel("AILog").deleteMany({ leadId: id });
   }
 });
 
@@ -421,7 +420,6 @@ leadSchema.pre("deleteOne", { document: true, query: true }, async function () {
     await getModel("Followup").deleteMany({ leadId: id });
     await getModel("Conversation").deleteMany({ leadId: id });
     await getModel("Message").deleteMany({ leadId: id });
-    await getModel("AILog").deleteMany({ leadId: id });
   }
 });
 

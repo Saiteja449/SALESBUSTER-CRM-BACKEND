@@ -43,6 +43,7 @@ import instagramRoutes from "./routes/instagramRoutes.js";
 import marketingRoiRoutes from "./routes/marketingRoiRoutes.js";
 import cashfreeRoutes from "./routes/cashfreeRoutes.js";
 import developerRoutes from "./routes/developerRoutes.js";
+import walletRoutes from "./routes/walletRoutes.js";
 import apiActivityLogger from "./middleware/apiActivityLogger.js";
 import { recordApiActivityLog } from "./services/telemetryService.js";
 
@@ -138,6 +139,7 @@ app.use("/api/showcase-services", showcaseServiceRoutes);
 app.use("/api/instagram", instagramRoutes);
 app.use("/api/marketing-roi", marketingRoiRoutes);
 app.use("/api/payment/cashfree", cashfreeRoutes);
+app.use("/api/wallet", walletRoutes);
 app.use("/api/s", shortUrlRoutes);
 app.use("/api/app-guide-video", appGuideVideoRoutes);
 app.use("/api/developer", developerRoutes);

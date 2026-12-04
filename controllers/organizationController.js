@@ -1031,18 +1031,7 @@ export const getMyAISettings = async (req, res) => {
     }
     const aiSettings = org.aiSettings || {};
 
-    const rawGeminiKey = decryptApiKey(aiSettings.geminiApiKey || "");
-    const isGeminiKeyConfigured = Boolean(rawGeminiKey);
-    const maskedGeminiApiKey = rawGeminiKey
-      ? rawGeminiKey.length > 8
-        ? rawGeminiKey.slice(0, 4) + "..." + rawGeminiKey.slice(-4)
-        : "********"
-      : "";
-
     const effective = {
-      geminiApiKey: maskedGeminiApiKey,
-      maskedGeminiApiKey,
-      isGeminiKeyConfigured,
       isAiConfigured: Boolean(
         aiSettings.isAiConfigured !== undefined
           ? aiSettings.isAiConfigured
@@ -1176,9 +1165,7 @@ export const updateMyAISettings = async (req, res) => {
       qualificationFields,
       qdrantCollection,
       isAiConfigured,
-      geminiApiKey,
       dailyQuotaLimit,
-      quotaSplit,
       welcomeMessageTemplate,
       welcomeMessageFallbackService,
       missedCallMessageEnabled,
@@ -1191,20 +1178,7 @@ export const updateMyAISettings = async (req, res) => {
 
     // If attempting to mark AI as configured / complete, enforce strict business validations
     if (isAiConfigured === true) {
-      // 1. Mandatory Gemini API Key (STRICT: NO GLOBAL FALLBACK)
-      const existingDecryptedKey = decryptApiKey(org.aiSettings?.geminiApiKey);
-      const targetKey =
-        geminiApiKey !== undefined ? geminiApiKey.trim() : existingDecryptedKey;
-
-      if (!targetKey) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "A valid Google Gemini API Key is mandatory before activating your AI sales assistant.",
-        });
-      }
-
-      // 2. Mandatory Services
+      // 1. Mandatory Services
       const targetServices = Array.isArray(services)
         ? services
         : org.aiSettings.services || [];
@@ -1255,15 +1229,6 @@ export const updateMyAISettings = async (req, res) => {
       org.aiSettings.isAiConfigured = false;
     }
 
-    if (geminiApiKey !== undefined) {
-      const trimmed = geminiApiKey.trim();
-      // Only update if not the masked placeholder
-      if (!trimmed.includes("...") && trimmed !== "********") {
-        org.aiSettings.geminiApiKey = trimmed ? encryptApiKey(trimmed) : "";
-        invalidateVectorStoreForOrg(org);
-      }
-    }
-
     if (companyName !== undefined) {
       org.aiSettings.companyName = companyName.trim() || org.name;
     }
@@ -1288,37 +1253,6 @@ export const updateMyAISettings = async (req, res) => {
       // Daily quota is fixed at 500 for organizations
       checkAndResetDailyAiUsage(org);
       org.aiSettings.dailyAiUsage.dailyQuotaLimit = 500;
-      org.markModified("aiSettings");
-    }
-    if (quotaSplit && typeof quotaSplit === "object") {
-      checkAndResetDailyAiUsage(org);
-      const calls = Math.max(0, parseInt(quotaSplit.calls, 10) || 0);
-      const whatsappAi = Math.max(0, parseInt(quotaSplit.whatsappAi, 10) || 0);
-      const isBiActive = isAddonActive(org, "biAnalyst");
-
-      if (!isBiActive && quotaSplit.biAnalyst && parseInt(quotaSplit.biAnalyst, 10) > 0) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Cannot allocate quota to BI Analyst because the BI Analyst add-on is not active for this organization.",
-        });
-      }
-
-      const biAnalyst = isBiActive ? Math.max(0, parseInt(quotaSplit.biAnalyst, 10) || 0) : 0;
-      const totalAllocated = calls + whatsappAi + biAnalyst;
-
-      if (totalAllocated > 500) {
-        return res.status(400).json({
-          success: false,
-          message: `The sum of split allocations (${totalAllocated}) cannot exceed the fixed daily limit of 500 conversations.`,
-        });
-      }
-
-      org.aiSettings.dailyAiUsage.quotaSplit = {
-        calls,
-        whatsappAi,
-        biAnalyst,
-      };
       org.markModified("aiSettings");
     }
     if (welcomeMessageTemplate !== undefined) {
@@ -1410,8 +1344,7 @@ export const updateMyAISettings = async (req, res) => {
     const responseSettings = org.aiSettings.toObject
       ? org.aiSettings.toObject()
       : { ...org.aiSettings };
-    responseSettings.geminiApiKey = decryptApiKey(org.aiSettings.geminiApiKey);
-    responseSettings.isGeminiKeyConfigured = Boolean(responseSettings.geminiApiKey);
+    delete responseSettings.geminiApiKey;
 
     const io = getIO();
     if (io) {
@@ -1428,92 +1361,6 @@ export const updateMyAISettings = async (req, res) => {
   } catch (error) {
     console.error("Error in updateMyAISettings:", error);
     res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// @desc    Validate a Google Gemini API Key live
-// @route   POST /api/organizations/my-org/validate-gemini-key
-// @access  Protected (Org Owner / Manager)
-export const validateGeminiApiKey = async (req, res) => {
-  try {
-    const isAuthorized =
-      req.user?.role === "sales manager" ||
-      req.user?.role === "super_admin" ||
-      req.user?.isOrgOwner;
-    if (!isAuthorized) {
-      return res.status(403).json({
-        success: false,
-        message: "Access forbidden: Manager or Administrator role required.",
-      });
-    }
-
-    const orgId = req.user?.organizationId || req.organization?._id;
-    let targetKey = req.body?.apiKey ? req.body.apiKey.trim() : null;
-
-    if (!targetKey && orgId) {
-      const { Organization } = getMasterModels();
-      const org = await Organization.findById(orgId);
-      if (org?.aiSettings?.geminiApiKey) {
-        targetKey = decryptApiKey(org.aiSettings.geminiApiKey);
-      }
-    }
-
-    if (!targetKey) {
-      return res.status(400).json({
-        success: false,
-        message: "Please enter a Google Gemini API Key to test.",
-      });
-    }
-
-    const genAI = new GoogleGenerativeAI(targetKey);
-    const candidateModels = [
-      "gemini-3.8-flash",
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-2.5-flash",
-    ];
-
-    let validated = false;
-    let lastError = null;
-
-    for (const modelName of candidateModels) {
-      try {
-        const model = genAI.getGenerativeModel({ model: modelName });
-        await model.countTokens("SalesBuster health check");
-        validated = true;
-        break;
-      } catch (err) {
-        lastError = err;
-        const errMsg = err.message?.toLowerCase() || "";
-        if (
-          errMsg.includes("api key not valid") ||
-          errMsg.includes("api_key_invalid") ||
-          errMsg.includes("unauthenticated")
-        ) {
-          throw err;
-        }
-      }
-    }
-
-    if (!validated && lastError) {
-      throw lastError;
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "Google Gemini API Key is valid and active!",
-    });
-  } catch (error) {
-    console.error("[Validate Gemini Key] Error:", error.message);
-    const msg =
-      error.message?.toLowerCase().includes("api key not valid") ||
-      error.message?.includes("API_KEY_INVALID")
-        ? "Invalid Google Gemini API Key. Please verify your key in Google AI Studio."
-        : error.message || "Failed to validate Gemini API Key.";
-    res.status(400).json({
-      success: false,
-      message: msg,
-    });
   }
 };
 
@@ -1675,8 +1522,6 @@ export const getOrgAISettings = async (req, res) => {
     const aiSettings = org.aiSettings || {};
 
     const effective = {
-      geminiApiKey: decryptApiKey(aiSettings.geminiApiKey || ""),
-      isGeminiKeyConfigured: Boolean(decryptApiKey(aiSettings.geminiApiKey || "")),
       companyName: aiSettings.companyName || org.name || defaults.companyName,
       businessDescription:
         aiSettings.businessDescription || defaults.businessDescription || "",
@@ -1729,7 +1574,6 @@ export const updateOrgAISettings = async (req, res) => {
       services,
       qualificationFields,
       qdrantCollection,
-      geminiApiKey,
       dailyQuotaLimit,
       welcomeMessageTemplate,
       welcomeMessageFallbackService,
@@ -1740,12 +1584,6 @@ export const updateOrgAISettings = async (req, res) => {
     } = req.body;
 
     if (!org.aiSettings) org.aiSettings = {};
-
-    if (geminiApiKey !== undefined) {
-      const trimmed = geminiApiKey.trim();
-      org.aiSettings.geminiApiKey = trimmed ? encryptApiKey(trimmed) : "";
-      invalidateVectorStoreForOrg(org);
-    }
 
     if (companyName !== undefined)
       org.aiSettings.companyName = companyName.trim();
@@ -1994,97 +1832,6 @@ export const uploadServiceImage = async (req, res) => {
     });
   }
 };
-
-/**
- * @desc    Update organization daily conversation quota split (Calls, BI Analyst, WhatsApp AI)
- * @route   PUT /api/organizations/my-org/quota-split
- * @access  Sales Manager / Owner / Super Admin
- */
-export const updateQuotaSplit = async (req, res) => {
-  try {
-    const orgId = req.user?.organizationId;
-    if (!orgId) {
-      return res.status(400).json({
-        success: false,
-        message: "Organization ID is required",
-      });
-    }
-
-    const { Organization } = getMasterModels();
-    const org = await Organization.findById(orgId);
-    if (!org) {
-      return res.status(404).json({
-        success: false,
-        message: "Organization not found",
-      });
-    }
-
-    const { calls, whatsappAi, biAnalyst } = req.body || {};
-
-    const parsedCalls = Math.max(0, parseInt(calls, 10) || 0);
-    const parsedWhatsApp = Math.max(0, parseInt(whatsappAi, 10) || 0);
-    const isBiActive = isAddonActive(org, "biAnalyst");
-
-    if (!isBiActive && biAnalyst && parseInt(biAnalyst, 10) > 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot allocate quota to BI Analyst because the BI Analyst add-on is not active for this organization.",
-      });
-    }
-
-    const parsedBI = isBiActive ? Math.max(0, parseInt(biAnalyst, 10) || 0) : 0;
-    const totalAllocated = parsedCalls + parsedWhatsApp + parsedBI;
-
-    if (totalAllocated > 500) {
-      return res.status(400).json({
-        success: false,
-        message: `Total allocated quota (${totalAllocated}) cannot exceed the daily limit of 500 conversations.`,
-      });
-    }
-
-    checkAndResetDailyAiUsage(org);
-    org.aiSettings.dailyAiUsage.dailyQuotaLimit = 500;
-    org.aiSettings.dailyAiUsage.quotaSplit = {
-      calls: parsedCalls,
-      whatsappAi: parsedWhatsApp,
-      biAnalyst: parsedBI,
-    };
-
-    org.markModified("aiSettings");
-    await org.save();
-
-    // Real-time broadcast
-    try {
-      const io = getIO();
-      if (io) {
-        io.to(`org_${org._id}`).emit("daily_ai_usage_updated", {
-          orgId: org._id.toString(),
-          dailyAiUsage: org.aiSettings.dailyAiUsage,
-        });
-      }
-    } catch (e) {
-      // non-blocking
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Daily conversation quota split updated successfully",
-      data: {
-        dailyAiUsage: org.aiSettings.dailyAiUsage,
-        quotaSplit: org.aiSettings.dailyAiUsage.quotaSplit,
-      },
-    });
-  } catch (error) {
-    console.error("Error updating quota split:", error);
-    return res.status(500).json({
-      success: false,
-      message: error.message || "Failed to update quota split",
-    });
-  }
-};
-
-
 
 // @desc    Upgrade a guest organization to a full CRM subscription
 // @route   POST /api/organizations/:id/upgrade-guest

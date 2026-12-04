@@ -510,20 +510,6 @@ export const sendMessage = async (req, res) => {
     }
 
     // ================================================================
-    // ADMIN VIEW-ONLY ENFORCEMENT
-    // Admins and Sales Managers have strictly VIEW-ONLY access to
-    // sales representative conversations, regardless of request payload.
-    // ================================================================
-    if (senderRole === "sales manager" || senderRole === "super_admin") {
-      if (isRepOwned) {
-        return res.status(403).json({
-          message:
-            "Administrators have View-Only access to sales representative WhatsApp conversations. Only the assigned Sales Representative can send messages.",
-        });
-      }
-    }
-
-    // ================================================================
     // SALES REP ASSIGNMENT ENFORCEMENT
     // Sales reps can ONLY send messages to leads assigned to them.
     // ================================================================
@@ -1408,17 +1394,6 @@ export const sendTemplateToLead = async (req, res) => {
         }).select("_id").lean();
         if (repMessage) isRepOwned = true;
       } catch (_) {}
-    }
-
-    // Admin view-only check
-    if (senderRole === "sales manager" || senderRole === "super_admin") {
-      if (isRepOwned) {
-        return res.status(403).json({
-          success: false,
-          message:
-            "Administrators have View-Only access to sales representative WhatsApp conversations. Only the assigned Sales Representative can send messages.",
-        });
-      }
     }
 
     // Sales rep assignment enforcement

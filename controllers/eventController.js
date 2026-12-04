@@ -34,10 +34,8 @@ export const analyzeVoiceAudio = asyncHandler(async (req, res) => {
       return res.status(400).json({ success: false, message: "Audio recording file is required." });
     }
 
-    const { Organization } = getMasterModels();
     const orgId = req.user?.organizationId?.toString() || req.organization?._id?.toString();
-    const organization = orgId ? await Organization.findById(orgId).lean() : null;
-    const apiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY;
     console.info(`[CONTACT_CAPTURE][${requestId}] Audio received`, {
       organizationId: orgId,
       sizeBytes: audioFile.size,
@@ -49,7 +47,10 @@ export const analyzeVoiceAudio = asyncHandler(async (req, res) => {
       audioFile.mimetype,
       apiKey,
       requestId,
-      { profileRegistration: req.body?.purpose === "profile_registration" },
+      {
+        profileRegistration: req.body?.purpose === "profile_registration",
+        organizationId: orgId,
+      },
     );
     console.info(`[CONTACT_CAPTURE][${requestId}] Audio analyzed`, { durationMs: Date.now() - startedAt });
 
@@ -88,18 +89,14 @@ export const analyzeVoiceAudio = asyncHandler(async (req, res) => {
  */
 export const scanBusinessCard = asyncHandler(async (req, res) => {
   const { imageBase64, mimeType } = req.body;
-  const { Organization } = getMasterModels();
   const orgId = req.user?.organizationId
     ? req.user.organizationId.toString()
     : req.organization?._id?.toString();
 
-  const organization = orgId ? await Organization.findById(orgId).lean() : null;
-  const activeKey = decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
-
   const extracted = await extractBusinessCardData({
     imageBase64,
     mimeType: mimeType || "image/jpeg",
-    geminiApiKey: activeKey,
+    organizationId: orgId,
   });
 
   return sendSuccess(res, {

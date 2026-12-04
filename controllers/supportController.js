@@ -1,7 +1,12 @@
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import SupportTicket from "../models/SupportTicket.js";
 import { getMasterModels } from "../services/tenantManager.js";
-import { decryptApiKey } from "../utils/encryption.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../services/aiWalletService.js";
 
 const SUPPORT_KNOWLEDGE_BASE = `
 You are the dedicated First-Level AI Technical Support Assistant for SalesBuster CRM (salesbuster.ai).
@@ -38,9 +43,9 @@ KEY PRODUCT CAPABILITIES & TROUBLESHOOTING GUIDE:
 4. Follow-ups & Reminders:
    - Scheduled call touches alert sales reps with system notifications and push alerts.
 
-5. AI Auto-Responder & Quota:
-   - Uses Google Gemini API key configured in Organization Profile.
-   - Organization daily quota split partitions turns between WhatsApp, Call Processing, and BI Analyst.
+5. AI Auto-Responder & AI Wallet:
+   - Powered by platform-managed Google Gemini models.
+   - AI usage is billed per token from the organization's AI Wallet (viewable in AI Wallet & Usage).
 
 GUIDELINES FOR YOUR RESPONSES:
 - Provide clear numbered steps to fix the issue.
@@ -60,18 +65,16 @@ export const handleAiSupportChat = async (req, res) => {
       return res.status(400).json({ success: false, error: "Message is required." });
     }
 
-    const { Organization } = getMasterModels();
     const orgId = req.user?.organizationId || req.organization?._id;
-    const organization = orgId ? await Organization.findById(orgId).lean() : null;
-
-    const geminiApiKey =
-      decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+    const geminiApiKey = process.env.GEMINI_API_KEY;
 
     let aiReply = "";
     let suggestedSubject = "";
     let suggestedCategory = "technical_issue";
 
-    if (geminiApiKey) {
+    const walletCheck = orgId ? await checkWalletBalance(orgId) : { allowed: true };
+
+    if (geminiApiKey && walletCheck.allowed) {
       try {
         const model = new ChatGoogleGenerativeAI({
           apiKey: geminiApiKey,
@@ -90,6 +93,20 @@ export const handleAiSupportChat = async (req, res) => {
 
         const response = await model.invoke(messages);
         aiReply = response.content;
+
+        if (orgId) {
+          const usage = extractTokenUsage(response);
+          const inTok = usage.inputTokens || estimateTokensFromText(SUPPORT_KNOWLEDGE_BASE + message);
+          const outTok = usage.outputTokens || estimateTokensFromText(aiReply);
+          await deductAiWalletUsage({
+            organizationId: orgId,
+            model: "gemini-3.5-flash-lite",
+            feature: "support_ai",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            totalTokens: usage.totalTokens || inTok + outTok,
+          });
+        }
       } catch (geminiErr) {
         console.warn("[Support AI] Gemini call failed, using intelligent fallback:", geminiErr.message);
       }

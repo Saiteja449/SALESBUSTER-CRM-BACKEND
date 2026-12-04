@@ -80,9 +80,9 @@ test("Strict Phone Verification - Missing or invalid phone returns false", () =>
 });
 
 // ============================================================================
-// 2. ADMIN VIEW-ONLY & REQUISITE AUTHORIZATION IN sendMessage
+// 2. ADMIN MESSAGING & REQUISITE AUTHORIZATION IN sendMessage
 // ============================================================================
-test("sendMessage - Admin is blocked (403) from sending to rep-owned lead regardless of request sessionId", async () => {
+test("sendMessage - Admin is NOT blocked by view-only restriction on rep-owned lead", async () => {
   const repUserId = new mongoose.Types.ObjectId().toString();
   const leadId = new mongoose.Types.ObjectId().toString();
 
@@ -107,7 +107,6 @@ test("sendMessage - Admin is blocked (403) from sending to rep-owned lead regard
     body: {
       leadId,
       text: "Hello from admin",
-      // Admin attempts to omit or supply an org sessionId
       sessionId: "org_12345",
     },
     tenantModels: {
@@ -136,8 +135,7 @@ test("sendMessage - Admin is blocked (403) from sending to rep-owned lead regard
   const res = createMockRes();
   await sendMessage(req, res);
 
-  assert.equal(res.statusCode, 403, "Admin should receive 403 Forbidden");
-  assert.match(res.data.message, /View-Only access/);
+  assert.notEqual(res.statusCode, 403, "Admin should not be blocked with 403 View-Only access");
 });
 
 test("sendMessage - Sales Rep blocked (403) from sending to lead assigned to another rep", async () => {

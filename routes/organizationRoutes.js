@@ -15,7 +15,6 @@ import {
   getMyOrganization,
   getMyAISettings,
   updateMyAISettings,
-  validateGeminiApiKey,
   uploadKnowledgeDoc,
   deleteKnowledgeDoc,
   getOrgAISettings,
@@ -26,7 +25,6 @@ import {
   getOrganizationServices,
   getOrganizationSettings,
   uploadServiceImage,
-  updateQuotaSplit,
   regenerateWebhookKey,
   deleteOrganization,
 } from "../controllers/organizationController.js";
@@ -110,8 +108,6 @@ router.post(
 // Tenant AI Settings & Knowledge Base (Tenant Owner / Sales Manager)
 router.get("/my-org/ai-settings", protect, getMyAISettings);
 router.put("/my-org/ai-settings", protect, requireManagerOrOwner, updateMyAISettings);
-router.put("/my-org/quota-split", protect, requireManagerOrOwner, updateQuotaSplit);
-router.post("/my-org/validate-gemini-key", protect, requireManagerOrOwner, validateGeminiApiKey);
 router.post(
   "/my-org/knowledge-base/upload",
   protect,

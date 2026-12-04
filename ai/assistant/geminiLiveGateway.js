@@ -3,8 +3,13 @@ import { GoogleGenAI, StartSensitivity, EndSensitivity } from "@google/genai";
 import { buildAssistantTools } from "./tools/index.js";
 import { getISTDateBoundaries } from "./dateUtils.js";
 import { executeToolCall } from "./toolRunner.js";
-import { decryptApiKey } from "../../utils/encryption.js";
 import { reserveAiQuota } from "../../services/aiUsageService.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../../services/aiWalletService.js";
 import { VoiceTelemetry } from "./voiceTelemetry.js";
 
 /**
@@ -447,7 +452,14 @@ export class GeminiLiveSessionManager {
    * Ensures voice queries proceed without deducting from the organization's daily BI credits.
    */
   async ensureTurnQuota() {
-    // Voice agent calling is exempt from BI agent credit deductions
+    const orgId = this.organization?._id || this.organization;
+    if (orgId) {
+      const walletCheck = await checkWalletBalance(orgId);
+      if (!walletCheck.allowed) {
+        this.socket?.emit("bi_voice_error", { message: walletCheck.reason });
+        return false;
+      }
+    }
     this.isTurnReserved = true;
     return true;
   }
@@ -456,12 +468,19 @@ export class GeminiLiveSessionManager {
    * Initializes connection to Google Gemini Live API
    */
   async start() {
-    const geminiApiKey =
-      decryptApiKey(this.organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+    const orgId = this.organization?._id || this.organization;
+    if (orgId) {
+      const walletCheck = await checkWalletBalance(orgId);
+      if (!walletCheck.allowed) {
+        throw new Error(walletCheck.reason);
+      }
+    }
+
+    const geminiApiKey = process.env.GEMINI_API_KEY;
 
     if (!geminiApiKey) {
       throw new Error(
-        "Google Gemini API Key is not configured. Please configure it in Organization Settings."
+        "Google Gemini API Key is not configured on the server. Please set GEMINI_API_KEY."
       );
     }
 
@@ -962,6 +981,24 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
         if (this.currentTurnId) {
           this.telemetry.endTurn(this.currentTurnId);
           this.currentTurnId = null;
+        }
+        const orgId = this.organization?._id || this.organization;
+        if (orgId) {
+          const usage = extractTokenUsage(message);
+          const inTok =
+            usage.inputTokens ||
+            Math.max(100, estimateTokensFromText(this.currentTurnUserText || "") + this.audioChunksInCount * 25);
+          const outTok =
+            usage.outputTokens ||
+            Math.max(100, estimateTokensFromText(this.currentTurnAssistantText || "") + this.audioChunksOutCount * 50);
+          deductAiWalletUsage({
+            organizationId: orgId,
+            model: "gemini-3.8-live",
+            feature: "live_voice",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            totalTokens: usage.totalTokens || inTok + outTok,
+          }).catch(() => {});
         }
         this.audioChunksInCount = 0;
         this.audioChunksOutCount = 0;

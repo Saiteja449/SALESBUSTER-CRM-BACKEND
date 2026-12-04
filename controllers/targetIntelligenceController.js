@@ -25,20 +25,7 @@ import {
 /**
  * Resolve active Gemini API key from organization settings or environment
  */
-export function resolveGeminiKey(req) {
-  const orgKey = req.organization?.aiSettings?.geminiApiKey;
-  if (orgKey && typeof orgKey === "string" && orgKey.trim().length > 5) {
-    try {
-      const decrypted = decryptApiKey(orgKey.trim());
-      if (decrypted && decrypted.trim().length > 5) {
-        return decrypted.trim();
-      }
-    } catch {
-      if (orgKey.startsWith("AIza")) {
-        return orgKey.trim();
-      }
-    }
-  }
+export function resolveGeminiKey() {
   if (process.env.GEMINI_API_KEY) {
     return process.env.GEMINI_API_KEY.trim();
   }

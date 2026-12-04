@@ -1,4 +1,10 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../aiWalletService.js";
 
 const PRIMARY_MODEL = process.env.CARD_VISION_MODEL || "gemini-3.5-flash-lite";
 const FALLBACK_MODEL = "gemini-2.5-flash";
@@ -13,12 +19,19 @@ const FALLBACK_MODEL = "gemini-2.5-flash";
  * @param {string} params.geminiApiKey - API key
  * @returns {Promise<Object>} Extracted contact details
  */
-export async function extractBusinessCardData({ imageBase64, mimeType = "image/jpeg", geminiApiKey }) {
+export async function extractBusinessCardData({ imageBase64, mimeType = "image/jpeg", organizationId = null }) {
   if (!imageBase64 || typeof imageBase64 !== "string") {
     throw new Error("Base64 image data is required for card extraction.");
   }
 
-  const apiKey = geminiApiKey || process.env.GEMINI_API_KEY;
+  if (organizationId) {
+    const walletCheck = await checkWalletBalance(organizationId);
+    if (!walletCheck.allowed) {
+      throw new Error(walletCheck.reason);
+    }
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("Gemini API key is required for card vision extraction.");
   }
@@ -81,6 +94,19 @@ Return ONLY a valid JSON object matching this schema:
     const result = await model.generateContent([prompt, imagePart]);
     const responseText = result.response?.text();
     if (!responseText) throw new Error("Empty response from Gemini Vision model");
+    if (organizationId) {
+      const usage = extractTokenUsage(result);
+      const inTok = usage.inputTokens || estimateTokensFromText(prompt) + 258;
+      const outTok = usage.outputTokens || estimateTokensFromText(responseText);
+      await deductAiWalletUsage({
+        organizationId,
+        model: modelName,
+        feature: "card_vision",
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: usage.totalTokens || inTok + outTok,
+      });
+    }
     return JSON.parse(responseText);
   };
 

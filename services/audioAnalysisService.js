@@ -2,6 +2,11 @@ import fs from "fs";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { GoogleAIFileManager } from "@google/generative-ai/server";
 import dotenv from "dotenv";
+import {
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "./aiWalletService.js";
 
 dotenv.config();
 
@@ -55,12 +60,14 @@ const resolveAudioMimeType = (filePath, fallbackMime) => {
 export const analyzeAudioFile = async (
   filePath,
   mimeType,
-  customApiKey = null,
+  options = {},
 ) => {
-  const activeKey = customApiKey || process.env.GEMINI_API_KEY;
+  const organizationId =
+    typeof options === "object" && options !== null ? options.organizationId : null;
+  const activeKey = process.env.GEMINI_API_KEY;
   if (!activeKey) {
     throw new Error(
-      "Google Gemini API Key is missing. Please configure your API key in Organization Profile or set GEMINI_API_KEY in environment variables.",
+      "Google Gemini API Key is missing. Please set GEMINI_API_KEY in environment variables.",
     );
   }
 
@@ -203,6 +210,7 @@ If and ONLY IF the audio is completely silent, corrupted with no detectable spee
     );
 
     let result = null;
+    let usedModel = preferredModel;
     try {
       const model = genAI.getGenerativeModel({ 
         model: preferredModel,
@@ -228,6 +236,7 @@ If and ONLY IF the audio is completely silent, corrupted with no detectable spee
           `[AudioAnalysis] ${preferredModel} not found or unsupported for this key/region, falling back to gemini-3.5-flash-lite:`,
           modelErr.message,
         );
+        usedModel = "gemini-3.5-flash-lite";
         const fallbackModel = genAI.getGenerativeModel({
           model: "gemini-3.5-flash-lite",
           generationConfig: { responseMimeType: "application/json" }
@@ -248,6 +257,21 @@ If and ONLY IF the audio is completely silent, corrupted with no detectable spee
 
     const fullText = result.response.text();
     console.log(`[AudioAnalysis] Generation complete for ${filePath}`);
+
+    if (organizationId) {
+      const usage = extractTokenUsage(result);
+      const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+      const outTok = usage.outputTokens || estimateTokensFromText(fullText);
+      await deductAiWalletUsage({
+        organizationId,
+        model: usedModel,
+        feature: "audio_analysis",
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: usage.totalTokens || inTok + outTok,
+        metadata: { filePath: path.basename(filePath) },
+      });
+    }
 
     // Parse the JSON and build markdown equivalent to avoid breaking the frontend
     let parsedJson = {};

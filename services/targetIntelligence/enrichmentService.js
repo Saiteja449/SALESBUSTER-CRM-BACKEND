@@ -1,5 +1,10 @@
 import dns from "node:dns/promises";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../aiWalletService.js";
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 
@@ -388,6 +393,19 @@ Return JSON:
 
       const res = await model.generateContent(prompt);
       const text = res?.response?.text();
+      if (options?.organizationId) {
+        const usage = extractTokenUsage(res);
+        const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+        const outTok = usage.outputTokens || estimateTokensFromText(text);
+        await deductAiWalletUsage({
+          organizationId: options.organizationId,
+          model: CONFIGURED_GEMINI_MODEL,
+          feature: "target_intelligence",
+          inputTokens: inTok,
+          outputTokens: outTok,
+          totalTokens: usage.totalTokens || inTok + outTok,
+        });
+      }
       if (text) {
         const parsed = JSON.parse(text);
         if (parsed.description && !result.description) {

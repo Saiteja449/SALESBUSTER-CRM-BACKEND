@@ -8,9 +8,13 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
 import { Document } from "@langchain/core/documents";
 import mammoth from "mammoth";
-import { decryptApiKey } from "../utils/encryption.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  estimateTokensFromText,
+} from "./aiWalletService.js";
 
-const getQdrantConfig = (customApiKey = null, requireEmbeddings = true) => {
+const getQdrantConfig = (requireEmbeddings = true) => {
   const qdrantUrl = process.env.CLUSTER_ENDPOINT;
   const qdrantApiKey = process.env.QDRANT_API_KEY;
 
@@ -27,10 +31,10 @@ const getQdrantConfig = (customApiKey = null, requireEmbeddings = true) => {
     return { client, embeddings: null };
   }
 
-  const geminiApiKey = customApiKey;
+  const geminiApiKey = process.env.GEMINI_API_KEY;
   if (!geminiApiKey) {
     throw new Error(
-      "Organization Google Gemini API Key is not configured. Please add and save your Gemini API Key in Step 1 before uploading knowledge documents.",
+      "Platform Google Gemini API Key is not configured in environment.",
     );
   }
 
@@ -78,8 +82,14 @@ const loadFileDocuments = async (filePath, originalName) => {
  * Ingests an uploaded document into the organization's Qdrant vector store
  */
 export const ingestDocumentForOrg = async ({ organization, filePath, originalName, fileSize }) => {
-  const geminiApiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey);
-  const { client, embeddings } = getQdrantConfig(geminiApiKey);
+  const orgId = organization?._id || organization;
+  if (orgId) {
+    const walletCheck = await checkWalletBalance(orgId);
+    if (!walletCheck.allowed) {
+      throw new Error(walletCheck.reason);
+    }
+  }
+  const { client, embeddings } = getQdrantConfig(true);
   const collectionName = getOrgCollectionName(organization);
   const docId = `doc_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
 
@@ -198,6 +208,20 @@ export const ingestDocumentForOrg = async ({ organization, filePath, originalNam
     if (i + BATCH_SIZE < splitDocs.length) {
       await new Promise((r) => setTimeout(r, DELAY_MS));
     }
+  }
+
+  if (orgId && splitDocs.length > 0) {
+    const totalChars = splitDocs.reduce((sum, d) => sum + (d.pageContent?.length || 0), 0);
+    const embTokens = Math.max(1, Math.ceil(totalChars / 4));
+    await deductAiWalletUsage({
+      organizationId: orgId,
+      model: "gemini-embedding-2",
+      feature: "embeddings",
+      inputTokens: embTokens,
+      outputTokens: 0,
+      totalTokens: embTokens,
+      metadata: { originalName, chunks: splitDocs.length },
+    });
   }
 
   // 6. Record document in Organization aiSettings

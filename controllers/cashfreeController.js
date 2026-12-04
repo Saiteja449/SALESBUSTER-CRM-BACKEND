@@ -12,6 +12,11 @@ import { getEffectiveOrganizationSeats } from "../services/addonEntitlementServi
 import { sendPaymentReceiptEmail } from "../helpers/emailHelper.js";
 import { generateInvoicePdfBuffer } from "../helpers/invoicePdfHelper.js";
 import {
+  creditAiWallet,
+  getEffectiveModelPricing,
+  invalidateModelPricingCache,
+} from "../services/aiWalletService.js";
+import {
   createCashfreePgOrder,
   fetchCashfreePgOrder,
   fetchCashfreePgPayments,
@@ -127,6 +132,7 @@ export const DEFAULT_PLAN_CATALOG = [
       "Meta Cloud Broadcast Engine",
       "Priority Onboarding & Tech Support",
     ],
+    aiWalletCreditsInr: 4000,
     isActive: true,
   },
   {
@@ -144,6 +150,7 @@ export const DEFAULT_PLAN_CATALOG = [
       "AI Follow-up Tracking",
       "Flexible 3-Month Renewal Cycle",
     ],
+    aiWalletCreditsInr: 1000,
     isActive: true,
   },
 ];
@@ -162,6 +169,16 @@ export const getEffectivePlanCatalog = (sysSettings) => {
     const defaultPeriod = durationMonths === 12
       ? `year (₹${monthly.toLocaleString("en-IN")}/mo)`
       : `quarter (₹${monthly.toLocaleString("en-IN")}/mo)`;
+    const defaultCredits =
+      durationMonths >= 12 || id === "yearly" || id === "annual"
+        ? 4000
+        : durationMonths === 3 || id === "quarterly"
+        ? 1000
+        : 0;
+    const aiWalletCreditsInr =
+      raw.aiWalletCreditsInr !== undefined && Number.isFinite(Number(raw.aiWalletCreditsInr))
+        ? Math.max(0, Number(raw.aiWalletCreditsInr))
+        : defaultCredits;
     return {
       ...raw,
       id,
@@ -169,6 +186,7 @@ export const getEffectivePlanCatalog = (sysSettings) => {
       durationMonths,
       period: raw.period || defaultPeriod,
       features: Array.isArray(raw.features) ? raw.features : [],
+      aiWalletCreditsInr,
       isActive: raw.isActive !== false,
     };
   };
@@ -796,6 +814,27 @@ export const fulfillOrderBenefits = async (order) => {
       applyPaidAddonItems(org, order);
       await org.save();
 
+      if (order.purpose === "subscription") {
+        const defaultCredits =
+          fulfilledTerm === "yearly" ? 4000 : fulfilledTerm === "quarterly" ? 1000 : 0;
+        const creditsToAdd =
+          matchedFulfillPlan?.aiWalletCreditsInr !== undefined
+            ? Number(matchedFulfillPlan.aiWalletCreditsInr)
+            : defaultCredits;
+        if (creditsToAdd > 0) {
+          await creditAiWallet({
+            organizationId: org._id,
+            amountInr: creditsToAdd,
+            category: fulfilledTerm === "yearly" ? "package_yearly" : "package_quarterly",
+            orderId: order.orderId,
+            description: `${
+              fulfilledTerm === "yearly" ? "Yearly" : "Quarterly"
+            } Package AI Wallet Credit (₹${creditsToAdd.toLocaleString("en-IN")})`,
+            metadata: { planId: order.planId || fulfilledTerm },
+          });
+        }
+      }
+
       order.organizationId = org._id;
       console.log(`[CashfreeFulfillment] Auto-provisioned new tenant organization: ${org._id} (${org.name})`);
     } else {
@@ -1002,6 +1041,42 @@ export const fulfillOrderBenefits = async (order) => {
 
       applyPaidAddonItems(org, order);
       await org.save();
+
+      if (order.purpose === "subscription" && order.planId) {
+        const matchedRenewPlan = findPlanInCatalog(order.planId, fulfillPlanCatalog);
+        const { term: renewTerm } = resolvePlanTermAndMonths(matchedRenewPlan, order.planId);
+        const defaultCredits =
+          renewTerm === "yearly" ? 4000 : renewTerm === "quarterly" ? 1000 : 0;
+        const creditsToAdd =
+          matchedRenewPlan?.aiWalletCreditsInr !== undefined
+            ? Number(matchedRenewPlan.aiWalletCreditsInr)
+            : defaultCredits;
+        if (creditsToAdd > 0) {
+          await creditAiWallet({
+            organizationId: org._id,
+            amountInr: creditsToAdd,
+            category: renewTerm === "yearly" ? "package_yearly" : "package_quarterly",
+            orderId: order.orderId,
+            description: `${
+              renewTerm === "yearly" ? "Yearly" : "Quarterly"
+            } Package AI Wallet Credit (₹${creditsToAdd.toLocaleString("en-IN")})`,
+            metadata: { planId: order.planId || renewTerm },
+          });
+        }
+      } else if (order.purpose === "wallet_credits" || order.purpose === "service") {
+        const rechargeAmount = Number(order.baseAmount || order.orderAmount || 0);
+        if (rechargeAmount > 0) {
+          await creditAiWallet({
+            organizationId: org._id,
+            amountInr: rechargeAmount,
+            category: "wallet_recharge",
+            orderId: order.orderId,
+            description: `AI Wallet Recharge (₹${rechargeAmount.toLocaleString("en-IN")})`,
+            metadata: { orderAmount: order.orderAmount },
+          });
+        }
+      }
+
       console.log(`[CashfreeFulfillment] Benefits successfully applied for org: ${org._id}`);
     }
 
@@ -2033,6 +2108,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
         : 1199;
     const addons = getEffectiveAddonCatalog(settings);
     const plans = getEffectivePlanCatalog(settings);
+    const aiModelPricing = getEffectiveModelPricing(settings);
 
     return res.status(200).json({
       success: true,
@@ -2042,6 +2118,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
         extraRepMonthlyPriceQuarterly,
         addons,
         plans,
+        aiModelPricing,
         updatedBy: settings?.updatedBy || "System",
         updatedAt: settings?.updatedAt || null,
       },
@@ -2058,7 +2135,12 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
  */
 export const updatePricingSettingsHandler = async (req, res) => {
   try {
-    const { gstRate, extraRepMonthlyPriceYearly, extraRepMonthlyPriceQuarterly } = req.body;
+    const {
+      gstRate,
+      extraRepMonthlyPriceYearly,
+      extraRepMonthlyPriceQuarterly,
+      aiModelPricing,
+    } = req.body;
     const { SystemSettings } = getMasterModels();
     if (!SystemSettings) {
       return res.status(500).json({ success: false, message: "SystemSettings model unavailable." });
@@ -2093,8 +2175,24 @@ export const updatePricingSettingsHandler = async (req, res) => {
       settings.extraRepMonthlyPriceQuarterly = parsedQuarterly;
     }
 
+    if (Array.isArray(aiModelPricing)) {
+      settings.aiModelPricing = aiModelPricing
+        .filter((m) => m && String(m.modelId || "").trim())
+        .map((m) => ({
+          modelId: String(m.modelId).trim().toLowerCase(),
+          displayName: String(m.displayName || m.modelId).trim(),
+          provider: String(m.provider || "google").trim().toLowerCase(),
+          inputRatePer1MInr: Math.max(0, Number(m.inputRatePer1MInr) || 0),
+          outputRatePer1MInr: Math.max(0, Number(m.outputRatePer1MInr) || 0),
+          perRequestFlatInr: Math.max(0, Number(m.perRequestFlatInr) || 0),
+          isActive: m.isActive !== false,
+        }));
+      settings.markModified("aiModelPricing");
+    }
+
     settings.updatedBy = req.user?.name || req.user?.email || "Admin";
     await settings.save();
+    invalidateModelPricingCache();
 
     return res.status(200).json({
       success: true,
@@ -2105,6 +2203,7 @@ export const updatePricingSettingsHandler = async (req, res) => {
         extraRepMonthlyPriceQuarterly: settings.extraRepMonthlyPriceQuarterly,
         addons: getEffectiveAddonCatalog(settings),
         plans: getEffectivePlanCatalog(settings),
+        aiModelPricing: getEffectiveModelPricing(settings),
         updatedBy: settings.updatedBy,
         updatedAt: settings.updatedAt,
       },
@@ -2315,6 +2414,7 @@ export const createAdminPlanHandler = async (req, res) => {
       popular = false,
       saveBadge = "",
       features = [],
+      aiWalletCreditsInr,
       isActive = true,
     } = req.body;
     const numericPrice = Number(price);
@@ -2337,6 +2437,11 @@ export const createAdminPlanHandler = async (req, res) => {
     const months = Number.isFinite(Number(durationMonths)) && Number(durationMonths) > 0
       ? Number(durationMonths)
       : normalizedId === "yearly" ? 12 : 3;
+    const defaultCredits = months >= 12 ? 4000 : months === 3 ? 1000 : 0;
+    const creditsInr =
+      aiWalletCreditsInr !== undefined && Number.isFinite(Number(aiWalletCreditsInr))
+        ? Math.max(0, Number(aiWalletCreditsInr))
+        : defaultCredits;
 
     settings.planCatalog.push({
       id: normalizedId,
@@ -2348,6 +2453,7 @@ export const createAdminPlanHandler = async (req, res) => {
       popular: Boolean(popular),
       saveBadge: String(saveBadge || "").trim(),
       features: parseFeaturesList(features),
+      aiWalletCreditsInr: creditsInr,
       isActive: Boolean(isActive),
     });
     await settings.save();
@@ -2370,7 +2476,18 @@ export const createAdminPlanHandler = async (req, res) => {
 export const updateAdminPlanHandler = async (req, res) => {
   try {
     const { planId } = req.params;
-    const { title, price, period, durationMonths, description, popular, saveBadge, features, isActive } = req.body;
+    const {
+      title,
+      price,
+      period,
+      durationMonths,
+      description,
+      popular,
+      saveBadge,
+      features,
+      aiWalletCreditsInr,
+      isActive,
+    } = req.body;
 
     const { SystemSettings } = getMasterModels();
     const settings = await loadOrInitPlanSettings(SystemSettings, req.user);
@@ -2392,6 +2509,9 @@ export const updateAdminPlanHandler = async (req, res) => {
     if (saveBadge !== undefined) target.saveBadge = String(saveBadge).trim();
     if (isActive !== undefined) target.isActive = Boolean(isActive);
     if (features !== undefined) target.features = parseFeaturesList(features);
+    if (aiWalletCreditsInr !== undefined && Number.isFinite(Number(aiWalletCreditsInr)) && Number(aiWalletCreditsInr) >= 0) {
+      target.aiWalletCreditsInr = Number(aiWalletCreditsInr);
+    }
 
     settings.markModified("planCatalog");
     await settings.save();

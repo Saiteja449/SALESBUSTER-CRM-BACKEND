@@ -1,4 +1,10 @@
 import { createGeminiClient, GEMINI_MODELS } from "../../configs/gemini.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../aiWalletService.js";
 
 /**
  * Single-Speaker Voice Detail & Attendee Contact Extraction Service.
@@ -602,7 +608,15 @@ export async function extractSpeakerAwareContact({
   }
 
   try {
-    const ai = createGeminiClient(organization);
+    const orgId = organization?._id || organization;
+    if (orgId) {
+      const walletCheck = await checkWalletBalance(orgId);
+      if (!walletCheck.allowed) {
+        return baseline;
+      }
+    }
+
+    const ai = createGeminiClient();
     const modelName = GEMINI_MODELS.EXTRACTION_SUMMARY;
     const prompt = buildSpeakerAwarePrompt({ segmentsText, hostUser, organization });
 
@@ -616,6 +630,19 @@ export async function extractSpeakerAwareContact({
     });
 
     const rawText = response.text || "";
+    if (orgId) {
+      const usage = extractTokenUsage(response);
+      const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+      const outTok = usage.outputTokens || estimateTokensFromText(rawText);
+      await deductAiWalletUsage({
+        organizationId: orgId,
+        model: modelName,
+        feature: "contact_extraction",
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: usage.totalTokens || inTok + outTok,
+      });
+    }
     const cleanJson = rawText
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/i, "")

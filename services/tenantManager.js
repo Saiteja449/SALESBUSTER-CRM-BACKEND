@@ -8,7 +8,6 @@ import Followup from "../models/Followup.js";
 import Notification from "../models/Notification.js";
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
-import AILog from "../models/AILog.js";
 import AILimit from "../models/AILimit.js";
 import AssignmentState from "../models/AssignmentState.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
@@ -46,6 +45,7 @@ import CashfreeOrder, { cashfreeOrderSchema } from "../models/CashfreeOrder.js";
 import CashfreeWebhookEvent, { cashfreeWebhookEventSchema } from "../models/CashfreeWebhookEvent.js";
 import ApiActivityLog, { apiActivityLogSchema } from "../models/ApiActivityLog.js";
 import UserSession, { userSessionSchema } from "../models/UserSession.js";
+import WalletTransaction, { walletTransactionSchema } from "../models/WalletTransaction.js";
 
 let _masterModelsOverride = null;
 let _tenantModelsOverride = null;
@@ -125,9 +125,9 @@ export const getMasterModels = () => {
     UserSession:
       masterDb.models.UserSession ||
       masterDb.model("UserSession", userSessionSchema),
-    SystemSettings:
-      masterDb.models.SystemSettings ||
-      masterDb.model("SystemSettings", SystemSettings.schema),
+    WalletTransaction:
+      masterDb.models.WalletTransaction ||
+      masterDb.model("WalletTransaction", walletTransactionSchema),
     masterDb,
   };
 };
@@ -164,7 +164,6 @@ export const getTenantModels = (tenantDbName) => {
     Conversation:
       db.models.Conversation || db.model("Conversation", Conversation.schema),
     Message: db.models.Message || db.model("Message", Message.schema),
-    AILog: db.models.AILog || db.model("AILog", AILog.schema),
     AILimit: db.models.AILimit || db.model("AILimit", AILimit.schema),
     AssignmentState:
       db.models.AssignmentState ||

@@ -12,7 +12,6 @@ import dotenv from "dotenv";
 
 import Lead from "../models/Lead.js";
 import Message from "../models/Message.js";
-import AILog from "../models/AILog.js";
 import Followup from "../models/Followup.js";
 import Notification from "../models/Notification.js";
 import User from "../models/User.js";
@@ -21,8 +20,13 @@ import Organization, { getDefaultAISettings } from "../models/Organization.js";
 import { getMasterModels } from "../services/tenantManager.js";
 import { getOrgCollectionName } from "../services/knowledgeService.js";
 import { resolveNotificationUserIds } from "../services/notificationRecipients.js";
-import { decryptApiKey } from "../utils/encryption.js";
 import { recordAiUsage, checkAiQuotaAvailable, reserveAiQuota, releaseAiQuota } from "../services/aiUsageService.js";
+import {
+  checkWalletBalance,
+  deductAiWalletUsage,
+  extractTokenUsage,
+  estimateTokensFromText,
+} from "../services/aiWalletService.js";
 import { getIO } from "../socket/socket.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -62,7 +66,7 @@ export const getVectorStoreForOrg = async (organization) => {
   try {
     const qdrantUrl = process.env.CLUSTER_ENDPOINT;
     const qdrantApiKey = process.env.QDRANT_API_KEY;
-    const geminiApiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey);
+    const geminiApiKey = process.env.GEMINI_API_KEY;
 
     if (!qdrantUrl || !qdrantApiKey) {
       console.warn("Qdrant cluster endpoint or API key missing.");
@@ -71,7 +75,7 @@ export const getVectorStoreForOrg = async (organization) => {
 
     if (!geminiApiKey) {
       console.warn(
-        `[AI Service] Missing Gemini API key for ${organization?.name || "organization"}. RAG vector store disabled.`,
+        `[AI Service] Missing platform GEMINI_API_KEY. RAG vector store disabled.`,
       );
       return null;
     }
@@ -519,7 +523,6 @@ export const generateAIResponse = async (
       tenantModels?.AssignmentState || AssignmentState;
     const NotificationModel = tenantModels?.Notification || Notification;
     const MessageModel = tenantModels?.Message || Message;
-    const AILogModel = tenantModels?.AILog || AILog;
     const FollowupModel = tenantModels?.Followup || Followup;
 
     const lead = await LeadModel.findById(leadId);
@@ -542,13 +545,13 @@ export const generateAIResponse = async (
 
     const defaults = getDefaultAISettings(organization?.name || "");
 
-    // Decrypt organization's dedicated Gemini API Key (STRICT: NO GLOBAL FALLBACK)
-    const geminiApiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey);
+    // Platform Gemini API Key
+    const geminiApiKey = process.env.GEMINI_API_KEY;
     if (!geminiApiKey) {
       console.warn(
-        `[AI Service] AI response blocked for ${organization?.name || "organization"}: Gemini API Key is missing. Every organization must configure their own Gemini API key.`,
+        `[AI Service] AI response blocked for ${organization?.name || "organization"}: Platform GEMINI_API_KEY is missing.`,
       );
-      return "Thank you for reaching out! Our automated assistant is currently paused as the organization's Google Gemini API key has not been configured in the dashboard. A sales representative will be with you shortly.";
+      return "Thank you for reaching out! Our automated assistant is temporarily unavailable. A sales representative will be with you shortly.";
     }
 
     // Check if AI setup has been completed for this organization
@@ -564,13 +567,13 @@ export const generateAIResponse = async (
       return "Thank you for reaching out! Our team is currently finalizing our automated assistant. A sales representative will be with you shortly.";
     }
 
-    // Atomically reserve WhatsApp AI Daily Quota before invoking model
+    // Atomically check AI Wallet balance & record analytics before invoking model
     const quotaReservation = await reserveAiQuota(organization?._id || organization, "whatsapp", 1);
     if (!quotaReservation.allowed) {
       console.warn(
         `[AI Service] AI response aborted for ${organization?.name || "organization"}: ${quotaReservation.reason}`,
       );
-      return "Thank you for reaching out! Our automated assistant has reached today's conversation limit. A sales representative will be with you shortly.";
+      return "Thank you for reaching out! Our automated assistant is currently paused. A sales representative will be with you shortly.";
     }
 
     const effectiveSettings = {
@@ -708,6 +711,18 @@ Latest Message: ${incomingText}`;
 
       try {
         const results = await vs.similaritySearch(finalSearchQuery, 15);
+        if (organization?._id) {
+          const embTokens = estimateTokensFromText(finalSearchQuery);
+          await deductAiWalletUsage({
+            organizationId: organization._id,
+            model: "gemini-embedding-2",
+            feature: "embeddings",
+            inputTokens: embTokens,
+            outputTokens: 0,
+            totalTokens: embTokens,
+            metadata: { leadId },
+          });
+        }
         const documents = results.map((r) => r.pageContent);
 
         if (documents.length > 0 && process.env.VOYAGE_API_KEY) {
@@ -721,6 +736,20 @@ Latest Message: ${incomingText}`;
               model: "rerank-2.5",
               topK: 5,
             });
+            if (organization?._id) {
+              const rerankTokens =
+                Number(rerankRes?.meta?.billedUnits?.totalTokens) ||
+                estimateTokensFromText(finalSearchQuery + " " + documents.join(" "));
+              await deductAiWalletUsage({
+                organizationId: organization._id,
+                model: "rerank-2.5",
+                feature: "rerank",
+                inputTokens: rerankTokens,
+                outputTokens: 0,
+                totalTokens: rerankTokens,
+                metadata: { leadId },
+              });
+            }
             if (rerankRes.data) {
               ragContext = rerankRes.data
                 .map((item) => item.document || documents[item.index])
@@ -777,12 +806,29 @@ Latest Message: ${incomingText}`;
                 maxOutputTokens: 1500,
                 apiKey: geminiApiKey,
               });
-        const structuredModel = model.withStructuredOutput(qualificationSchema);
-        parsed = await structuredModel.invoke([
+        const structuredModel = model.withStructuredOutput(qualificationSchema, {
+          includeRaw: true,
+        });
+        const resultWithRaw = await structuredModel.invoke([
           ["system", systemPrompt],
           ["user", incomingText],
         ]);
+        parsed = resultWithRaw?.parsed ?? resultWithRaw;
         responseModelName = modelName;
+        const usage = extractTokenUsage(resultWithRaw?.raw);
+        const inTok = usage.inputTokens || estimateTokensFromText(systemPrompt + "\n" + incomingText);
+        const outTok = usage.outputTokens || estimateTokensFromText(JSON.stringify(parsed));
+        if (organization?._id) {
+          await deductAiWalletUsage({
+            organizationId: organization._id,
+            model: modelName,
+            feature: "whatsapp_ai",
+            inputTokens: inTok,
+            outputTokens: outTok,
+            totalTokens: usage.totalTokens || inTok + outTok,
+            metadata: { leadId },
+          });
+        }
         console.log(`Success with model: ${modelName}`);
         break;
       } catch (e) {
@@ -824,15 +870,6 @@ Latest Message: ${incomingText}`;
     if (parsed.reply) {
       parsed.reply = formatReplyText(parsed.reply);
     }
-
-    // Record AI Log
-    await AILogModel.create({
-      leadId,
-      prompt: systemPrompt + "\n\nUser Message: " + incomingText,
-      response: JSON.stringify(parsed, null, 2),
-      model: `${responseModelName || primaryModelName} (Dynamic Multi-Tenant RAG)`,
-      tokensUsed: 0,
-    });
 
     const updatePayload = {};
     let matchedService = null;
@@ -1420,12 +1457,18 @@ export const summarizeChatConversation = async ({
     })
     .join("\n");
 
-  // Resolve Gemini API key
-  const geminiApiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey);
+  // Resolve platform Gemini API key & check AI Wallet
+  const geminiApiKey = process.env.GEMINI_API_KEY;
   if (!geminiApiKey) {
-    throw new Error(
-      "Gemini API key is not configured for this organization. Please add it in Organization Settings → AI Settings.",
-    );
+    throw new Error("Platform GEMINI_API_KEY is not configured.");
+  }
+
+  const orgId = organization?._id || organization;
+  if (orgId) {
+    const walletCheck = await checkWalletBalance(orgId);
+    if (!walletCheck.allowed) {
+      throw new Error(walletCheck.reason);
+    }
   }
 
   const llm = new ChatGoogleGenerativeAI({
@@ -1461,6 +1504,21 @@ Return ONLY the JSON object. Do not include any other text.`;
   );
   const response = await llm.invoke(prompt);
   const rawText = (response.content || "").trim();
+
+  if (orgId) {
+    const usage = extractTokenUsage(response);
+    const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+    const outTok = usage.outputTokens || estimateTokensFromText(rawText);
+    await deductAiWalletUsage({
+      organizationId: orgId,
+      model: "gemini-3.5-flash-lite",
+      feature: "conversation_summary",
+      inputTokens: inTok,
+      outputTokens: outTok,
+      totalTokens: usage.totalTokens || inTok + outTok,
+      metadata: { leadId },
+    });
+  }
 
   // Parse the response — strip markdown code fences if present
   let parsed;

@@ -37,10 +37,15 @@ export const extractLiveVoiceDetails = async (req, res) => {
       fileSizeBytes: audioFile.size,
       mimeType: audioFile.mimetype,
     });
-    const organization = await Organization.findById(orgId).lean();
-    const geminiApiKey = decryptApiKey(organization?.aiSettings?.geminiApiKey) || process.env.GEMINI_API_KEY;
+    const geminiApiKey = process.env.GEMINI_API_KEY;
     console.info(`[ManagerLiveVoice][${requestId}] Gemini key configured: ${Boolean(geminiApiKey)}`);
-    const extracted = await extractProspectDetailsFromVoice(audioFile.path, audioFile.mimetype, geminiApiKey, requestId);
+    const extracted = await extractProspectDetailsFromVoice(
+      audioFile.path,
+      audioFile.mimetype,
+      geminiApiKey,
+      requestId,
+      { organizationId: orgId },
+    );
 
     const populatedFields = ["customerName", "companyName", "designation", "spokenPhone", "keyTopic"]
       .filter((field) => Boolean(extracted[field]));
@@ -111,10 +116,7 @@ export const captureAndSendLiveVoiceWhatsApp = async (req, res) => {
       });
     }
 
-    const organization = await Organization.findById(orgId).lean();
-    const geminiApiKey =
-      decryptApiKey(organization?.aiSettings?.geminiApiKey) ||
-      process.env.GEMINI_API_KEY;
+    const geminiApiKey = process.env.GEMINI_API_KEY;
 
     // 1. Voice extraction via Gemini Multimodal AI
     console.log(`[ManagerLiveVoice] Analyzing audio file: ${audioPath}`);
@@ -123,7 +125,9 @@ export const captureAndSendLiveVoiceWhatsApp = async (req, res) => {
       extracted = await extractProspectDetailsFromVoice(
         audioPath,
         audioFile.mimetype,
-        geminiApiKey
+        geminiApiKey,
+        "live-voice-send",
+        { organizationId: orgId },
       );
     } catch (extractErr) {
       console.error("[ManagerLiveVoice] Voice extraction failed:", extractErr.message);

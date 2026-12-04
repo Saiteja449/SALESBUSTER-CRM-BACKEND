@@ -1051,8 +1051,7 @@ const processInboundMessages = async (
         lead.aiEnabled &&
         !lead.disableAI &&
         !isAiPaused &&
-        org.aiSettings?.isAiConfigured &&
-        org.aiSettings?.geminiApiKey;
+        org.aiSettings?.isAiConfigured;
 
       if (!canAiReply) {
         continue;
