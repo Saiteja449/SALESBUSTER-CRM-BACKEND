@@ -2139,10 +2139,61 @@ const loadOrInitAddonSettings = async (SystemSettings, user) => {
  * Create a new configurable addon/feature in SystemSettings
  */
 export const createAdminAddonHandler = async (req, res) => {
-  return res.status(403).json({
-    success: false,
-    message: "Add-ons are managed directly in the database and cannot be created from admin.",
-  });
+  try {
+    const { id, title, price, description = "", icon = "Sparkles", features = [], isActive = true } = req.body;
+    const oneTimePrice = Number(price);
+    if (!title || !Number.isFinite(oneTimePrice) || oneTimePrice < 0) {
+      return res.status(400).json({ success: false, message: "Title and a valid monthly price are required." });
+    }
+
+    const { SystemSettings } = getMasterModels();
+    const settings = await loadOrInitAddonSettings(SystemSettings, req.user);
+
+    const normalizedId = String(
+      id ||
+        title
+          .toLowerCase()
+          .trim()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+    ).trim();
+
+    if (!normalizedId) {
+      return res.status(400).json({ success: false, message: "Valid addon ID slug is required." });
+    }
+
+    if (settings.addonCatalog.some((a) => a.id === normalizedId)) {
+      return res.status(409).json({ success: false, message: `Addon with ID '${normalizedId}' already exists.` });
+    }
+
+    const parsedFeatures = Array.isArray(features)
+      ? features.map((f) => String(f).trim()).filter(Boolean)
+      : String(features || "")
+          .split(/[\n,]+/)
+          .map((f) => f.trim())
+          .filter(Boolean);
+
+    settings.addonCatalog.push({
+      id: normalizedId,
+      title: String(title).trim(),
+      price: oneTimePrice,
+      description: String(description || "").trim(),
+      icon: String(icon || "Sparkles").trim(),
+      features: parsedFeatures,
+      isActive: Boolean(isActive),
+    });
+
+    await settings.save();
+
+    return res.status(201).json({
+      success: true,
+      message: "Addon/feature created successfully.",
+      addons: settings.addonCatalog,
+    });
+  } catch (error) {
+    console.error("[CreateAdminAddon] Error:", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
 };
 
 /**
@@ -2198,10 +2249,30 @@ export const updateAdminAddonHandler = async (req, res) => {
  * Delete an addon/feature from SystemSettings
  */
 export const deleteAdminAddonHandler = async (req, res) => {
-  return res.status(403).json({
-    success: false,
-    message: "Add-ons are managed directly in the database and cannot be deleted from admin.",
-  });
+  try {
+    const { addonId } = req.params;
+    const { SystemSettings } = getMasterModels();
+    const settings = await loadOrInitAddonSettings(SystemSettings, req.user);
+
+    const prevLen = settings.addonCatalog.length;
+    settings.addonCatalog = settings.addonCatalog.filter((a) => a.id !== addonId);
+    if (settings.addonCatalog.length === prevLen) {
+      return res.status(404).json({ success: false, message: `Addon '${addonId}' not found.` });
+    }
+
+    settings.addonCatalogConfigured = true;
+    settings.markModified("addonCatalog");
+    await settings.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Addon/feature deleted successfully.",
+      addons: settings.addonCatalog,
+    });
+  } catch (error) {
+    console.error("[DeleteAdminAddon] Error:", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
 };
 
 const loadOrInitPlanSettings = async (SystemSettings, user) => {
