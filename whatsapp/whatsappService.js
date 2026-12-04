@@ -7,7 +7,6 @@ import mime from "mime-types";
 import Lead from "../models/Lead.js";
 import Message from "../models/Message.js";
 import Conversation from "../models/Conversation.js";
-import WhatsAppSession from "../models/WhatsAppSession.js";
 import User from "../models/User.js";
 import AssignmentState from "../models/AssignmentState.js";
 import Notification from "../models/Notification.js";
@@ -122,7 +121,6 @@ export const getModelsForSession = async (sessionId) => {
     Lead,
     Message,
     Conversation,
-    WhatsAppSession,
     User,
     AssignmentState,
     Notification,
@@ -159,16 +157,19 @@ export const updateSessionStatus = async (
 
   try {
     const models = await getModelsForSession(sessionId);
-    const SessionModel = models?.WhatsAppSession || WhatsAppSession;
-    let session = await SessionModel.findOne({ sessionId });
-    if (!session) {
-      session = new SessionModel({ sessionId });
+    const SessionModel = models?.WhatsAppSession || null;
+    let session = null;
+    if (SessionModel) {
+      session = await SessionModel.findOne({ sessionId });
+      if (!session) {
+        session = new SessionModel({ sessionId });
+      }
+      session.status = dbStatus;
+      session.qrCode = qr;
+      if (phone) session.connectedPhone = phone;
+      if (name) session.connectedName = name;
+      await session.save();
     }
-    session.status = dbStatus;
-    session.qrCode = qr;
-    if (phone) session.connectedPhone = phone;
-    if (name) session.connectedName = name;
-    await session.save();
 
     const io = getIO();
     if (io) {
@@ -188,8 +189,8 @@ export const updateSessionStatus = async (
         organizationId: orgId,
         status,
         qrCode: qr,
-        connectedPhone: phone || session.connectedPhone,
-        connectedName: name || session.connectedName,
+        connectedPhone: phone || session?.connectedPhone || "",
+        connectedName: name || session?.connectedName || "",
       };
 
       if (orgId) {
