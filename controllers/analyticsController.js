@@ -263,6 +263,51 @@ export const getTodayAnalyticsForAll = async (req, res) => {
   }
 };
 
+// Helper to subtract days from a YYYY-MM-DD date string safely
+const subtractDaysFromDateStr = (dateStr, days) => {
+  const [y, m, d] = String(dateStr).split("-").map(Number);
+  if (!y || !m || !d) return dateStr;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - days);
+  return dt.toISOString().split("T")[0];
+};
+
+const getRangeMetadata = (rangeParam, clientDate) => {
+  const normalized = String(rangeParam || "all").toLowerCase().trim();
+  if (normalized === "today") {
+    return {
+      range: "today",
+      periodLabel: "Today",
+      startDateStr: clientDate,
+      startDateObj: new Date(`${clientDate}T00:00:00.000Z`),
+    };
+  }
+  if (normalized === "7d") {
+    const startStr = subtractDaysFromDateStr(clientDate, 6);
+    return {
+      range: "7d",
+      periodLabel: "Last 7 Days",
+      startDateStr: startStr,
+      startDateObj: new Date(`${startStr}T00:00:00.000Z`),
+    };
+  }
+  if (normalized === "30d") {
+    const startStr = subtractDaysFromDateStr(clientDate, 29);
+    return {
+      range: "30d",
+      periodLabel: "Last 30 Days",
+      startDateStr: startStr,
+      startDateObj: new Date(`${startStr}T00:00:00.000Z`),
+    };
+  }
+  return {
+    range: "all",
+    periodLabel: "All Time",
+    startDateStr: null,
+    startDateObj: null,
+  };
+};
+
 // Gets dedicated, high-performance aggregated summary for Dashboard view
 export const getDashboardSummary = async (req, res) => {
   try {
@@ -270,27 +315,173 @@ export const getDashboardSummary = async (req, res) => {
 
     // Build role-based lead filtering
     let leadFilter = {};
-    const isSalesPerson = req.user?.role === "sales person";
+    const normalizedRole = String(req.user?.role || "").toLowerCase().trim();
+    const isSalesPerson = [
+      "sales person",
+      "sales representative",
+      "sales_person",
+    ].includes(normalizedRole);
     let repIdStr = "";
     let repNameStr = "";
+    let repMatchConditions = [];
 
     if (isSalesPerson && req.user) {
-      repIdStr = (req.user._id || req.user.id).toString();
-      repNameStr = req.user.name || "";
-      const matchConditions = [repIdStr];
-      if (mongoose.Types.ObjectId.isValid(repIdStr)) {
-        matchConditions.push(new mongoose.Types.ObjectId(repIdStr));
+      repIdStr = (req.user._id || req.user.id || "").toString();
+      repNameStr = (req.user.name || "").trim();
+      if (repIdStr) repMatchConditions.push(repIdStr);
+      if (repIdStr && mongoose.Types.ObjectId.isValid(repIdStr)) {
+        repMatchConditions.push(new mongoose.Types.ObjectId(repIdStr));
       }
       if (repNameStr) {
-        matchConditions.push(new RegExp("^" + repNameStr + "$", "i"));
+        repMatchConditions.push(new RegExp("^" + repNameStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i"));
       }
-      leadFilter.assignedTo = { $in: matchConditions };
+      if (repMatchConditions.length > 0) {
+        leadFilter.assignedTo = { $in: repMatchConditions };
+      }
     }
 
     const clientDate = req.query.clientDate || new Date().toISOString().split("T")[0];
+    const { range, periodLabel, startDateStr, startDateObj } = getRangeMetadata(
+      req.query.range,
+      clientDate
+    );
 
-    // Concurrently aggregate Lead KPIs and Followup KPIs directly inside MongoDB
-    const [leadAggResult, followupAggResult, salesUsers, todayAnalytics] = await Promise.all([
+    // Build salesperson-scoped followup filter when caller is a sales representative
+    let followupScopeMatch = {};
+    if (isSalesPerson && req.user) {
+      let assignedLeadIds = [];
+      if (LeadModel && typeof LeadModel.find === "function") {
+        const assignedLeads = await LeadModel.find(leadFilter).select("_id").lean();
+        assignedLeads.forEach((l) => {
+          if (l?._id) {
+            assignedLeadIds.push(l._id);
+            assignedLeadIds.push(l._id.toString());
+          }
+        });
+      }
+      const authorMatchers = [];
+      if (repIdStr) authorMatchers.push(repIdStr);
+      if (repNameStr) {
+        authorMatchers.push(
+          new RegExp("^" + repNameStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i")
+        );
+      }
+      const orClauses = [{ leadId: { $in: assignedLeadIds } }];
+      if (authorMatchers.length > 0) {
+        orClauses.push({ author: { $in: authorMatchers } });
+      }
+      followupScopeMatch = { $or: orClauses };
+    }
+
+    const periodLeadMatch = startDateObj
+      ? { ...leadFilter, createdAt: { $gte: startDateObj } }
+      : leadFilter;
+
+    const analyticsFilter = startDateStr
+      ? { date: { $gte: startDateStr, $lte: clientDate } }
+      : {};
+    if (isSalesPerson && repMatchConditions.length > 0) {
+      const repAnalyticsOr = [];
+      if (repIdStr) repAnalyticsOr.push({ salespersonId: repIdStr });
+      if (repIdStr && mongoose.Types.ObjectId.isValid(repIdStr)) {
+        repAnalyticsOr.push({ salespersonId: new mongoose.Types.ObjectId(repIdStr) });
+      }
+      if (repNameStr) {
+        repAnalyticsOr.push({
+          salesperson: new RegExp(
+            "^" + repNameStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+            "i"
+          ),
+        });
+      }
+      if (repAnalyticsOr.length > 0) {
+        analyticsFilter.$or = repAnalyticsOr;
+      }
+    }
+
+    const followupPipeline = [];
+    if (Object.keys(followupScopeMatch).length > 0) {
+      followupPipeline.push({ $match: followupScopeMatch });
+    }
+    followupPipeline.push({
+      $facet: {
+        todayPending: [
+          { $match: { date: clientDate, done: false } },
+          { $count: "count" },
+        ],
+        overdue: [
+          { $match: { date: { $lt: clientDate }, done: false } },
+          { $count: "count" },
+        ],
+        completedInPeriod: [
+          {
+            $match: {
+              done: true,
+              ...(startDateStr ? { date: { $gte: startDateStr, $lte: clientDate } } : {}),
+            },
+          },
+          { $count: "count" },
+        ],
+        dueFollowups: [
+          { $match: { done: false, date: { $lte: clientDate } } },
+          { $sort: { date: 1, time: 1, createdAt: 1 } },
+          { $limit: 10 },
+          {
+            $project: {
+              id: "$_id",
+              leadId: 1,
+              leadName: 1,
+              type: 1,
+              date: 1,
+              time: 1,
+              priority: 1,
+              notes: 1,
+              author: 1,
+              done: 1,
+            },
+          },
+        ],
+        recentActivities: [
+          { $match: { done: true } },
+          { $sort: { updatedAt: -1, createdAt: -1 } },
+          { $limit: 10 },
+          {
+            $project: {
+              id: "$_id",
+              leadId: 1,
+              leadName: 1,
+              type: 1,
+              date: 1,
+              time: 1,
+              priority: 1,
+              notes: 1,
+              author: 1,
+              done: 1,
+              updatedAt: 1,
+            },
+          },
+        ],
+        byAuthorCompleted: [
+          {
+            $match: {
+              done: true,
+              ...(startDateStr ? { date: { $gte: startDateStr, $lte: clientDate } } : {}),
+            },
+          },
+          { $group: { _id: "$author", count: { $sum: 1 } } },
+        ],
+      },
+    });
+
+    // Concurrently aggregate Lead KPIs, Followup KPIs, Users, and Call Analytics
+    const [
+      leadAggResult,
+      periodLeadAggResult,
+      followupAggResult,
+      salesUsers,
+      todayAnalytics,
+      periodAnalytics,
+    ] = await Promise.all([
       LeadModel.aggregate([
         { $match: leadFilter },
         {
@@ -335,6 +526,14 @@ export const getDashboardSummary = async (req, res) => {
                 },
               },
             ],
+            byStatusAll: [
+              {
+                $group: {
+                  _id: { $ifNull: ["$status", "New"] },
+                  count: { $sum: 1 },
+                },
+              },
+            ],
             byService: [
               {
                 $group: {
@@ -365,50 +564,101 @@ export const getDashboardSummary = async (req, res) => {
                 },
               },
             ],
-          },
-        },
-      ]),
-      FollowupModel ? FollowupModel.aggregate([
-        {
-          $facet: {
-            todayPending: [
-              { $match: { date: clientDate, done: false } },
-              { $count: "count" },
-            ],
-            overdue: [
-              { $match: { date: { $lt: clientDate }, done: false } },
-              { $count: "count" },
-            ],
-            recentActivities: [
-              { $match: { done: true } },
-              { $sort: { updatedAt: -1, createdAt: -1 } },
-              { $limit: 10 },
+            newLeadsList: [
+              { $match: { status: "New" } },
+              { $sort: { createdAt: -1 } },
+              { $limit: 8 },
               {
                 $project: {
                   id: "$_id",
-                  leadId: 1,
-                  leadName: 1,
-                  type: 1,
-                  date: 1,
-                  time: 1,
-                  priority: 1,
-                  notes: 1,
-                  author: 1,
-                  done: 1,
-                  updatedAt: 1,
+                  name: 1,
+                  phone: 1,
+                  service: 1,
+                  source: 1,
+                  status: 1,
+                  callCount: 1,
+                  assignedTo: 1,
+                  createdAt: 1,
+                },
+              },
+            ],
+            unassignedLeadsList: isSalesPerson
+              ? [{ $limit: 0 }]
+              : [
+                  {
+                    $match: {
+                      $or: [
+                        { assignedTo: "Unassigned" },
+                        { assignedTo: "" },
+                        { assignedTo: null },
+                        { assignedTo: { $exists: false } },
+                      ],
+                    },
+                  },
+                  { $sort: { createdAt: -1 } },
+                  { $limit: 8 },
+                  {
+                    $project: {
+                      id: "$_id",
+                      name: 1,
+                      phone: 1,
+                      service: 1,
+                      source: 1,
+                      status: 1,
+                      createdAt: 1,
+                    },
+                  },
+                ],
+          },
+        },
+      ]),
+      LeadModel.aggregate([
+        { $match: periodLeadMatch },
+        {
+          $facet: {
+            overall: [
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  converted: {
+                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                  },
+                },
+              },
+            ],
+            byStatus: [
+              {
+                $group: {
+                  _id: { $ifNull: ["$status", "New"] },
+                  count: { $sum: 1 },
+                },
+              },
+            ],
+            bySource: [
+              {
+                $group: {
+                  _id: { $ifNull: ["$source", "Manual Entry"] },
+                  count: { $sum: 1 },
                 },
               },
             ],
           },
         },
-      ]) : Promise.resolve([]),
-      UserModel.find({
-        role: { $in: ["sales person", "Sales Representative"] },
-        status: { $ne: "inactive" },
-      })
-        .select("_id name email phone role")
-        .lean(),
+      ]),
+      FollowupModel && typeof FollowupModel.aggregate === "function"
+        ? FollowupModel.aggregate(followupPipeline)
+        : Promise.resolve([]),
+      isSalesPerson
+        ? Promise.resolve([])
+        : UserModel.find({
+            role: { $in: ["sales person", "Sales Representative"] },
+            status: { $ne: "inactive" },
+          })
+            .select("_id name email phone role")
+            .lean(),
       AnalyticsModel.find({ date: clientDate }).lean(),
+      AnalyticsModel.find(analyticsFilter).lean(),
     ]);
 
     const leadFacet = leadAggResult?.[0] || {};
@@ -423,8 +673,22 @@ export const getDashboardSummary = async (req, res) => {
     const totalWonCount = overall.converted || 0;
     const convertedCount = totalWonCount;
     const conversionRate = totalLeads > 0 ? Math.round((totalWonCount / totalLeads) * 100) : 0;
-    const unassignedCount = overall.unassigned || 0;
+    const unassignedCount = isSalesPerson ? 0 : overall.unassigned || 0;
     const activePipelineCount = overall.activePipeline || 0;
+
+    // Period Lead Trends
+    const periodFacet = periodLeadAggResult?.[0] || {};
+    const periodOverall = periodFacet.overall?.[0] || { total: 0, converted: 0 };
+
+    const statusBreakdown = (periodFacet.byStatus || leadFacet.byStatusAll || []).map((item) => ({
+      name: item._id || "New",
+      value: item.count || 0,
+    }));
+
+    const allTimeStatusBreakdown = (leadFacet.byStatusAll || []).map((item) => ({
+      name: item._id || "New",
+      value: item.count || 0,
+    }));
 
     // Service Breakdown formatting
     const leadsByServiceData = (leadFacet.byService || []).map((item) => ({
@@ -438,72 +702,140 @@ export const getDashboardSummary = async (req, res) => {
       won: item.won || 0,
     }));
 
-    // Source Breakdown formatting
-    const leadSourceData = (leadFacet.bySource || []).map((item) => ({
+    // Source Breakdown formatting (period-scoped when range !== "all")
+    const leadSourceData = (periodFacet.bySource || leadFacet.bySource || []).map((item) => ({
       name: item._id || "Other",
       value: item.count || 0,
     }));
 
-    // Follow-up statistics
+    const newLeadsList = (leadFacet.newLeadsList || []).map((l) => ({
+      ...l,
+      id: l._id ? l._id.toString() : l.id,
+    }));
+
+    const unassignedLeadsList = isSalesPerson
+      ? []
+      : (leadFacet.unassignedLeadsList || []).map((l) => ({
+          ...l,
+          id: l._id ? l._id.toString() : l.id,
+        }));
+
+    // Follow-up statistics (properly scoped for sales reps)
     const followupFacet = followupAggResult?.[0] || {};
     const todaysFollowupsCount = followupFacet.todayPending?.[0]?.count || 0;
     const overdueFollowupsCount = followupFacet.overdue?.[0]?.count || 0;
+    const completedFollowupsCount = followupFacet.completedInPeriod?.[0]?.count || 0;
+    const dueFollowups = (followupFacet.dueFollowups || []).map((f) => ({
+      ...f,
+      id: f._id ? f._id.toString() : f.id,
+      leadId: f.leadId ? f.leadId.toString() : f.leadId,
+      isOverdue: Boolean(f.date && f.date < clientDate),
+    }));
     const recentActivities = (followupFacet.recentActivities || []).map((a) => ({
       ...a,
       id: a._id ? a._id.toString() : a.id,
+      leadId: a.leadId ? a.leadId.toString() : a.leadId,
     }));
 
-    // Build Performers Leaderboard
-    const assignedMap = {};
-    (leadFacet.byAssignedTo || []).forEach((item) => {
-      if (item._id) {
-        assignedMap[String(item._id)] = {
-          assigned: item.assigned || 0,
-          won: item.won || 0,
-        };
-      }
-    });
+    // Calls summary for the selected period
+    const callsSummary = (periodAnalytics || []).reduce(
+      (acc, rec) => {
+        acc.totalCalls += rec.totalCalls || 0;
+        acc.connected += rec.connected || 0;
+        acc.missed += rec.missed || 0;
+        acc.talkTime += rec.talkTime || 0;
+        return acc;
+      },
+      { totalCalls: 0, connected: 0, missed: 0, talkTime: 0 }
+    );
 
-    const performersList = (salesUsers || []).map((user) => {
-      const uId = user._id.toString();
-      const uName = (user.name || "").trim().toLowerCase();
-
-      // Match metrics by user ID or user name
-      let repAssigned = 0;
-      let repWon = 0;
-      for (const [key, val] of Object.entries(assignedMap)) {
-        if (key === uId || (uName && key.trim().toLowerCase() === uName)) {
-          repAssigned += val.assigned || 0;
-          repWon += val.won || 0;
+    // Build Performers Leaderboard (Manager/Admin only — never returned to sales reps)
+    let performersList = [];
+    if (!isSalesPerson) {
+      const assignedMap = {};
+      (leadFacet.byAssignedTo || []).forEach((item) => {
+        if (item._id) {
+          assignedMap[String(item._id)] = {
+            assigned: item.assigned || 0,
+            won: item.won || 0,
+          };
         }
-      }
+      });
 
-      const repAnalytics = (todayAnalytics || []).find(
-        (a) =>
-          (a.salespersonId && String(a.salespersonId) === uId) ||
-          (a.salesperson && a.salesperson.trim().toLowerCase() === uName)
-      );
+      const completedByAuthorMap = {};
+      (followupFacet.byAuthorCompleted || []).forEach((item) => {
+        if (item._id) {
+          completedByAuthorMap[String(item._id).trim().toLowerCase()] = item.count || 0;
+        }
+      });
 
-      const convPct = repAssigned > 0 ? Math.round((repWon / repAssigned) * 100) : 0;
-      const callsCount = repAnalytics?.totalCalls || 0;
+      performersList = (salesUsers || [])
+        .map((user) => {
+          const uId = user._id.toString();
+          const uName = (user.name || "").trim().toLowerCase();
 
-      return {
-        id: uId,
-        name: user.name,
-        email: user.email,
-        phone: user.phone || "",
-        role: "Sales Representative",
-        assigned: repAssigned,
-        won: repWon,
-        callsMade: callsCount,
-        conversionRate: convPct,
-        activityScore: Math.min(100, Math.round(convPct * 0.7 + Math.min(callsCount * 2, 30))),
-      };
-    }).sort((a, b) => b.won - a.won);
+          // Match metrics by user ID or user name
+          let repAssigned = 0;
+          let repWon = 0;
+          for (const [key, val] of Object.entries(assignedMap)) {
+            if (key === uId || (uName && key.trim().toLowerCase() === uName)) {
+              repAssigned += val.assigned || 0;
+              repWon += val.won || 0;
+            }
+          }
+
+          const repTodayAnalytics = (todayAnalytics || []).find(
+            (a) =>
+              (a.salespersonId && String(a.salespersonId) === uId) ||
+              (a.salesperson && a.salesperson.trim().toLowerCase() === uName)
+          );
+
+          const repPeriodAnalytics = (periodAnalytics || []).filter(
+            (a) =>
+              (a.salespersonId && String(a.salespersonId) === uId) ||
+              (a.salesperson && a.salesperson.trim().toLowerCase() === uName)
+          );
+
+          const callsPeriod = repPeriodAnalytics.reduce(
+            (sum, rec) => sum + (rec.totalCalls || 0),
+            0
+          );
+
+          const completedFollowups =
+            (uName && completedByAuthorMap[uName]) ||
+            completedByAuthorMap[uId] ||
+            0;
+
+          const convPct = repAssigned > 0 ? Math.round((repWon / repAssigned) * 100) : 0;
+          const callsCount = repTodayAnalytics?.totalCalls || 0;
+
+          return {
+            id: uId,
+            name: user.name,
+            email: user.email,
+            phone: user.phone || "",
+            role: "Sales Representative",
+            assigned: repAssigned,
+            won: repWon,
+            callsMade: callsCount,
+            callsMadePeriod: callsPeriod,
+            completedFollowups,
+            conversionRate: convPct,
+            activityScore: Math.min(
+              100,
+              Math.round(convPct * 0.7 + Math.min(callsCount * 2, 30))
+            ),
+          };
+        })
+        .sort((a, b) => b.won - a.won);
+    }
 
     res.status(200).json({
       success: true,
       data: {
+        range,
+        periodLabel,
+        clientDate,
         totalLeads,
         totalWonCount,
         convertedCount,
@@ -511,14 +843,23 @@ export const getDashboardSummary = async (req, res) => {
         jobsAssignedCount: convertedCount,
         unassignedCount,
         activePipelineCount,
+        periodTotalLeads: periodOverall.total || 0,
+        periodConvertedCount: periodOverall.converted || 0,
+        statusBreakdown,
+        allTimeStatusBreakdown,
         leadsByServiceData,
         wonLeadsByServiceData,
         leadSourceData,
         todaysFollowupsCount,
         overdueFollowupsCount,
+        completedFollowupsCount,
+        dueFollowups,
+        newLeadsList,
+        unassignedLeadsList,
         recentActivities,
+        callsSummary,
         performersList,
-        todayAnalytics: todayAnalytics || [],
+        todayAnalytics: isSalesPerson ? [] : todayAnalytics || [],
       },
     });
   } catch (error) {
