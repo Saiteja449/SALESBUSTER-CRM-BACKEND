@@ -21,22 +21,31 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { invalidateVectorStoreForOrg } from "../ai/aiService.js";
 import { checkAndResetDailyAiUsage } from "../services/aiUsageService.js";
-import { isAddonActive } from "../services/addonEntitlementService.js";
+import {
+  getCurrentAddonEntitlement,
+  isAddonActive,
+} from "../services/addonEntitlementService.js";
 
 const syncAdminAddonEntitlement = (org, addonId, enabled) => {
   org.addonEntitlements = org.addonEntitlements || [];
-  const latest = [...org.addonEntitlements].reverse().find((item) => item.addonId === addonId);
+  const now = new Date();
+  const matching = org.addonEntitlements.filter((item) => item.addonId === addonId);
   if (!enabled) {
-    if (latest) latest.expiresAt = new Date();
+    for (const entitlement of matching) {
+      if (!entitlement.expiresAt || new Date(entitlement.expiresAt) > now) {
+        entitlement.expiresAt = now;
+      }
+    }
     return;
   }
   const end = org.subscriptionEndDate ? new Date(org.subscriptionEndDate) : null;
-  if (!end || end <= new Date()) return;
-  if (latest && new Date(latest.expiresAt) > new Date()) {
-    latest.expiresAt = end;
-    latest.source = "admin";
+  if (!end || end <= now) return;
+  const current = getCurrentAddonEntitlement(org, addonId, now);
+  if (current && current.expiresAt && new Date(current.expiresAt) > now) {
+    current.expiresAt = end;
+    current.source = "admin";
   } else {
-    org.addonEntitlements.push({ addonId, startsAt: new Date(), expiresAt: end, source: "admin" });
+    org.addonEntitlements.push({ addonId, startsAt: now, expiresAt: end, source: "admin" });
   }
 };
 
@@ -1054,15 +1063,13 @@ export const getMyAISettings = async (req, res) => {
       qdrantCollection:
         aiSettings.qdrantCollection || defaults.qdrantCollection,
       knowledgeDocs: aiSettings.knowledgeDocs || [],
-      welcomeMessageTemplate: aiSettings.welcomeMessageTemplate || "",
-      welcomeMessageFallbackService: aiSettings.welcomeMessageFallbackService || "",
+      welcomeMessageEnabled: aiSettings.welcomeMessageEnabled === true,
+      welcomeTemplateName: aiSettings.welcomeTemplateName || "",
       missedCallMessageEnabled:
         aiSettings.missedCallMessageEnabled !== undefined
           ? aiSettings.missedCallMessageEnabled
-          : true,
-      missedCallMessageTemplate: aiSettings.missedCallMessageTemplate || "",
-      missedCallDifferentNumberTemplate:
-        aiSettings.missedCallDifferentNumberTemplate || "",
+          : false,
+      missedCallTemplateName: aiSettings.missedCallTemplateName || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1166,11 +1173,10 @@ export const updateMyAISettings = async (req, res) => {
       qdrantCollection,
       isAiConfigured,
       dailyQuotaLimit,
-      welcomeMessageTemplate,
-      welcomeMessageFallbackService,
+      welcomeMessageEnabled,
+      welcomeTemplateName,
       missedCallMessageEnabled,
-      missedCallMessageTemplate,
-      missedCallDifferentNumberTemplate,
+      missedCallTemplateName,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1255,32 +1261,17 @@ export const updateMyAISettings = async (req, res) => {
       org.aiSettings.dailyAiUsage.dailyQuotaLimit = 500;
       org.markModified("aiSettings");
     }
-    if (welcomeMessageTemplate !== undefined) {
-      org.aiSettings.welcomeMessageTemplate =
-        typeof welcomeMessageTemplate === "string"
-          ? welcomeMessageTemplate.trim()
-          : "";
+    if (welcomeMessageEnabled !== undefined) {
+      org.aiSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
     }
-    if (welcomeMessageFallbackService !== undefined) {
-      org.aiSettings.welcomeMessageFallbackService =
-        typeof welcomeMessageFallbackService === "string"
-          ? welcomeMessageFallbackService.trim()
-          : "";
+    if (welcomeTemplateName !== undefined) {
+      org.aiSettings.welcomeTemplateName = String(welcomeTemplateName || "").trim();
     }
     if (missedCallMessageEnabled !== undefined) {
       org.aiSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
     }
-    if (missedCallMessageTemplate !== undefined) {
-      org.aiSettings.missedCallMessageTemplate =
-        typeof missedCallMessageTemplate === "string"
-          ? missedCallMessageTemplate.trim()
-          : "";
-    }
-    if (missedCallDifferentNumberTemplate !== undefined) {
-      org.aiSettings.missedCallDifferentNumberTemplate =
-        typeof missedCallDifferentNumberTemplate === "string"
-          ? missedCallDifferentNumberTemplate.trim()
-          : "";
+    if (missedCallTemplateName !== undefined) {
+      org.aiSettings.missedCallTemplateName = String(missedCallTemplateName || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);
@@ -1291,11 +1282,10 @@ export const updateMyAISettings = async (req, res) => {
     // Cross-sync welcome message settings to tenant database SystemSettings
     if (
       org.tenantDbName &&
-      (welcomeMessageTemplate !== undefined ||
-        welcomeMessageFallbackService !== undefined ||
+      (welcomeMessageEnabled !== undefined ||
+        welcomeTemplateName !== undefined ||
         missedCallMessageEnabled !== undefined ||
-        missedCallMessageTemplate !== undefined ||
-        missedCallDifferentNumberTemplate !== undefined)
+        missedCallTemplateName !== undefined)
     ) {
       try {
         const tenantModels = getTenantModels(org.tenantDbName);
@@ -1304,32 +1294,11 @@ export const updateMyAISettings = async (req, res) => {
           if (!tenantSettings) {
             tenantSettings = new tenantModels.SystemSettings();
           }
-          if (welcomeMessageTemplate !== undefined) {
-            tenantSettings.welcomeMessageTemplate =
-              typeof welcomeMessageTemplate === "string"
-                ? welcomeMessageTemplate.trim()
-                : "";
-          }
-          if (welcomeMessageFallbackService !== undefined) {
-            tenantSettings.welcomeMessageFallbackService =
-              typeof welcomeMessageFallbackService === "string"
-                ? welcomeMessageFallbackService.trim()
-                : "";
+          if (welcomeMessageEnabled !== undefined) {
+            tenantSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
           }
           if (missedCallMessageEnabled !== undefined) {
             tenantSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
-          }
-          if (missedCallMessageTemplate !== undefined) {
-            tenantSettings.missedCallMessageTemplate =
-              typeof missedCallMessageTemplate === "string"
-                ? missedCallMessageTemplate.trim()
-                : "";
-          }
-          if (missedCallDifferentNumberTemplate !== undefined) {
-            tenantSettings.missedCallDifferentNumberTemplate =
-              typeof missedCallDifferentNumberTemplate === "string"
-                ? missedCallDifferentNumberTemplate.trim()
-                : "";
           }
           await tenantSettings.save();
         }
@@ -1537,15 +1506,13 @@ export const getOrgAISettings = async (req, res) => {
       qdrantCollection:
         aiSettings.qdrantCollection || defaults.qdrantCollection,
       knowledgeDocs: aiSettings.knowledgeDocs || [],
-      welcomeMessageTemplate: aiSettings.welcomeMessageTemplate || "",
-      welcomeMessageFallbackService: aiSettings.welcomeMessageFallbackService || "",
+      welcomeMessageEnabled: aiSettings.welcomeMessageEnabled === true,
+      welcomeTemplateName: aiSettings.welcomeTemplateName || "",
       missedCallMessageEnabled:
         aiSettings.missedCallMessageEnabled !== undefined
           ? aiSettings.missedCallMessageEnabled
-          : true,
-      missedCallMessageTemplate: aiSettings.missedCallMessageTemplate || "",
-      missedCallDifferentNumberTemplate:
-        aiSettings.missedCallDifferentNumberTemplate || "",
+          : false,
+      missedCallTemplateName: aiSettings.missedCallTemplateName || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1575,11 +1542,10 @@ export const updateOrgAISettings = async (req, res) => {
       qualificationFields,
       qdrantCollection,
       dailyQuotaLimit,
-      welcomeMessageTemplate,
-      welcomeMessageFallbackService,
+      welcomeMessageEnabled,
+      welcomeTemplateName,
       missedCallMessageEnabled,
-      missedCallMessageTemplate,
-      missedCallDifferentNumberTemplate,
+      missedCallTemplateName,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1614,32 +1580,17 @@ export const updateOrgAISettings = async (req, res) => {
         org.markModified("aiSettings");
       }
     }
-    if (welcomeMessageTemplate !== undefined) {
-      org.aiSettings.welcomeMessageTemplate =
-        typeof welcomeMessageTemplate === "string"
-          ? welcomeMessageTemplate.trim()
-          : "";
+    if (welcomeMessageEnabled !== undefined) {
+      org.aiSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
     }
-    if (welcomeMessageFallbackService !== undefined) {
-      org.aiSettings.welcomeMessageFallbackService =
-        typeof welcomeMessageFallbackService === "string"
-          ? welcomeMessageFallbackService.trim()
-          : "";
+    if (welcomeTemplateName !== undefined) {
+      org.aiSettings.welcomeTemplateName = String(welcomeTemplateName || "").trim();
     }
     if (missedCallMessageEnabled !== undefined) {
       org.aiSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
     }
-    if (missedCallMessageTemplate !== undefined) {
-      org.aiSettings.missedCallMessageTemplate =
-        typeof missedCallMessageTemplate === "string"
-          ? missedCallMessageTemplate.trim()
-          : "";
-    }
-    if (missedCallDifferentNumberTemplate !== undefined) {
-      org.aiSettings.missedCallDifferentNumberTemplate =
-        typeof missedCallDifferentNumberTemplate === "string"
-          ? missedCallDifferentNumberTemplate.trim()
-          : "";
+    if (missedCallTemplateName !== undefined) {
+      org.aiSettings.missedCallTemplateName = String(missedCallTemplateName || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);
@@ -1650,11 +1601,8 @@ export const updateOrgAISettings = async (req, res) => {
     // Cross-sync welcome message settings to tenant database SystemSettings
     if (
       org.tenantDbName &&
-      (welcomeMessageTemplate !== undefined ||
-        welcomeMessageFallbackService !== undefined ||
-        missedCallMessageEnabled !== undefined ||
-        missedCallMessageTemplate !== undefined ||
-        missedCallDifferentNumberTemplate !== undefined)
+      (welcomeMessageEnabled !== undefined ||
+        missedCallMessageEnabled !== undefined)
     ) {
       try {
         const tenantModels = getTenantModels(org.tenantDbName);
@@ -1663,32 +1611,11 @@ export const updateOrgAISettings = async (req, res) => {
           if (!tenantSettings) {
             tenantSettings = new tenantModels.SystemSettings();
           }
-          if (welcomeMessageTemplate !== undefined) {
-            tenantSettings.welcomeMessageTemplate =
-              typeof welcomeMessageTemplate === "string"
-                ? welcomeMessageTemplate.trim()
-                : "";
-          }
-          if (welcomeMessageFallbackService !== undefined) {
-            tenantSettings.welcomeMessageFallbackService =
-              typeof welcomeMessageFallbackService === "string"
-                ? welcomeMessageFallbackService.trim()
-                : "";
-          }
           if (missedCallMessageEnabled !== undefined) {
             tenantSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
           }
-          if (missedCallMessageTemplate !== undefined) {
-            tenantSettings.missedCallMessageTemplate =
-              typeof missedCallMessageTemplate === "string"
-                ? missedCallMessageTemplate.trim()
-                : "";
-          }
-          if (missedCallDifferentNumberTemplate !== undefined) {
-            tenantSettings.missedCallDifferentNumberTemplate =
-              typeof missedCallDifferentNumberTemplate === "string"
-                ? missedCallDifferentNumberTemplate.trim()
-                : "";
+          if (welcomeMessageEnabled !== undefined) {
+            tenantSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
           }
           await tenantSettings.save();
         }

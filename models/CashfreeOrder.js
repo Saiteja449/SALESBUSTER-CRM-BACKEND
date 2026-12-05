@@ -99,6 +99,9 @@ export const cashfreeOrderSchema = new mongoose.Schema(
       startsAt: { type: Date },
       expiresAt: { type: Date },
     },
+    renewalSeatUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
+    renewalSeatRosterIds: [{ type: mongoose.Schema.Types.ObjectId }],
+    restoreSeatUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     totalSeats: {
       type: Number,
       default: 5,

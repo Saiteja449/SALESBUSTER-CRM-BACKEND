@@ -15,7 +15,9 @@ import SystemSettings from "../models/SystemSettings.js";
 import { getIO } from "../socket/socket.js";
 import { generateAIResponse } from "../ai/aiService.js";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
-import { sendTextMessage } from "../services/whatsappCloudService.js";
+import { sendTemplateMessage, sendTextMessage } from "../services/whatsappCloudService.js";
+import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
+import WAAccount from "../models/WhatsAppAccount.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { resolveNotificationUserIds } from "../services/notificationRecipients.js";
 
@@ -752,7 +754,7 @@ export const formatWelcomeMessage = (
 
 export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
   try {
-    if (!lead || !lead.phone) return null;
+    if (!lead?.phone || lead.hasWhatsAppConsent === false) return null;
 
     let organizationId = context?.organizationId || lead.organizationId || lead.organization || null;
     if (organizationId && typeof organizationId === "object" && organizationId._id) {
@@ -761,172 +763,104 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
       organizationId = organizationId.toString();
     }
 
+    const normalizedSource = (lead.source || "").trim().toLowerCase();
+    if (normalizedSource === "manual entry" || normalizedSource === "call" || normalizedSource.includes("call")) return null;
+
     const sessionId = organizationId ? `org_${organizationId}` : (context?.sessionId || null);
     const models = context?.tenantModels || (sessionId ? await getModelsForSession(sessionId) : { Message, Conversation, SystemSettings });
     const MessageModel = models?.Message || Message;
     const ConversationModel = models?.Conversation || Conversation;
+    const globalSettings = await getSystemSettings(models);
+    if (globalSettings.welcomeMessageEnabled === false) return null;
 
-    const settings = await getSystemSettings(models);
-    if (!settings.welcomeMessageEnabled) {
+    const { Organization } = getMasterModels();
+    const orgDoc = organizationId
+      ? await Organization.findById(organizationId).select("name aiSettings").lean()
+      : null;
+    const automationSettings = orgDoc?.aiSettings || {};
+    if (automationSettings.welcomeMessageEnabled !== true) return null;
+
+    const selectedTemplate = String(automationSettings.welcomeTemplateName || "").trim();
+    const [templateName, selectedLanguage] = selectedTemplate.split("::");
+    if (!templateName) return null;
+
+    const TemplateModel = models?.WhatsAppTemplate;
+    const template = TemplateModel
+      ? await TemplateModel.findOne({
+          name: templateName,
+          status: "APPROVED",
+          ...(selectedLanguage ? { language: selectedLanguage } : {}),
+        }).lean()
+      : null;
+    if (!template) {
+      console.warn(`[WhatsApp Welcome] Selected template '${templateName}' is not approved or synced.`);
       return null;
     }
 
-    const normalizedSource = (lead.source || "").trim().toLowerCase();
-    if (
-      normalizedSource === "manual entry" ||
-      normalizedSource === "call" ||
-      normalizedSource.includes("call")
-    ) {
+    const existingMessagesCount = await MessageModel.countDocuments({ leadId: lead._id });
+    if (existingMessagesCount > 0) return null;
+
+    const AccountModel = models?.WAAccount || WAAccount;
+    const waAccount = organizationId
+      ? await AccountModel.findOne({ organizationId, userId: null, status: { $in: ["connected", "syncing"] } })
+      : null;
+    if (!waAccount?.accessTokenEncrypted) {
+      console.warn(`[WhatsApp Welcome] No active Cloud API account for ${organizationId || "organization"}.`);
       return null;
     }
 
-    // Check if test mock socket exists
-    let sock = sessionId ? sessions[sessionId]?.sock : null;
-    let waAccount = null;
-
-    if (!sock && organizationId) {
-      try {
-        const WAAccount = (await import("../models/WhatsAppAccount.js")).default;
-        waAccount = await WAAccount.findOne({
-          organizationId,
-          status: { $in: ["connected", "syncing"] },
-        });
-      } catch (waErr) {
-        console.warn("[WhatsApp Welcome] Could not query WAAccount:", waErr.message);
-      }
-    }
-
-    if (!sock && !waAccount) {
-      console.warn(
-        `[WhatsApp Welcome] WhatsApp is not connected for organization ${organizationId || "default"}. Skipping welcome message for ${lead.phone}`,
-      );
-      return null;
-    }
-
-    const existingMessagesCount = await MessageModel.countDocuments({
-      leadId: lead._id,
-    });
-    if (existingMessagesCount > 0) {
-      return null;
-    }
-
-    const orgInfo = {
-      name: "",
-      companyName: "",
-      primaryService: "",
+    const values = {
+      name: lead.name || "there",
+      company: automationSettings.companyName || orgDoc?.name || "Our Team",
+      service: lead.service || automationSettings.services?.[0]?.name || "General Enquiry",
     };
-    if (organizationId) {
-      try {
-        const { Organization } = getMasterModels();
-        const orgDoc = await Organization.findById(organizationId).lean();
-        if (orgDoc) {
-          orgInfo.name = orgDoc.name || "";
-          orgInfo.companyName =
-            orgDoc.aiSettings?.companyName || orgDoc.name || "";
-          if (
-            Array.isArray(orgDoc.aiSettings?.services) &&
-            orgDoc.aiSettings.services.length > 0
-          ) {
-            orgInfo.primaryService = orgDoc.aiSettings.services[0].name || "";
-          }
-          if (
-            !settings.welcomeMessageTemplate &&
-            orgDoc.aiSettings?.welcomeMessageTemplate
-          ) {
-            settings.welcomeMessageTemplate =
-              orgDoc.aiSettings.welcomeMessageTemplate;
-          }
-          if (
-            !settings.welcomeMessageFallbackService &&
-            orgDoc.aiSettings?.welcomeMessageFallbackService
-          ) {
-            settings.welcomeMessageFallbackService =
-              orgDoc.aiSettings.welcomeMessageFallbackService;
-          }
-        }
-      } catch (orgErr) {
-        console.error("[WhatsApp Welcome] Error fetching organization details:", orgErr.message);
-      }
-    }
+    const payload = buildAutomationTemplatePayload(template, values);
+    const cloudRes = await sendTemplateMessage({
+      phoneNumberId: waAccount.phoneNumberId,
+      accessToken: decryptApiKey(waAccount.accessTokenEncrypted),
+      toPhone: lead.phone,
+      templateName: template.name,
+      languageCode: template.language || "en_US",
+      components: payload.components,
+    });
 
-    const welcomeText = formatWelcomeMessage(
-      settings.welcomeMessageTemplate,
-      lead,
-      orgInfo,
-      settings.welcomeMessageFallbackService,
+    const timestamp = new Date();
+    const renderedText = payload.renderedBody || template.name;
+    const messageRecord = await MessageModel.create({
+      messageId: cloudRes?.metaMessageId || `welcome_${Date.now()}`,
+      wamid: cloudRes?.metaMessageId || null,
+      leadId: lead._id,
+      sender: "system",
+      senderName: "Automated Welcome",
+      direction: "outgoing",
+      messageType: "template",
+      text: renderedText,
+      timestamp,
+      delivered: false,
+      read: false,
+      status: "sent",
+      source: "cloud_api",
+    });
+
+    await ConversationModel.findOneAndUpdate(
+      { leadId: lead._id },
+      { leadId: lead._id, lastMessage: renderedText, lastMessageTime: timestamp, unreadCount: 0 },
+      { upsert: true, new: true },
     );
 
-    const leadIdStr = lead._id.toString();
-    automatedSendInProgress.add(leadIdStr);
-
-    let messageId = `msg_${Date.now()}`;
-    try {
-      if (sock) {
-        let cleanPhone = String(lead.phone).replace(/\D/g, "");
-        if (cleanPhone.length === 10) cleanPhone = "91" + cleanPhone;
-        const targetJid = `${cleanPhone}@s.whatsapp.net`;
-        const sendResult = await sock.sendMessage(targetJid, { text: welcomeText });
-        if (sendResult?.key?.id) messageId = sendResult.key.id;
-      } else if (waAccount) {
-        const accessToken = decryptApiKey(waAccount.accessTokenEncrypted);
-        const cloudRes = await sendTextMessage({
-          phoneNumberId: waAccount.phoneNumberId,
-          accessToken,
-          toPhone: lead.phone,
-          textBody: welcomeText,
-        });
-        if (cloudRes?.metaMessageId) messageId = cloudRes.metaMessageId;
-      }
-
-      const timestamp = new Date();
-      const messageRecord = await MessageModel.create({
-        messageId,
+    const io = getIO();
+    if (io) {
+      io.to(lead._id.toString()).emit("new_message", messageRecord);
+      const targetOrg = organizationId || lead.organizationId || lead.organization;
+      if (targetOrg) io.to(`org_${targetOrg}`).emit("conversation_updated", {
         leadId: lead._id,
-        sender: "system",
-        senderName: "Automated Welcome",
-        direction: "outgoing",
-        messageType: "text",
-        text: welcomeText,
-        timestamp,
-        aiGenerated: true,
-        delivered: true,
-        read: false,
-        status: "sent",
-        source: "cloud_api",
+        lastMessage: renderedText,
+        lastMessageTime: timestamp,
       });
-
-      await ConversationModel.findOneAndUpdate(
-        { leadId: lead._id },
-        {
-          leadId: lead._id,
-          lastMessage: welcomeText,
-          lastMessageTime: timestamp,
-          unreadCount: 0,
-        },
-        { upsert: true, new: true },
-      );
-
-      const io = getIO();
-      if (io) {
-        io.to(lead._id.toString()).emit("new_message", messageRecord);
-        const updatePayload = {
-          leadId: lead._id,
-          lastMessage: welcomeText,
-          lastMessageTime: timestamp,
-        };
-        const targetOrg =
-          organizationId || lead.organizationId || lead.organization;
-        if (targetOrg) {
-          io.to(`org_${targetOrg}`).emit("conversation_updated", updatePayload);
-        }
-      }
-
-      return messageRecord;
-    } finally {
-      automatedSendInProgress.delete(leadIdStr);
     }
+    return messageRecord;
   } catch (err) {
-    console.error("[WhatsApp Welcome] Error sending welcome message:", err.message);
+    console.error("[WhatsApp Welcome] Error sending approved template:", err.message);
     return null;
   }
 };
@@ -946,8 +880,6 @@ export const getSystemSettings = async (tenantModelsOrSessionId = null) => {
       settings = await SettingsModel.create({
         globalAIEnabled: true,
         welcomeMessageEnabled: true,
-        welcomeMessageTemplate: "",
-        welcomeMessageFallbackService: "",
       });
     }
     return settings.toObject ? settings.toObject() : settings;
@@ -956,8 +888,6 @@ export const getSystemSettings = async (tenantModelsOrSessionId = null) => {
     return {
       globalAIEnabled: true,
       welcomeMessageEnabled: true,
-      welcomeMessageTemplate: "",
-      welcomeMessageFallbackService: "",
     };
   }
 };
@@ -989,12 +919,6 @@ export const updateSystemSettings = async (
   if (updates.welcomeMessageEnabled !== undefined) {
     settings.welcomeMessageEnabled = updates.welcomeMessageEnabled;
   }
-  if (updates.welcomeMessageTemplate !== undefined) {
-    settings.welcomeMessageTemplate = updates.welcomeMessageTemplate;
-  }
-  if (updates.welcomeMessageFallbackService !== undefined) {
-    settings.welcomeMessageFallbackService = updates.welcomeMessageFallbackService;
-  }
   settings.updatedBy = updatedBy;
   await settings.save();
   const saved = settings.toObject ? settings.toObject() : settings;
@@ -1007,12 +931,6 @@ export const updateSystemSettings = async (
         if (!org.aiSettings) org.aiSettings = {};
         if (updates.welcomeMessageEnabled !== undefined) {
           org.aiSettings.welcomeMessageEnabled = updates.welcomeMessageEnabled;
-        }
-        if (updates.welcomeMessageTemplate !== undefined) {
-          org.aiSettings.welcomeMessageTemplate = updates.welcomeMessageTemplate;
-        }
-        if (updates.welcomeMessageFallbackService !== undefined) {
-          org.aiSettings.welcomeMessageFallbackService = updates.welcomeMessageFallbackService;
         }
         await org.save();
       }

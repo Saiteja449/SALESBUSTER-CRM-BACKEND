@@ -282,6 +282,12 @@ const organizationSchema = new mongoose.Schema(
         source: { type: String, enum: ["payment", "admin"], default: "payment" },
       },
     ],
+    seatAccessSchedule: {
+      effectiveAt: { type: Date, default: null },
+      seatLimit: { type: Number, min: 1, default: null },
+      pausedUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
+      orderId: { type: String, default: "" },
+    },
     aiWallet: {
       balanceInr: {
         type: Number,
@@ -339,26 +345,20 @@ const organizationSchema = new mongoose.Schema(
       },
       services: [serviceSubSchema],
       qualificationFields: [qualificationFieldSubSchema],
-      welcomeMessageTemplate: {
-        type: String,
-        default: "",
-        trim: true,
+      welcomeMessageEnabled: {
+        type: Boolean,
+        default: false,
       },
-      welcomeMessageFallbackService: {
+      welcomeTemplateName: {
         type: String,
         default: "",
         trim: true,
       },
       missedCallMessageEnabled: {
         type: Boolean,
-        default: true,
+        default: false,
       },
-      missedCallMessageTemplate: {
-        type: String,
-        default: "",
-        trim: true,
-      },
-      missedCallDifferentNumberTemplate: {
+      missedCallTemplateName: {
         type: String,
         default: "",
         trim: true,
@@ -564,11 +564,10 @@ export const getDefaultAISettings = (orgName = "") => {
       },
     ],
     knowledgeDocs: [],
-    welcomeMessageTemplate: "",
-    welcomeMessageFallbackService: "",
-    missedCallMessageEnabled: true,
-    missedCallMessageTemplate: "",
-    missedCallDifferentNumberTemplate: "",
+    welcomeMessageEnabled: false,
+    welcomeTemplateName: "",
+    missedCallMessageEnabled: false,
+    missedCallTemplateName: "",
     serviceImagesAutoSendEnabled: true,
     dailyAiUsage: {
       date: new Date().toISOString().slice(0, 10),

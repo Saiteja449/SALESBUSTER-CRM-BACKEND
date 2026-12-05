@@ -1,6 +1,7 @@
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
+import { isSeatAccessPaused } from "../services/addonEntitlementService.js";
 import { GeminiLiveSessionManager } from "../ai/assistant/geminiLiveGateway.js";
 import { checkAiQuotaAvailable, recordAiUsage } from "../services/aiUsageService.js";
 import { registerConversationSocketHandlers } from "../sockets/conversationSocket.js";
@@ -11,7 +12,7 @@ let io;
  * Socket.IO Authentication Middleware
  * Validates JWT before allowing any socket connection
  */
-export const socketAuthMiddleware = (socket, next) => {
+export const socketAuthMiddleware = async (socket, next) => {
   try {
     const authHeader =
       socket.handshake.auth?.token ||
@@ -26,6 +27,50 @@ export const socketAuthMiddleware = (socket, next) => {
       : authHeader.trim();
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.role === "sales person" && decoded.organizationId) {
+      const { Organization } = getMasterModels();
+      const org = await Organization.findById(decoded.organizationId)
+        .select("seatAccessSchedule")
+        .lean();
+      const socketUser = { _id: decoded.id || decoded._id, role: decoded.role };
+      if (isSeatAccessPaused(org, socketUser)) {
+        return next(new Error("Seat access is paused. Ask your organization manager to add a seat or restore your access."));
+      }
+
+      const schedule = org?.seatAccessSchedule;
+      const userId = String(socketUser._id || "");
+      const effectiveAt = schedule?.effectiveAt
+        ? new Date(schedule.effectiveAt)
+        : null;
+      const isScheduledForPause =
+        effectiveAt &&
+        effectiveAt > new Date() &&
+        Array.isArray(schedule.pausedUserIds) &&
+        schedule.pausedUserIds.some((id) => String(id) === userId);
+      if (isScheduledForPause) {
+        let pauseTimer;
+        const enforcePause = () => {
+          const delay = effectiveAt.getTime() - Date.now();
+          if (delay > 0) {
+            pauseTimer = setTimeout(enforcePause, Math.min(delay, 2147483647));
+            pauseTimer.unref?.();
+            return;
+          }
+          if (socket.connected) {
+            socket.emit("seat_access_paused", {
+              message: "Your seat is not included in the renewed plan. Ask your organization manager to add a seat or restore your access.",
+            });
+            socket.disconnect(true);
+          }
+        };
+        pauseTimer = setTimeout(
+          enforcePause,
+          Math.min(effectiveAt.getTime() - Date.now(), 2147483647)
+        );
+        pauseTimer.unref?.();
+        socket.once("disconnect", () => clearTimeout(pauseTimer));
+      }
+    }
     socket.user = decoded;
     next();
   } catch (err) {

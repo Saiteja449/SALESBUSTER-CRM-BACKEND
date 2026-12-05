@@ -50,11 +50,11 @@ const upload = multer({
   limits: { fileSize: 100 * 1024 * 1024 }, // 100MB max
 });
 
-// All WhatsApp Cloud routes require authentication, manager/owner privileges, and the whatsappCampaigns add-on
+// Account setup and message templates also power basic automations, so they are
+// available on every plan. Bulk audience and campaign operations stay gated.
 router.use(protect);
 router.use(requireCrmAccount);
 router.use(requireManagerOrOwner);
-router.use(requireAddon("whatsappCampaigns"));
 
 // 1. Account & Health (Configuration restricted to manager/admin)
 router.get("/status", requireManagerOrOwner, getCloudStatus);
@@ -72,30 +72,30 @@ router.delete("/templates/:id", requireManagerOrOwner, deleteTemplate);
 router.post("/templates/sync", requireManagerOrOwner, syncTemplates);
 
 // 3. Audience Estimation & Batches
-router.post("/audience/estimate", estimateAudience);
-router.get("/audience/batches", getAudienceBatches);
+router.post("/audience/estimate", requireAddon("whatsappCampaigns"), estimateAudience);
+router.get("/audience/batches", requireAddon("whatsappCampaigns"), getAudienceBatches);
 
 // 4. Campaigns CRUD & Lifecycle (Mutations restricted to manager/admin)
-router.get("/campaigns", getCampaigns);
-router.post("/campaigns", requireManagerOrOwner, createCampaign);
-router.get("/campaigns/:id", getCampaignById);
-router.post("/campaigns/:id/start", requireManagerOrOwner, startCampaign);
-router.post("/campaigns/:id/pause", requireManagerOrOwner, pauseCampaign);
-router.post("/campaigns/:id/resume", requireManagerOrOwner, resumeCampaign);
-router.post("/campaigns/:id/cancel", requireManagerOrOwner, cancelCampaign);
+router.get("/campaigns", requireAddon("whatsappCampaigns"), getCampaigns);
+router.post("/campaigns", requireAddon("whatsappCampaigns"), createCampaign);
+router.get("/campaigns/:id", requireAddon("whatsappCampaigns"), getCampaignById);
+router.post("/campaigns/:id/start", requireAddon("whatsappCampaigns"), startCampaign);
+router.post("/campaigns/:id/pause", requireAddon("whatsappCampaigns"), pauseCampaign);
+router.post("/campaigns/:id/resume", requireAddon("whatsappCampaigns"), resumeCampaign);
+router.post("/campaigns/:id/cancel", requireAddon("whatsappCampaigns"), cancelCampaign);
 router.post(
   "/campaigns/:id/retry-failed",
-  requireManagerOrOwner,
+  requireAddon("whatsappCampaigns"),
   retryFailedRecipients
 );
 router.post(
   "/campaigns/:id/reschedule",
-  requireManagerOrOwner,
+  requireAddon("whatsappCampaigns"),
   rescheduleCampaign
 );
 
 // 5. Recipients & Analytics
-router.get("/campaigns/:id/recipients", getCampaignRecipients);
-router.get("/campaigns/:id/analytics", getCampaignAnalytics);
+router.get("/campaigns/:id/recipients", requireAddon("whatsappCampaigns"), getCampaignRecipients);
+router.get("/campaigns/:id/analytics", requireAddon("whatsappCampaigns"), getCampaignAnalytics);
 
 export default router;

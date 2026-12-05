@@ -19,6 +19,7 @@ import * as XLSX from "xlsx";
 import { decryptApiKey } from "../utils/encryption.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { sendTemplateMessage } from "../services/whatsappCloudService.js";
+import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import CallRecord from "../models/CallRecord.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
@@ -1970,7 +1971,6 @@ export const handleMissedCall = async (req, res) => {
       name,
       callTimestamp,
       durationSeconds = 0,
-      customMessage,
       sendWhatsApp = true,
       service = "General Enquiry",
     } = req.body;
@@ -1981,7 +1981,6 @@ export const handleMissedCall = async (req, res) => {
       name,
       simSlot: req.body.simSlot ?? req.body.slotIndex ?? req.body.simIndex ?? null,
       isDifferentSim: req.body.isDifferentSim ?? req.body.isDifferentNumber ?? null,
-      hasCustomMessage: Boolean(customMessage && customMessage.trim()),
       user: req.user ? { id: req.user._id || req.user.id, role: req.user.role, phone: req.user.phone } : null,
     });
 
@@ -2275,16 +2274,13 @@ export const handleMissedCall = async (req, res) => {
       }
     }
 
-    // Automated Background WhatsApp Welcome Message Dispatch
+    // Automated missed-call reply uses one selected, approved Meta template.
     let whatsappSent = false;
     let whatsappError = null;
     let dispatchedMessageText = "";
-    let isSameNumberResult = null;
-    let activeConnectedPhoneResult = "";
 
     if (sendWhatsApp) {
       try {
-        // Anti-spam guard: Check if an outgoing WhatsApp message was sent to this lead within the last 5 minutes
         const recentMessage = await MessageModel.findOne({
           leadId: lead._id,
           direction: "outgoing",
@@ -2292,207 +2288,58 @@ export const handleMissedCall = async (req, res) => {
         });
 
         if (recentMessage) {
-          console.log(
-            `[Missed Call] Outgoing message was already sent to lead ${lead._id} in the last 5 minutes. Skipping duplicate WhatsApp welcome.`
-          );
+          console.log(`[Missed Call] Skipping duplicate WhatsApp message for lead ${lead._id}.`);
+        } else if (lead.hasWhatsAppConsent === false) {
+          whatsappError = "Customer has not provided WhatsApp consent.";
         } else {
-          // Retrieve missed call configuration from tenant SystemSettings or Organization
-          let missedCallEnabled = true;
-          let sameNumberTemplate = "";
-          let differentNumberTemplate = "";
+          const { Organization } = getMasterModels();
+          const orgDoc = orgId
+            ? await Organization.findById(orgId).select("name aiSettings").lean()
+            : null;
+          const automationSettings = orgDoc?.aiSettings || req.organization?.aiSettings || {};
+          const selectedTemplate = String(automationSettings.missedCallTemplateName || "").trim();
+          const [templateName, selectedLanguage] = selectedTemplate.split("::");
 
-          try {
-            const SystemSettingsModel = req?.tenantModels?.SystemSettings;
-            if (SystemSettingsModel || (mongoose.connection?.readyState === 1 && SystemSettings)) {
-              const TargetSysModel = SystemSettingsModel || SystemSettings;
-              const resSys = TargetSysModel.findOne();
-              const sysSettings = typeof resSys?.lean === "function" ? await resSys.lean() : await resSys;
-              if (sysSettings) {
-                if (sysSettings.missedCallMessageEnabled !== undefined) {
-                  missedCallEnabled = sysSettings.missedCallMessageEnabled;
-                }
-                if (sysSettings.missedCallMessageTemplate) {
-                  sameNumberTemplate = sysSettings.missedCallMessageTemplate;
-                }
-                if (sysSettings.missedCallDifferentNumberTemplate) {
-                  differentNumberTemplate = sysSettings.missedCallDifferentNumberTemplate;
-                }
-              }
-            }
-            if (orgId && mongoose.connection?.readyState === 1 && (!sameNumberTemplate || !differentNumberTemplate)) {
-              const { Organization } = getMasterModels();
-              const orgDoc = await Organization.findById(orgId).select("aiSettings name").lean();
-              if (orgDoc?.aiSettings) {
-                if (orgDoc.aiSettings.missedCallMessageEnabled !== undefined && sameNumberTemplate === "") {
-                  missedCallEnabled = orgDoc.aiSettings.missedCallMessageEnabled;
-                }
-                if (!sameNumberTemplate && orgDoc.aiSettings.missedCallMessageTemplate) {
-                  sameNumberTemplate = orgDoc.aiSettings.missedCallMessageTemplate;
-                }
-                if (!differentNumberTemplate && orgDoc.aiSettings.missedCallDifferentNumberTemplate) {
-                  differentNumberTemplate = orgDoc.aiSettings.missedCallDifferentNumberTemplate;
-                }
-              }
-            }
-          } catch (sErr) {
-            console.warn("[Missed Call] Error fetching missed call settings:", sErr.message);
-          }
-
-          if (!missedCallEnabled) {
-            console.log(
-              `[Missed Call] Automated missed call messages are disabled in organization settings. Skipping WhatsApp.`
-            );
+          if (automationSettings.missedCallMessageEnabled === false) {
+            console.log("[Missed Call] WhatsApp automation is disabled for this organization.");
+          } else if (!templateName) {
+            whatsappError = "Select an approved missed-call template in WhatsApp Automations.";
           } else {
-            const senderName = resolvedRepName || req.user?.name || "Sales Team";
-
-            // Target session determination:
-            // If this call belongs to a Sales Rep, strictly route to rep's personal session!
-            let targetSessionId = null;
-            if (resolvedRepId) {
-              targetSessionId = orgId ? `org_${orgId}_user_${resolvedRepId}` : `user_${resolvedRepId}`;
-            } else if (isRepUser) {
-              const uId = (req.user._id || req.user.id).toString();
-              targetSessionId = orgId ? `org_${orgId}_user_${uId}` : `user_${uId}`;
-            } else if (orgId) {
-              targetSessionId = `org_${orgId}`;
-            }
-
-            // Determine active connected phone number for the target session
-            let activeConnectedPhone = "";
-            try {
-              if (typeof getWhatsAppStatus === "function") {
-                const memoryStatuses = getWhatsAppStatus(orgId) || [];
-                const mem = memoryStatuses.find((m) => m.sessionId === targetSessionId);
-                if (mem?.connectedPhone) {
-                  activeConnectedPhone = mem.connectedPhone;
-                }
-              }
-              if (!activeConnectedPhone && req.tenantModels?.WAAccount?.findOne) {
-                const q = req.tenantModels.WAAccount.findOne({
-                  organizationId: orgId,
-                  status: { $in: ["connected", "syncing"] },
-                });
-                const waAcc = typeof q?.lean === "function" ? await q.lean() : await q;
-                if (waAcc?.displayPhone) {
-                  activeConnectedPhone = waAcc.displayPhone;
-                }
-              }
-              if (!activeConnectedPhone && req.organization?.whatsappCloudSettings?.displayPhoneNumber) {
-                activeConnectedPhone = req.organization.whatsappCloudSettings.displayPhoneNumber;
-              }
-            } catch (pErr) {
-              console.warn("[Missed Call] Error retrieving active WhatsApp connected phone:", pErr.message);
-            }
-
-            // Normalize both numbers to compare digits
-            const cleanConnected = String(activeConnectedPhone || "").replace(/\D/g, "");
-            const connectedLast10 = cleanConnected.length >= 10 ? cleanConnected.slice(-10) : cleanConnected;
-
-            const simSlotVal = req.body.simSlot ?? req.body.slotIndex ?? req.body.simIndex ?? null;
-            const isExplicitDifferentSim = Boolean(
-              req.body.isDifferentNumber ||
-              req.body.isDifferentSim ||
-              req.body.differentSim ||
-              (simSlotVal !== null && (Number(simSlotVal) === 2 || String(simSlotVal).toLowerCase() === "sim 2" || String(simSlotVal).toLowerCase() === "sim2"))
-            );
-
-            let isSameNumber = Boolean(receivedLast10 && connectedLast10 && receivedLast10 === connectedLast10);
-            if (isExplicitDifferentSim) {
-              isSameNumber = false;
-            }
-            isSameNumberResult = isSameNumber;
-            activeConnectedPhoneResult = activeConnectedPhone;
-
-            console.log(`[Missed Call Template Selection]`, {
-              receivedSimInPayload: number,
-              receivedLast10,
-              whatsAppConnectedPhone: activeConnectedPhone,
-              connectedLast10,
-              simSlotVal,
-              isExplicitDifferentSim,
-              isSameNumber,
-              hasCustomMessage: Boolean(customMessage && customMessage.trim()),
-              templateChosen: (customMessage && customMessage.trim())
-                ? "CUSTOM_MESSAGE"
-                : (isSameNumber ? "SAME_NUMBER" : "DIFFERENT_NUMBER"),
-            });
-
-            let welcomeText = "";
-            if (customMessage && customMessage.trim()) {
-              welcomeText = customMessage.trim();
-            } else if (isSameNumber) {
-              // Same number: Do NOT include/attach the secondary number
-              const rawTpl =
-                sameNumberTemplate ||
-                `Hello {{name}}! 👋 We have received your call, but we couldn't connect. We will call you back shortly. In the meantime, if you have any questions, you can ask right here! 💬`;
-              welcomeText = rawTpl
-                .replace(/\{\{\s*name\s*\}\}/gi, callerName || "there")
-                .replace(/\{\{\s*company\s*\}\}/gi, req.organization?.name || "Our Team")
-                .replace(/\{\{\s*service\s*\}\}/gi, service || "General Enquiry");
+            const TemplateModel = req.tenantModels?.WhatsAppTemplate;
+            const template = TemplateModel
+              ? await TemplateModel.findOne({
+                  name: templateName,
+                  status: "APPROVED",
+                  ...(selectedLanguage ? { language: selectedLanguage } : {}),
+                }).lean()
+              : null;
+            if (!template) {
+              whatsappError = `The selected WhatsApp template '${templateName}' is not approved or synced.`;
             } else {
-              // Different number: Mention that the customer contacted this number and this is also my/our number
-              const formattedNumber = String(number).trim().startsWith("+")
-                ? String(number).trim()
-                : (cleanReceived.length === 10 ? `+91 ${cleanReceived}` : String(number).trim());
-
-              const rawTpl =
-                differentNumberTemplate ||
-                `Hello {{name}}! 👋 You have contacted {{number}}, this is also my number. We couldn't connect right now, but we will call you back shortly. Feel free to message us right here on WhatsApp! 💬`;
-              welcomeText = rawTpl
-                .replace(/\{\{\s*name\s*\}\}/gi, callerName || "there")
-                .replace(/\{\{\s*number\s*\}\}/gi, formattedNumber)
-                .replace(/\{\{\s*company\s*\}\}/gi, req.organization?.name || "Our Team")
-                .replace(/\{\{\s*service\s*\}\}/gi, service || "General Enquiry");
-            }
-
-            dispatchedMessageText = welcomeText;
-
-            // --------------------------------------------------------
-            // Check for official Meta Cloud API Coexistence account
-            // --------------------------------------------------------
-            let waAccount = null;
-            if (orgId) {
-              waAccount = await WAAccount.findOne({
+              const waAccount = await (req.tenantModels?.WAAccount || WAAccount).findOne({
                 organizationId: orgId,
                 userId: null,
                 status: { $in: ["connected", "syncing"] },
               });
-            }
-
-            if (waAccount && waAccount.accessTokenEncrypted) {
-              try {
-                const accessToken = decryptApiKey(waAccount.accessTokenEncrypted);
-                const templateName = isSameNumberResult
-                  ? "missed_call_same_number"
-                  : "missed_call_different_number";
-
-                const components = [
-                  {
-                    type: "body",
-                    parameters: isSameNumberResult
-                      ? [
-                          { type: "text", text: callerName || "there" },
-                          { type: "text", text: req.organization?.name || "Our Team" },
-                          { type: "text", text: service || "General Enquiry" },
-                        ]
-                      : [
-                          { type: "text", text: callerName || "there" },
-                          { type: "text", text: String(number).trim() },
-                          { type: "text", text: req.organization?.name || "Our Team" },
-                          { type: "text", text: service || "General Enquiry" },
-                        ],
-                  },
-                ];
-
+              if (!waAccount?.accessTokenEncrypted) {
+                whatsappError = "No active WhatsApp Cloud API connection found for this organization.";
+              } else {
+                const payload = buildAutomationTemplatePayload(template, {
+                  name: callerName || "there",
+                  company: automationSettings.companyName || orgDoc?.name || "Our Team",
+                  service: service || "General Enquiry",
+                  callbackNumber: String(number || "").trim(),
+                });
                 const sendRes = await sendTemplateMessage({
                   phoneNumberId: waAccount.phoneNumberId,
-                  accessToken,
+                  accessToken: decryptApiKey(waAccount.accessTokenEncrypted),
                   toPhone: cleanDigits,
-                  templateName,
-                  languageCode: "en_US",
-                  components,
+                  templateName: template.name,
+                  languageCode: template.language || "en_US",
+                  components: payload.components,
                 });
-
+                dispatchedMessageText = payload.renderedBody;
+                const senderName = resolvedRepName || req.user?.name || "Sales Team";
                 await MessageModel.create({
                   messageId: sendRes.metaMessageId || `missed_call_${Date.now()}`,
                   wamid: sendRes.metaMessageId || null,
@@ -2500,31 +2347,21 @@ export const handleMissedCall = async (req, res) => {
                   sender: senderName,
                   senderName,
                   direction: "outgoing",
-                  messageType: "text",
-                  text: welcomeText,
+                  messageType: "template",
+                  text: dispatchedMessageText || template.name,
                   timestamp: new Date(),
                   source: "cloud_api",
                   status: "sent",
                   salesRepId: waAccount.userId || (req.user?.role === "sales person" ? req.user._id : null),
                 });
-
                 whatsappSent = true;
-                console.log(`[Missed Call] Dispatched Meta Cloud API template '${templateName}' to ${cleanDigits}`);
-              } catch (cloudErr) {
-                console.warn(
-                  `[Missed Call] Cloud API template failed: ${cloudErr.message}`
-                );
-                whatsappError = cloudErr.message;
-                whatsappSent = false;
+                console.log(`[Missed Call] Sent approved template '${template.name}' to ${cleanDigits}.`);
               }
-            } else {
-              whatsappError = "No active WhatsApp Cloud API connection found for this organization.";
-              whatsappSent = false;
             }
           }
         }
       } catch (waErr) {
-        console.warn(`[Missed Call] WhatsApp automated dispatch error:`, waErr.message);
+        console.warn("[Missed Call] WhatsApp automation failed:", waErr.message);
         whatsappError = waErr.message;
       }
     }
@@ -2539,10 +2376,7 @@ export const handleMissedCall = async (req, res) => {
         whatsappSent,
         whatsappError,
         dispatchedMessageText,
-        isSameNumber: isSameNumberResult,
-        activeConnectedPhone: activeConnectedPhoneResult,
         receivedSimNumber: number,
-        templateType: (customMessage && customMessage.trim()) ? "custom" : (isSameNumberResult ? "same_number" : "different_number"),
       },
     });
   } catch (error) {

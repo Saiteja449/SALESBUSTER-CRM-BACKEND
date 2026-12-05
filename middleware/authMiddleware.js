@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { verifyUserSessionActive } from "../services/telemetryService.js";
+import { isSeatAccessPaused } from "../services/addonEntitlementService.js";
 
 export const isElevatedAdminRole = (role) =>
   role === "super_admin" || role === "developer";
@@ -121,6 +122,13 @@ export const protect = async (req, res, next) => {
         }
 
         if (req.organization) {
+          if (isSeatAccessPaused(req.organization, req.user)) {
+            return res.status(403).json({
+              success: false,
+              seatAccessPaused: true,
+              message: "Your seat is not included in the renewed plan. Ask your organization manager to add a seat or restore your access.",
+            });
+          }
           if (req.organization.status === "inactive" || req.organization.status === "suspended") {
             return res.status(403).json({
               success: false,

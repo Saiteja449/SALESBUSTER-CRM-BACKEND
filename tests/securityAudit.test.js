@@ -842,7 +842,7 @@ test("WhatsApp: updateGlobalSettings blocks sales reps (403)", async () => {
       role: "sales person",
       name: "Alice Rep",
     },
-    body: { welcomeMessageTemplate: "Malicious template" },
+    body: { welcomeTemplateName: "Malicious template" },
   };
   const res = createMockRes();
   await updateGlobalSettings(req, res);

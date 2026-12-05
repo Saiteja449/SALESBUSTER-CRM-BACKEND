@@ -10,25 +10,9 @@ const systemSettingsSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
-    welcomeMessageTemplate: {
-      type: String,
-      default: "",
-    },
-    welcomeMessageFallbackService: {
-      type: String,
-      default: "",
-    },
     missedCallMessageEnabled: {
       type: Boolean,
       default: true,
-    },
-    missedCallMessageTemplate: {
-      type: String,
-      default: "",
-    },
-    missedCallDifferentNumberTemplate: {
-      type: String,
-      default: "",
     },
     gstRate: {
       type: Number,

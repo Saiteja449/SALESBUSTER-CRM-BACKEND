@@ -998,10 +998,6 @@ export const getGlobalSettings = async (req, res) => {
     }
     const companyName = orgData?.aiSettings?.companyName || orgData?.name || "";
     const primaryService = orgData?.aiSettings?.services?.[0]?.name || "";
-    const effectiveTemplate =
-      settings.welcomeMessageTemplate || orgData?.aiSettings?.welcomeMessageTemplate || "";
-    const effectiveFallbackService =
-      settings.welcomeMessageFallbackService || orgData?.aiSettings?.welcomeMessageFallbackService || "";
 
     const userRepEnabled = req.user?.aiAutoReplyEnabled !== false;
     const isMasterDisabled = !settings.globalAIEnabled;
@@ -1040,11 +1036,13 @@ export const getGlobalSettings = async (req, res) => {
       success: true,
       data: {
         ...settings,
-        welcomeMessageTemplate: effectiveTemplate,
-        welcomeMessageFallbackService: effectiveFallbackService,
+        welcomeMessageEnabled:
+          orgData?.aiSettings?.welcomeMessageEnabled === true &&
+          settings.welcomeMessageEnabled !== false,
+        welcomeTemplateName: orgData?.aiSettings?.welcomeTemplateName || "",
+        missedCallTemplateName: orgData?.aiSettings?.missedCallTemplateName || "",
         companyName,
         primaryService,
-        defaultTemplate: DEFAULT_WELCOME_MESSAGE_TEMPLATE,
         repAIEnabled: userRepEnabled,
         isMasterDisabled,
         effectiveAIEnabled,

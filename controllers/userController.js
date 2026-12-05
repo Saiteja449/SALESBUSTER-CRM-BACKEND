@@ -3,7 +3,10 @@ import User from "../models/User.js";
 import Lead from "../models/Lead.js";
 import Notification from "../models/Notification.js";
 import { getMasterModels, generateSecurePassword } from "../services/tenantManager.js";
-import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
+import {
+  getEffectiveOrganizationSeats,
+  isSeatAccessPaused,
+} from "../services/addonEntitlementService.js";
 import { sendSalesPersonWelcomeEmail } from "../helpers/emailHelper.js";
 import {
   validateAndNormalizePhone,
@@ -25,14 +28,18 @@ const getModels = (req) => {
 export const getUsers = async (req, res) => {
   try {
     const { UserModel } = getModels(req);
-    const users = await UserModel.find({ role: "sales person" }).select(
-      "-password"
-    );
+    const users = await UserModel.find({ role: "sales person" }).select("-password");
+    const usersWithSeatState = users.map((user) => ({
+      ...user.toObject(),
+      seatAccessPaused: isSeatAccessPaused(req.organization, user),
+    }));
 
     // If organization is known, return seat usage metadata
     let seatMeta = null;
     if (req.organization) {
-      const usedSeats = users.length;
+      const usedSeats = usersWithSeatState.filter(
+        (user) => user.status !== "inactive" && !user.seatAccessPaused
+      ).length;
       const totalSeats = getEffectiveOrganizationSeats(req.organization);
       seatMeta = {
         totalSeats,
@@ -44,7 +51,7 @@ export const getUsers = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: users,
+      data: usersWithSeatState,
       seats: seatMeta,
       organization: req.organization
         ? {
@@ -131,17 +138,33 @@ export const addSalesPerson = async (req, res) => {
 
     // 2. Strict Seat Limit Check
     if (req.organization?.seats) {
-      const currentRepsCount = await UserModel.countDocuments({
+      const currentReps = await UserModel.find({
         role: "sales person",
-      });
+        status: { $ne: "inactive" },
+      }).select("_id");
+      const currentRepsCount = currentReps.filter(
+        (rep) => !isSeatAccessPaused(req.organization, rep)
+      ).length;
       const maxSeats = getEffectiveOrganizationSeats(req.organization);
+      const scheduledSeats = req.organization?.seatAccessSchedule;
+      const futureSeatLimit =
+        scheduledSeats?.effectiveAt &&
+        new Date(scheduledSeats.effectiveAt) > new Date()
+          ? Number(scheduledSeats.seatLimit)
+          : maxSeats;
+      const addSeatLimit = Math.min(
+        maxSeats,
+        Number.isFinite(futureSeatLimit) && futureSeatLimit > 0
+          ? futureSeatLimit
+          : maxSeats
+      );
 
-      if (currentRepsCount >= maxSeats) {
+      if (currentRepsCount >= addSeatLimit) {
         return res.status(403).json({
           success: false,
           seatLimitReached: true,
-          message: `Seat limit reached (${currentRepsCount}/${maxSeats} seats allocated). Please contact your administrator to upgrade your plan.`,
-          totalSeats: maxSeats,
+          message: `Seat limit reached (${currentRepsCount}/${addSeatLimit} seats allocated). Please contact your administrator to upgrade your plan.`,
+          totalSeats: addSeatLimit,
           usedSeats: currentRepsCount,
         });
       }
@@ -383,9 +406,13 @@ export const deleteSalesPerson = async (req, res) => {
     }
 
     // Calculate remaining seats
-    const currentUsed = await UserModel.countDocuments({
+    const currentReps = await UserModel.find({
       role: "sales person",
-    });
+      status: { $ne: "inactive" },
+    }).select("_id");
+    const currentUsed = currentReps.filter(
+      (rep) => !isSeatAccessPaused(req.organization, rep)
+    ).length;
     const totalCapacity = req.organization?.seats || currentUsed + 1;
 
     res.status(200).json({

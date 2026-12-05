@@ -8,7 +8,11 @@ import {
   generateSecurePassword,
 } from "../services/tenantManager.js";
 import { getDefaultAISettings } from "../models/Organization.js";
-import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
+import {
+  getEffectiveOrganizationSeats,
+  getCurrentAddonEntitlement,
+  isSeatAccessPaused,
+} from "../services/addonEntitlementService.js";
 import { sendPaymentReceiptEmail } from "../helpers/emailHelper.js";
 import { generateInvoicePdfBuffer } from "../helpers/invoicePdfHelper.js";
 import {
@@ -335,10 +339,10 @@ export const calculateExtraSeatQuote = ({
 };
 
 export const applyPaidSeatEntitlement = (org, order) => {
-  const repsAdded = Math.max(
-    1,
-    Number(order?.seatEntitlement?.quantity || order?.additionalReps || 1)
+  const repsAdded = Number(
+    order?.seatEntitlement?.quantity ?? order?.additionalReps ?? 0
   );
+  if (!Number.isFinite(repsAdded) || repsAdded <= 0) return;
   const expiresAt =
     order?.seatEntitlement?.expiresAt || org?.subscriptionEndDate || null;
   if (!expiresAt) {
@@ -360,10 +364,14 @@ export const applyPaidSeatEntitlement = (org, order) => {
 };
 
 export const isOrganizationAddonActive = (org, addonId, now = new Date()) => {
-  const entitlement = Array.isArray(org?.addonEntitlements)
-    ? [...org.addonEntitlements].reverse().find((item) => item.addonId === addonId)
-    : null;
-  if (entitlement) return (!entitlement.startsAt || new Date(entitlement.startsAt) <= now) && Boolean(entitlement.expiresAt && new Date(entitlement.expiresAt) > now);
+  const entitlement = getCurrentAddonEntitlement(org, addonId, now);
+  const hasDatedEntitlements = Array.isArray(org?.addonEntitlements) &&
+    org.addonEntitlements.some((item) => item?.addonId === addonId);
+  if (hasDatedEntitlements) {
+    return Boolean(
+      entitlement?.expiresAt && new Date(entitlement.expiresAt) > now
+    );
+  }
   const legacyKey = {
     whatsapp_campaigns: "whatsappCampaigns",
     bi_analyst: "biAnalyst",
@@ -750,7 +758,7 @@ export const fulfillOrderBenefits = async (order) => {
         name: orgDisplayName,
         email: cleanEmail,
         mobile: cleanPhone,
-        seats: seatCount,
+        seats: matchedFulfillPlan ? 5 : seatCount,
         amountPaid: order.orderAmount,
         pricingPerSeat: Math.round(order.orderAmount / seatCount),
         paymentMethod: order.paymentDetails?.paymentMethod || "Cashfree PG",
@@ -841,6 +849,15 @@ export const fulfillOrderBenefits = async (order) => {
       // Existing Organization: fulfill addon, extra_reps, or subscription
       if (order.purpose === "extra_reps") {
         applyPaidSeatEntitlement(org, order);
+        const restoredIds = new Set(
+          (order.restoreSeatUserIds || []).map(String)
+        );
+        if (restoredIds.size && org.seatAccessSchedule) {
+          org.seatAccessSchedule.pausedUserIds = (
+            org.seatAccessSchedule.pausedUserIds || []
+          ).filter((userId) => !restoredIds.has(String(userId)));
+          org.markModified?.("seatAccessSchedule");
+        }
         org.amountPaid = (org.amountPaid || 0) + (order.orderAmount || 0);
       } else if (order.purpose === "subscription") {
         if (order.planId) {
@@ -869,6 +886,28 @@ export const fulfillOrderBenefits = async (order) => {
               ? new Date(org.subscriptionEndDate)
               : new Date();
 
+          const previousPlanExtraSeats = Math.max(
+            0,
+            (Number(org.seats) || 5) - 5
+          );
+          const carryForwardOrderId = `${order.orderId}:current-term-seats`;
+          if (
+            previousPlanExtraSeats > 0 &&
+            currentEnd > new Date() &&
+            !(org.seatEntitlements || []).some(
+              (entitlement) => entitlement.orderId === carryForwardOrderId
+            )
+          ) {
+            org.seatEntitlements = org.seatEntitlements || [];
+            org.seatEntitlements.push({
+              quantity: previousPlanExtraSeats,
+              startsAt: org.subscriptionStartDate || new Date(),
+              expiresAt: currentEnd,
+              orderId: carryForwardOrderId,
+              source: "payment",
+            });
+          }
+
           const newEnd = new Date(currentEnd);
           newEnd.setMonth(newEnd.getMonth() + extensionMonths);
           org.subscriptionStartDate = currentEnd;
@@ -876,10 +915,20 @@ export const fulfillOrderBenefits = async (order) => {
           org.isTrial = false;
           org.trialConverted = true;
           org.accountType = "crm";
-          org.seats = Math.max(Number(org.seats) || 0, 5 + (Number(order.additionalReps) || 0));
+          org.seats = 5;
           org.amountPaid = (org.amountPaid || 0) + (order.orderAmount || 0);
-          const totalSeats = 5 + (Number(order.additionalReps) || 0);
-          org.seats = Math.max(org.seats || 1, totalSeats);
+          const renewalRosterIds = (order.renewalSeatRosterIds || []).map(String);
+          const renewalKeepIds = new Set(
+            (order.renewalSeatUserIds || []).map(String)
+          );
+          org.seatAccessSchedule = {
+            effectiveAt: currentEnd,
+            seatLimit: 5 + (Number(order.additionalReps) || 0),
+            pausedUserIds: renewalRosterIds.filter(
+              (userId) => !renewalKeepIds.has(userId)
+            ),
+            orderId: order.orderId,
+          };
 
           // Upgrade Guest organization to full CRM workspace on paid subscription
           if (wasGuestAccount) {
@@ -1040,6 +1089,9 @@ export const fulfillOrderBenefits = async (order) => {
       }
 
       applyPaidAddonItems(org, order);
+      if (order.purpose === "subscription") {
+        applyPaidSeatEntitlement(org, order);
+      }
       await org.save();
 
       if (order.purpose === "subscription" && order.planId) {
@@ -1217,6 +1269,8 @@ export const createOrderHandler = async (req, res) => {
       addonIds = [],
       addonTerm = "",
       additionalReps = 0,
+      renewalSeatUserIds = [],
+      restoreSeatUserIds = [],
       orderNote = "",
       customerDetails = {},
       returnUrl = "",
@@ -1327,6 +1381,85 @@ export const createOrderHandler = async (req, res) => {
     const finalAmount = priceResolution.amount;
     const finalCurrency = priceResolution.currency;
 
+    let renewalSeatUserIdsToKeep = [];
+    let renewalSeatRosterIds = [];
+    let restoreSeatUserIdsForOrder = [];
+    if (purpose === "subscription" && billingOrganization?.tenantDbName) {
+      const tenantModels = req.tenantModels || getTenantModels(billingOrganization.tenantDbName);
+      const roster = await tenantModels.User.find({
+        role: "sales person",
+        status: { $ne: "inactive" },
+      }).select("_id");
+      renewalSeatRosterIds = roster.map((rep) => String(rep._id));
+      const seatLimit = 5 + priceResolution.additionalReps;
+      const requestedIds = Array.isArray(renewalSeatUserIds)
+        ? [...new Set(renewalSeatUserIds.map(String))]
+        : [];
+      const validIds = new Set(renewalSeatRosterIds);
+      if (requestedIds.some((id) => !validIds.has(id))) {
+        throw new Error("Seat selection contains a member who is not active in this organization.");
+      }
+      if (requestedIds.length > seatLimit) {
+        throw new Error(`Choose no more than ${seatLimit} members for the renewed plan.`);
+      }
+      if (roster.length > seatLimit && requestedIds.length !== seatLimit) {
+        throw new Error(`Choose exactly ${seatLimit} members who should keep access after renewal.`);
+      }
+      renewalSeatUserIdsToKeep = requestedIds.length
+        ? requestedIds
+        : renewalSeatRosterIds;
+    }
+
+    if (
+      purpose === "extra_reps" &&
+      billingOrganization?.tenantDbName &&
+      Array.isArray(restoreSeatUserIds) &&
+      restoreSeatUserIds.length
+    ) {
+      const requestedRestoreIds = [...new Set(restoreSeatUserIds.map(String))];
+      if (requestedRestoreIds.length > priceResolution.additionalReps) {
+        throw new Error("Choose no more paused members than the number of seats being purchased.");
+      }
+      const tenantModels = req.tenantModels || getTenantModels(billingOrganization.tenantDbName);
+      const pausedUsers = await tenantModels.User.find({
+        _id: { $in: requestedRestoreIds },
+        role: "sales person",
+        status: { $ne: "inactive" },
+      }).select("_id");
+      const pausedIds = new Set(
+        pausedUsers
+          .filter((member) =>
+            isSeatAccessPaused(billingOrganization, member)
+          )
+          .map((member) => String(member._id))
+      );
+      if (requestedRestoreIds.some((id) => !pausedIds.has(id))) {
+        throw new Error("Choose members whose seat access is currently paused.");
+      }
+      restoreSeatUserIdsForOrder = requestedRestoreIds;
+    }
+
+    let subscriptionSeatEntitlement = null;
+    if (purpose === "subscription") {
+      const matchedPlan = findPlanInCatalog(planId, planCatalog);
+      const { term, durationMonths } = resolvePlanTermAndMonths(matchedPlan, planId);
+      const startsAt =
+        !billingOrganization?.isTrial &&
+        billingOrganization?.subscriptionEndDate &&
+        new Date(billingOrganization.subscriptionEndDate) > new Date()
+          ? new Date(billingOrganization.subscriptionEndDate)
+          : new Date();
+      const expiresAt = new Date(startsAt);
+      expiresAt.setMonth(expiresAt.getMonth() + durationMonths);
+      subscriptionSeatEntitlement = {
+        quantity: priceResolution.additionalReps,
+        term,
+        baseAmount: priceResolution.additionalRepsCost,
+        startsAt,
+        expiresAt,
+      };
+    }
+
     // 2. Customer attributes
     const customerId =
       customerDetails.customerId ||
@@ -1431,7 +1564,10 @@ export const createOrderHandler = async (req, res) => {
             startsAt: seatQuote.startsAt,
             expiresAt: seatQuote.expiresAt,
           }
-        : undefined,
+        : subscriptionSeatEntitlement || undefined,
+      renewalSeatUserIds: renewalSeatUserIdsToKeep,
+      renewalSeatRosterIds,
+      restoreSeatUserIds: restoreSeatUserIdsForOrder,
       totalSeats:
         purpose === "extra_reps"
           ? getEffectiveOrganizationSeats(billingOrganization) + priceResolution.additionalReps
@@ -1494,7 +1630,7 @@ export const createOrderHandler = async (req, res) => {
     });
   } catch (error) {
     console.error("[CashfreeCreateOrder] Error:", error);
-    const clientValidationError = /only quarterly or yearly|quarterly.*yearly|yearly.*quarterly|required to purchase add-ons|already active|add-on .* unavailable|no time remaining|subscription dates are incomplete|extra seats are available only|invalid or unsupported (subscription plan|addon type)/i.test(error.message || "");
+    const clientValidationError = /only quarterly or yearly|quarterly.*yearly|yearly.*quarterly|required to purchase add-ons|already active|add-on .* unavailable|no time remaining|subscription dates are incomplete|extra seats are available only|invalid or unsupported (subscription plan|addon type)|seat selection|choose (exactly|no more than)|paused member|members whose seat access/i.test(error.message || "");
     return res.status(error.status || (clientValidationError ? 400 : 500)).json({
       success: false,
       message: error.message || "Failed to create Cashfree order.",

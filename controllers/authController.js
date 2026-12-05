@@ -2,7 +2,10 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import User from "../models/User.js";
 import { getMasterModels, getTenantModels, generateTenantDbName } from "../services/tenantManager.js";
-import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
+import {
+  getEffectiveOrganizationSeats,
+  isSeatAccessPaused,
+} from "../services/addonEntitlementService.js";
 import { sendLoginAlertEmail, sendPasswordResetEmail } from "../helpers/emailHelper.js";
 import {
   createUserSession,
@@ -66,6 +69,13 @@ export const login = async (req, res) => {
     if (user.organizationId) {
       org = await Organization.findById(user.organizationId);
       if (org) {
+        if (isSeatAccessPaused(org, user)) {
+          return res.status(403).json({
+            success: false,
+            seatAccessPaused: true,
+            message: "Your seat is not included in the renewed plan. Ask your organization manager to add a seat or restore your access.",
+          });
+        }
         if (org.status === "inactive" || org.status === "suspended") {
           return res.status(403).json({
             success: false,

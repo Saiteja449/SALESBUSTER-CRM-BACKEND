@@ -7,13 +7,38 @@ const ADDON_KEYS = {
   extraAppConnections: "extra_app_connections",
 };
 
-/** Legacy boolean grants remain active unless a dated entitlement exists. */
+/** Latest entitlement that has started; future renewals do not replace current access early. */
+export const getCurrentAddonEntitlement = (org, addonId, now = new Date()) => {
+  const entitlements = Array.isArray(org?.addonEntitlements)
+    ? org.addonEntitlements
+    : [];
+  let current = null;
+  let currentStart = -Infinity;
+  for (const entitlement of entitlements) {
+    if (entitlement?.addonId !== addonId) continue;
+    const startsAt = entitlement.startsAt
+      ? new Date(entitlement.startsAt).getTime()
+      : -Infinity;
+    if (Number.isNaN(startsAt) || startsAt > now.getTime()) continue;
+    if (startsAt >= currentStart) {
+      current = entitlement;
+      currentStart = startsAt;
+    }
+  }
+  return current;
+};
+
+/** Legacy boolean grants remain active unless a started dated entitlement supersedes them. */
 export const isAddonActive = (org, addonKey, now = new Date()) => {
   const addonId = ADDON_KEYS[addonKey] || addonKey;
-  const entitlement = Array.isArray(org?.addonEntitlements)
-    ? [...org.addonEntitlements].reverse().find((item) => item.addonId === addonId)
-    : null;
-  if (entitlement) return Boolean((!entitlement.startsAt || new Date(entitlement.startsAt) <= now) && entitlement.expiresAt && new Date(entitlement.expiresAt) > now);
+  const entitlement = getCurrentAddonEntitlement(org, addonId, now);
+  const hasDatedEntitlements = Array.isArray(org?.addonEntitlements) &&
+    org.addonEntitlements.some((item) => item?.addonId === addonId);
+  if (hasDatedEntitlements) {
+    return Boolean(
+      entitlement?.expiresAt && new Date(entitlement.expiresAt) > now
+    );
+  }
   return Boolean(org?.addons?.[addonKey] ||
     (addonKey === "whatsappCampaigns" && org?.hasWhatsAppCampaignsAddon) ||
     (addonKey === "instagramAutomation" && org?.hasInstagramAddon));
@@ -63,6 +88,17 @@ export const getEffectiveOrganizationSeats = (org, now = new Date()) => {
   }, 0);
 
   return baseSeats + activeExtraSeats;
+};
+
+/** Returns true when a sales rep was not kept on the paid seat plan. */
+export const isSeatAccessPaused = (org, user, now = new Date()) => {
+  if (!org || !user || user.role !== "sales person") return false;
+  const schedule = org.seatAccessSchedule;
+  if (!schedule?.effectiveAt || new Date(schedule.effectiveAt) > now) return false;
+  const pausedIds = Array.isArray(schedule.pausedUserIds)
+    ? schedule.pausedUserIds.map(String)
+    : [];
+  return pausedIds.includes(String(user._id || user.id || user));
 };
 
 export default isAddonActive;
