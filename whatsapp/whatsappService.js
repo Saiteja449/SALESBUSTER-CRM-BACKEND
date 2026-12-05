@@ -2506,8 +2506,8 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
       organizationId = organizationId.toString();
     }
 
-    const sessionId = organizationId ? `org_${organizationId}` : (context?.sessionId || null);
-    const models = context?.tenantModels || (sessionId ? await getModelsForSession(sessionId) : { Message, Conversation, SystemSettings });
+    const modelSessionId = organizationId ? `org_${organizationId}` : (context?.sessionId || null);
+    const models = context?.tenantModels || (modelSessionId ? await getModelsForSession(modelSessionId) : { Message, Conversation, SystemSettings });
     const MessageModel = models?.Message || Message;
     const ConversationModel = models?.Conversation || Conversation;
 
@@ -2534,10 +2534,15 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
     }
 
     // Find active connected WhatsApp socket for this organization line
-    let sock = sessionId ? sessions[sessionId]?.sock : null;
-    if (!sock && organizationId && (!sessionId || sessionId === `org_${organizationId}`)) {
+    const preferredSessionId = context?.sessionId || (organizationId ? `org_${organizationId}` : null);
+    let sock =
+      preferredSessionId && sessions[preferredSessionId]?.status === "connected"
+        ? sessions[preferredSessionId].sock
+        : null;
+
+    if (!sock && organizationId) {
       const orgSession = sessions[`org_${organizationId}`];
-      if (orgSession && orgSession.status === "connected") {
+      if (orgSession?.status === "connected" && orgSession.sock) {
         sock = orgSession.sock;
       }
     }
