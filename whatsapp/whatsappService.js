@@ -2,6 +2,8 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
+  isJidBroadcast,
 } from "@whiskeysockets/baileys";
 import mongoose from "mongoose";
 import { useMongoDBAuthState } from "./useMongoDBAuthState.js";
@@ -320,7 +322,14 @@ export const connectWhatsApp = async (param1, param2, param3) => {
     try {
       const models = await getModelsForSession(sessionId);
       const { state, saveCreds } = await useMongoDBAuthState(sessionId, models.WhatsAppAuthState);
-      const { version, isLatest } = await fetchLatestBaileysVersion();
+      let version;
+      try {
+        const waVersion = await fetchLatestWaWebVersion();
+        version = waVersion.version;
+      } catch (verErr) {
+        const fallback = await fetchLatestBaileysVersion();
+        version = fallback.version;
+      }
 
       // console.log(
       //   `Initializing WhatsApp connection for ${sessionId} (org: ${sessions[sessionId]?.organizationId || "default"}) via Baileys... (Version: ${version.join(".")})`,
@@ -335,6 +344,7 @@ export const connectWhatsApp = async (param1, param2, param3) => {
         keepAliveIntervalMs: KEEPALIVE_INTERVAL_MS,
         markOnlineOnConnect: true,
         connectTimeoutMs: 60000,
+        shouldIgnoreJid: (jid) => isJidBroadcast(jid),
       });
 
       sessions[sessionId].sock = sock;
@@ -433,11 +443,12 @@ export const connectWhatsApp = async (param1, param2, param3) => {
             (errMsg.includes("QR refs") || wasInQrState);
 
           // Check if device was explicitly unlinked / logged out
+          // Note: 405 (Connection Failure) is a handshake/client-version rejection, not an explicit logout,
+          // so we must NOT wipe MongoDB credentials on 405.
           const isLoggedOut =
             statusCode === DisconnectReason.loggedOut ||
             statusCode === 401 ||
-            statusCode === 403 ||
-            statusCode === 405;
+            statusCode === 403;
 
           // Update status to disconnected
           updateSessionStatus(sessionId, "disconnected");
@@ -476,8 +487,10 @@ export const connectWhatsApp = async (param1, param2, param3) => {
           }
 
           // Schedule delayed reconnect for already-paired sessions using the shared reconnect timer
-          // console.log(`[WhatsApp] Scheduling reconnect for paired session ${sessionId} in ${RECONNECT_DELAY_MS / 1000}s... (Status: ${statusCode})`);
-          scheduleReconnect(sessionId, RECONNECT_DELAY_MS);
+          // Use a longer backoff on 405 handshake failures to avoid rapid reconnect loops
+          const reconnectDelay = statusCode === 405 ? 15000 : RECONNECT_DELAY_MS;
+          // console.log(`[WhatsApp] Scheduling reconnect for paired session ${sessionId} in ${reconnectDelay / 1000}s... (Status: ${statusCode})`);
+          scheduleReconnect(sessionId, reconnectDelay);
         } else if (connection === "open") {
           // Clear any scheduled reconnect timer upon successful connection
           if (reconnectTimers.has(sessionId)) {
