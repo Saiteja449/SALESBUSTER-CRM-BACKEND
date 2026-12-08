@@ -3,7 +3,7 @@ import {
   initiateClickToCall,
   handleInboundCallWebhook,
   handleStatusCallWebhook,
-  syncExotelCalls,
+  syncTelephonyCalls,
 } from "../services/telephony/telephonyService.js";
 import { analyzeCallRecording } from "../services/telephony/callAiAnalysisService.js";
 
@@ -41,7 +41,7 @@ export const getCallHistory = async (req, res) => {
     const organizationId = req.organization?._id || req.user?.organizationId;
     let syncInfo = null;
     if (String(req.query.sync || "") !== "0") {
-      syncInfo = await syncExotelCalls({ organizationId, tenantModels: req.tenantModels }).catch((e) => ({
+      syncInfo = await syncTelephonyCalls({ organizationId, tenantModels: req.tenantModels }).catch((e) => ({
         synced: 0,
         error: e?.message,
       }));
@@ -107,23 +107,20 @@ export const getTelephonyConfig = async (req, res) => {
     const organizationId = req.organization?._id || req.user?.organizationId;
     const { TelephonyConfig } = getMasterModels();
     const config = await TelephonyConfig.findOne({ organizationId }).lean();
-    const hasMasterEnv = Boolean(
-      process.env.EXOTEL_ACCOUNT_SID && process.env.EXOTEL_API_KEY && process.env.EXOTEL_API_TOKEN
-    );
+    const hasMasterEnv = Boolean(process.env.CALLERDESK_AUTHCODE);
 
     if (!config) {
       return res.status(200).json({
         success: true,
         data: {
-          provider: "exotel",
+          provider: "callerdesk",
           mode: "reseller",
           enabled: true,
           virtualNumber: "",
           existingBusinessNumber: "",
-          exotelSubdomain: "api.exotel.com",
-          exotelAccountSid: "",
-          exotelApiKey: "",
-          exotelApiToken: "",
+          callerdeskBaseUrl: "https://app.callerdesk.io/api",
+          callerdeskAuthcode: "",
+          callerdeskApiKey: "",
           recordingEnabled: true,
           missedCallAutoFollowup: true,
           fallbackExecutiveId: null,
@@ -138,14 +135,13 @@ export const getTelephonyConfig = async (req, res) => {
       success: true,
       data: {
         ...config,
+        provider: "callerdesk",
         mode: config.mode || "reseller",
         existingBusinessNumber: config.existingBusinessNumber || "",
-        exotelAccountSid: showCreds ? config.exotelAccountSid || "" : "",
-        exotelApiKey: showCreds ? maskSecret(config.exotelApiKey) : "",
-        exotelApiToken: showCreds ? maskSecret(config.exotelApiToken) : "",
-        hasCredentials: Boolean(
-          (config.exotelAccountSid && config.exotelApiKey && config.exotelApiToken) || hasMasterEnv
-        ),
+        callerdeskBaseUrl: config.callerdeskBaseUrl || "https://app.callerdesk.io/api",
+        callerdeskAuthcode: showCreds ? maskSecret(config.callerdeskAuthcode) : "",
+        callerdeskApiKey: showCreds ? maskSecret(config.callerdeskApiKey) : "",
+        hasCredentials: Boolean(config.callerdeskAuthcode || hasMasterEnv),
         isSuperAdmin: isSuperAdminUser(req),
       },
     });
@@ -161,15 +157,13 @@ export const upsertTelephonyConfig = async (req, res) => {
     const { TelephonyConfig } = getMasterModels();
 
     const {
-      provider = "exotel",
+      provider = "callerdesk",
       mode = "reseller",
       virtualNumber = "",
       existingBusinessNumber = "",
-      exotelSubdomain = "api.exotel.com",
-      exotelAccountSid = "",
-      exotelApiKey = "",
-      exotelApiToken = "",
-      exotelAppId = "",
+      callerdeskBaseUrl = "https://app.callerdesk.io/api",
+      callerdeskAuthcode = "",
+      callerdeskApiKey = "",
       recordingEnabled = true,
       missedCallAutoFollowup = true,
       fallbackExecutiveId = null,
@@ -185,7 +179,7 @@ export const upsertTelephonyConfig = async (req, res) => {
     if (!resolvedVirtual) {
       return res.status(400).json({
         success: false,
-        message: "Virtual number is not assigned yet. Contact your Super Admin or switch to BYO Exotel mode.",
+        message: "Virtual number is not assigned yet. Contact your Super Admin or switch to BYO CallerDesk mode.",
       });
     }
 
@@ -195,7 +189,7 @@ export const upsertTelephonyConfig = async (req, res) => {
     const updatePayload = {
       organizationId,
       tenantDbName,
-      provider,
+      provider: provider === "callerdesk" ? "callerdesk" : "callerdesk",
       mode: effectiveMode,
       enabled: true,
       virtualNumber: resolvedVirtual,
@@ -207,20 +201,20 @@ export const upsertTelephonyConfig = async (req, res) => {
     };
 
     if (effectiveMode === "byo" || isSuperAdminUser(req)) {
-      updatePayload.exotelSubdomain = String(exotelSubdomain || existing?.exotelSubdomain || "api.exotel.com").trim();
-      updatePayload.exotelAccountSid = String(exotelAccountSid || existing?.exotelAccountSid || "").trim();
-      updatePayload.exotelAppId = String(exotelAppId || existing?.exotelAppId || "").trim();
+      updatePayload.callerdeskBaseUrl = String(
+        callerdeskBaseUrl || existing?.callerdeskBaseUrl || "https://app.callerdesk.io/api"
+      ).trim();
 
-      if (exotelApiKey && !String(exotelApiKey).includes("••••")) {
-        updatePayload.exotelApiKey = String(exotelApiKey).trim();
-      } else if (existing?.exotelApiKey) {
-        updatePayload.exotelApiKey = existing.exotelApiKey;
+      if (callerdeskAuthcode && !String(callerdeskAuthcode).includes("••••")) {
+        updatePayload.callerdeskAuthcode = String(callerdeskAuthcode).trim();
+      } else if (existing?.callerdeskAuthcode) {
+        updatePayload.callerdeskAuthcode = existing.callerdeskAuthcode;
       }
 
-      if (exotelApiToken && !String(exotelApiToken).includes("••••")) {
-        updatePayload.exotelApiToken = String(exotelApiToken).trim();
-      } else if (existing?.exotelApiToken) {
-        updatePayload.exotelApiToken = existing.exotelApiToken;
+      if (callerdeskApiKey && !String(callerdeskApiKey).includes("••••")) {
+        updatePayload.callerdeskApiKey = String(callerdeskApiKey).trim();
+      } else if (existing?.callerdeskApiKey) {
+        updatePayload.callerdeskApiKey = existing.callerdeskApiKey;
       }
     }
 
@@ -234,8 +228,8 @@ export const upsertTelephonyConfig = async (req, res) => {
       success: true,
       data: {
         ...saved,
-        exotelApiKey: maskSecret(saved.exotelApiKey),
-        exotelApiToken: maskSecret(saved.exotelApiToken),
+        callerdeskAuthcode: maskSecret(saved.callerdeskAuthcode),
+        callerdeskApiKey: maskSecret(saved.callerdeskApiKey),
       },
     });
   } catch (err) {
@@ -312,7 +306,7 @@ export const updateMyAvailability = async (req, res) => {
 
 export const inboundWebhook = async (req, res) => {
   try {
-    const providerName = req.params.provider || "exotel";
+    const providerName = req.params.provider || "callerdesk";
     const result = await handleInboundCallWebhook({
       providerName,
       payload: req.body || {},
@@ -333,7 +327,7 @@ export const inboundWebhook = async (req, res) => {
         })
         .join(",");
       console.log(
-        `[ExotelInbound] from=${req.query?.CallFrom || req.body?.CallFrom || ""} to=${req.query?.CallTo || req.body?.CallTo || ""} -> ${numbers || "NONE"}`
+        `[CallerDeskInbound] from=${req.query?.SourceNumber || req.query?.CallFrom || req.body?.SourceNumber || req.body?.CallFrom || ""} to=${req.query?.DestinationNumber || req.query?.CallTo || req.body?.DestinationNumber || req.body?.CallTo || ""} -> ${numbers || "NONE"}`
       );
       return res.status(numbers ? 200 : 404).type("text/plain").send(numbers);
     }
@@ -407,7 +401,7 @@ export const adminAssignVirtualNumber = async (req, res) => {
           $set: {
             organizationId: org._id,
             tenantDbName: org.tenantDbName,
-            provider: "exotel",
+            provider: "callerdesk",
             mode: "reseller",
             enabled: true,
             virtualNumber: cleanVirtual,
@@ -426,26 +420,16 @@ export const adminAssignVirtualNumber = async (req, res) => {
 
 export const streamCallRecording = async (req, res) => {
   try {
-    const organizationId = req.organization?._id || req.user?.organizationId;
     const { CallRecord } = req.tenantModels;
-    const { TelephonyConfig } = getMasterModels();
 
     const callRecord = await CallRecord.findById(req.params.id).lean();
     if (!callRecord?.recordingUrl) {
       return res.status(404).json({ success: false, message: "Recording not found." });
     }
 
-    const headers = { Accept: "audio/*,*/*" };
-    if (/exotel\.com/i.test(callRecord.recordingUrl)) {
-      const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
-      const key = cfg?.exotelApiKey || process.env.EXOTEL_API_KEY || "";
-      const token = cfg?.exotelApiToken || process.env.EXOTEL_API_TOKEN || "";
-      if (key && token) {
-        headers.Authorization = `Basic ${Buffer.from(`${key}:${token}`).toString("base64")}`;
-      }
-    }
-
-    const upstream = await fetch(callRecord.recordingUrl, { headers });
+    const upstream = await fetch(callRecord.recordingUrl, {
+      headers: { Accept: "audio/*,*/*" },
+    });
     if (!upstream.ok) {
       return res.status(502).json({ success: false, message: `Upstream recording error (${upstream.status})` });
     }
@@ -542,13 +526,38 @@ export const getExecutiveCallPerformance = async (req, res) => {
 
 export const statusWebhook = async (req, res) => {
   try {
-    const providerName = req.params.provider || "exotel";
+    const providerName = req.params.provider || "callerdesk";
+    const payload = req.body || {};
+    const query = req.query || {};
+    const src = { ...query, ...payload };
+
+    // CallerDesk only allows a single webhook URL; if both Live Call and Call Report
+    // are enabled on it, detect Live Call events so they don't create false missed calls.
+    const rawStatus = String(src.Status || src.status || src.CallStatus || "").toLowerCase().trim();
+    const hasEndSignals = Boolean(
+      src.EndTime ||
+        src.end_time ||
+        src.CallRecordingUrl ||
+        src.RecordingUrl ||
+        src.recording_url ||
+        (rawStatus && !["live", "ringing", "initiated", "in-progress", "queued"].includes(rawStatus))
+    );
+
+    if (!hasEndSignals) {
+      const liveResult = await handleInboundCallWebhook({
+        providerName,
+        payload,
+        query,
+      });
+      return res.status(200).json({ success: true, event: "live_call", data: liveResult });
+    }
+
     const result = await handleStatusCallWebhook({
       providerName,
-      payload: req.body || {},
-      query: req.query || {},
+      payload,
+      query,
     });
-    return res.status(200).json({ success: true, data: result });
+    return res.status(200).json({ success: true, event: "call_report", data: result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

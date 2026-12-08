@@ -57,7 +57,7 @@ function selectByStrategy({ candidates, strategy, lead, ivrConfig }) {
     return { selected: picked ? [picked] : [candidates[0]], nextCursor: cursor + 1 };
   }
 
-  // "team" or fallback: return all candidates (Exotel dials sequentially/simultaneously)
+  // "team" or fallback: return all candidates (CallerDesk dials sequentially/simultaneously)
   return { selected: candidates, nextCursor: null };
 }
 

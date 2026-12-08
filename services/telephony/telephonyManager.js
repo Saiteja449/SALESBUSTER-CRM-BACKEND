@@ -1,11 +1,11 @@
-import ExotelProvider from "./ExotelProvider.js";
+import CallerDeskProvider from "./CallerDeskProvider.js";
 
 export function getTelephonyProvider(config = {}) {
-  const providerName = String(config?.provider || "exotel").toLowerCase().trim();
+  const providerName = String(config?.provider || "callerdesk").toLowerCase().trim();
   switch (providerName) {
-    case "exotel":
+    case "callerdesk":
     default:
-      return new ExotelProvider(config);
+      return new CallerDeskProvider(config);
   }
 }
 

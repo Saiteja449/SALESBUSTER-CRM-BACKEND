@@ -61,7 +61,7 @@ export const CASHFREE_PRICING_CATALOG = {
       quarterlyAmount: 2997,
       yearlyAmount: 11988,
       currency: "INR",
-      title: "Cloud Telephony (Exotel) Add-on",
+      title: "Cloud Telephony (CallerDesk) Add-on",
     },
     ivr_system: {
       quarterlyAmount: 1497,

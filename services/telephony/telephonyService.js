@@ -168,9 +168,9 @@ export async function initiateClickToCall({
 }
 
 /**
- * Handles inbound call / IVR Passthru webhook from Exotel
+ * Handles inbound call / IVR webhook from CallerDesk
  */
-export async function handleInboundCallWebhook({ providerName = "exotel", payload = {}, query = {} }) {
+export async function handleInboundCallWebhook({ providerName = "callerdesk", payload = {}, query = {} }) {
   const provider = getTelephonyProvider({ provider: providerName });
   const parsed = provider.parseInboundWebhook(payload, query);
 
@@ -303,9 +303,9 @@ export async function handleInboundCallWebhook({ providerName = "exotel", payloa
 }
 
 /**
- * Handles post-call Status / CDR / Recording webhook from Exotel
+ * Handles post-call Status / Call Report / Recording webhook from CallerDesk
  */
-export async function handleStatusCallWebhook({ providerName = "exotel", payload = {}, query = {} }) {
+export async function handleStatusCallWebhook({ providerName = "callerdesk", payload = {}, query = {} }) {
   const provider = getTelephonyProvider({ provider: providerName });
   const parsed = provider.parseStatusWebhook(payload, query);
 
@@ -467,9 +467,9 @@ export async function handleStatusCallWebhook({ providerName = "exotel", payload
 }
 
 /**
- * Syncs recent calls directly from Exotel Calls API into CallRecord, Leads & Followups
+ * Syncs recent calls directly from CallerDesk API into CallRecord, Leads & Followups
  */
-export async function syncExotelCalls({ organizationId, tenantModels }) {
+export async function syncTelephonyCalls({ organizationId, tenantModels }) {
   const { TelephonyConfig } = getMasterModels();
   const config = await TelephonyConfig.findOne({ organizationId, enabled: true }).lean();
   if (!config) return { synced: 0 };
@@ -480,28 +480,30 @@ export async function syncExotelCalls({ organizationId, tenantModels }) {
   }
 
   const recentCalls = await provider.fetchRecentCalls({ pageSize: 25 }).catch(() => []);
-  console.log(`[syncExotelCalls] org=${organizationId} fetched=${recentCalls.length}`);
+  console.log(`[syncTelephonyCalls] org=${organizationId} fetched=${recentCalls.length}`);
   let synced = 0;
 
+  const orgV10 = normalizeLast10(config.virtualNumber);
   for (const call of recentCalls) {
     if (!call.providerCallId) continue;
+    const callV10 = normalizeLast10(call.virtualNumber || call.toNumber);
+    if (orgV10 && callV10 && callV10 !== orgV10) continue;
     await handleStatusCallWebhook({
       providerName: config.provider,
       payload: {
         CallSid: call.providerCallId,
-        CallFrom: call.fromNumber,
-        CallTo: config.virtualNumber || call.virtualNumber || call.toNumber,
+        SourceNumber: call.fromNumber,
+        DestinationNumber: call.virtualNumber || config.virtualNumber || call.toNumber,
         DialWhomNumber: call.dialWhomNumber || "",
-        CallerId: config.virtualNumber,
-        Direction: call.callType === "outgoing" ? "outbound-api" : "incoming",
-        Status: call.callStatus === "connected" ? "completed" : call.callStatus === "missed" ? "no-answer" : "failed",
-        ConversationDuration: String(call.duration || 0),
-        RecordingUrl: call.recordingUrl || "",
+        Direction: call.callType === "outgoing" ? "WEBOBD" : "IVR",
+        Status: call.callStatus === "connected" ? "ANSWER" : call.callStatus === "missed" ? "NO ANSWER" : "FAILED",
+        CallDuration: String(call.duration || 0),
+        CallRecordingUrl: call.recordingUrl || "",
         StartTime: call.calledAt,
         CustomField: JSON.stringify({ orgId: String(organizationId) }),
       },
     }).catch((err) => {
-      console.error("[syncExotelCalls] handleStatusCallWebhook error:", err?.message);
+      console.error("[syncTelephonyCalls] handleStatusCallWebhook error:", err?.message);
       return null;
     });
     synced++;
@@ -514,5 +516,5 @@ export default {
   initiateClickToCall,
   handleInboundCallWebhook,
   handleStatusCallWebhook,
-  syncExotelCalls,
+  syncTelephonyCalls,
 };

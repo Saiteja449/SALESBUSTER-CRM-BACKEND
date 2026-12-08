@@ -6,17 +6,10 @@ const MODEL_FALLBACKS = [
   "gemini-3.5-flash",
 ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
 
-async function downloadRecordingAsBase64(recordingUrl, telephonyConfig = null) {
+async function downloadRecordingAsBase64(recordingUrl) {
   if (!recordingUrl) throw new Error("Recording URL is missing.");
 
   const headers = { Accept: "audio/*,*/*" };
-  if (/exotel\.com/i.test(recordingUrl)) {
-    const key = telephonyConfig?.exotelApiKey || process.env.EXOTEL_API_KEY || "";
-    const token = telephonyConfig?.exotelApiToken || process.env.EXOTEL_API_TOKEN || "";
-    if (key && token) {
-      headers.Authorization = `Basic ${Buffer.from(`${key}:${token}`).toString("base64")}`;
-    }
-  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);

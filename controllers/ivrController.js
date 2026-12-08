@@ -122,7 +122,7 @@ export const getIvrReports = async (req, res) => {
 
 export const ivrDtmfWebhook = async (req, res) => {
   try {
-    const providerName = req.params.provider || "exotel";
+    const providerName = req.params.provider || "callerdesk";
     const result = await handleInboundCallWebhook({
       providerName,
       payload: req.body || {},

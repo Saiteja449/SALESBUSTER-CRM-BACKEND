@@ -17,8 +17,8 @@ const telephonyConfigSchema = new mongoose.Schema(
     },
     provider: {
       type: String,
-      enum: ["exotel"],
-      default: "exotel",
+      enum: ["callerdesk"],
+      default: "callerdesk",
     },
     mode: {
       type: String,
@@ -46,27 +46,17 @@ const telephonyConfigSchema = new mongoose.Schema(
       index: true,
       default: "",
     },
-    exotelSubdomain: {
+    callerdeskBaseUrl: {
       type: String,
       trim: true,
-      default: "api.exotel.com",
+      default: "https://app.callerdesk.io/api",
     },
-    exotelAccountSid: {
-      type: String,
-      trim: true,
-      default: "",
-    },
-    exotelApiKey: {
+    callerdeskAuthcode: {
       type: String,
       trim: true,
       default: "",
     },
-    exotelApiToken: {
-      type: String,
-      trim: true,
-      default: "",
-    },
-    exotelAppId: {
+    callerdeskApiKey: {
       type: String,
       trim: true,
       default: "",
