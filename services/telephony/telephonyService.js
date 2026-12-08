@@ -491,15 +491,20 @@ export async function syncTelephonyCalls({ organizationId, tenantModels }) {
     await handleStatusCallWebhook({
       providerName: config.provider,
       payload: {
-        CallSid: call.providerCallId,
-        SourceNumber: call.fromNumber,
-        DestinationNumber: call.virtualNumber || config.virtualNumber || call.toNumber,
-        DialWhomNumber: call.dialWhomNumber || "",
-        Direction: call.callType === "outgoing" ? "WEBOBD" : "IVR",
-        Status: call.callStatus === "connected" ? "ANSWER" : call.callStatus === "missed" ? "NO ANSWER" : "FAILED",
-        CallDuration: String(call.duration || 0),
-        CallRecordingUrl: call.recordingUrl || "",
-        StartTime: call.calledAt,
+        sid_id: call.providerCallId,
+        deskphone: call.virtualNumber || config.virtualNumber,
+        caller_num: call.callType === "outgoing" ? call.toNumber : call.fromNumber,
+        member_num: call.callType === "outgoing" ? call.fromNumber : call.dialWhomNumber || "",
+        Flow_type: call.callType === "outgoing" ? "WEBOBD" : "IVR",
+        callstatus:
+          call.callStatus === "connected"
+            ? "ANSWER"
+            : call.callStatus === "missed"
+            ? "Not Connected"
+            : "cancel-Agent",
+        talk_duration: String(call.duration || 0),
+        file: call.recordingUrl || "",
+        startdatetime: call.calledAt,
         CustomField: JSON.stringify({ orgId: String(organizationId) }),
       },
     }).catch((err) => {

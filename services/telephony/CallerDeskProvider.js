@@ -13,10 +13,12 @@ function mapCallerDeskStatus(rawStatus = "") {
   if (["answer", "answered", "completed", "connected", "success"].includes(s)) {
     return "connected";
   }
-  if (["busy", "no answer", "no-answer", "noanswer", "missed", "unanswered"].includes(s)) {
+  if (
+    ["busy", "no answer", "no-answer", "noanswer", "missed", "unanswered", "not connected"].includes(s)
+  ) {
     return "missed";
   }
-  if (["failed", "cancel", "canceled", "cancelled", "rejected"].includes(s)) {
+  if (["failed", "cancel", "canceled", "cancelled", "cancel-agent", "rejected"].includes(s)) {
     return "not-connected";
   }
   return "missed";
@@ -89,10 +91,34 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       headers: { Accept: "application/json" },
     });
 
-    const data = await res.json().catch(() => ({}));
+    const rawText = await res.text().catch(() => "");
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { rawText };
+    }
+
+    console.log(
+      `[CallerDeskProvider] click_to_call_v2 partyA=${partyA} partyB=${partyB} deskphone=${deskphone} http=${res.status}`,
+      data
+    );
+
     const apiType = String(data?.type || data?.status || "").toLowerCase();
-    if (!res.ok || apiType === "error" || data?.status === false) {
-      throw new Error(data?.message || data?.error || `CallerDesk API error (${res.status})`);
+    if (
+      !res.ok ||
+      apiType === "error" ||
+      apiType === "fail" ||
+      apiType === "failed" ||
+      data?.status === false ||
+      data?.status === 0
+    ) {
+      throw new Error(
+        data?.message ||
+          data?.error ||
+          (typeof data?.rawText === "string" && data.rawText.slice(0, 160)) ||
+          `CallerDesk API error (${res.status})`
+      );
     }
 
     const providerCallId = String(
@@ -113,12 +139,13 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
-   * Fetches recent call logs (CDRs) from CallerDesk API when supported by the account
+   * Fetches recent call logs (CDRs) from CallerDesk call_list_v2 API
    */
   async fetchRecentCalls({ pageSize = 25 } = {}) {
     if (!this.isConfigured()) return [];
 
     const endpoints = [
+      `${this.baseUrl}/call_list_v2?authcode=${encodeURIComponent(this.authcode)}`,
       `${this.baseUrl}/call_report?authcode=${encodeURIComponent(this.authcode)}&limit=${pageSize}`,
       `${this.baseUrl}/getcallreport_v2?authcode=${encodeURIComponent(this.authcode)}&limit=${pageSize}`,
     ];
@@ -128,12 +155,12 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
         const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
         if (!res.ok) continue;
         const data = await res.json().catch(() => ({}));
-        const rows = Array.isArray(data?.data)
+        const rows = Array.isArray(data?.result)
+          ? data.result
+          : Array.isArray(data?.data)
           ? data.data
           : Array.isArray(data?.calls)
           ? data.calls
-          : Array.isArray(data?.result)
-          ? data.result
           : [];
         if (!rows.length) continue;
 
@@ -169,12 +196,16 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
-   * Parses CallerDesk Call Report webhook (JSON POST or query params)
+   * Parses CallerDesk Call Report webhook or call_list_v2 item
    */
   parseStatusWebhook(payload = {}, query = {}) {
     const src = { ...query, ...payload };
-    const directionRaw = String(src.Direction || src.direction || src.CallType || "IVR").toLowerCase();
-    const mappedStatus = mapCallerDeskStatus(src.Status || src.status || src.CallStatus);
+    const directionRaw = String(
+      src.Flow_type || src.Direction || src.direction || src.CallType || "IVR"
+    ).toLowerCase();
+    const mappedStatus = mapCallerDeskStatus(
+      src.callstatus || src.Status || src.status || src.CallStatus
+    );
     const isOutbound =
       directionRaw.includes("obd") ||
       directionRaw.includes("out") ||
@@ -187,36 +218,70 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
         ? "outgoing"
         : "incoming";
 
+    const cleanMemberNum =
+      src.member_num && String(src.member_num).trim() !== "0"
+        ? String(src.member_num).trim()
+        : "";
+    const cleanCallerNum = src.caller_num ? String(src.caller_num).trim() : "";
+
+    // In call_list_v2, caller_num is always the customer and member_num is the agent
+    const fromNumber = cleanCallerNum
+      ? isOutbound
+        ? cleanMemberNum
+        : cleanCallerNum
+      : String(src.SourceNumber || src.CallFrom || src.From || "").trim();
+
+    const toNumber = cleanCallerNum
+      ? isOutbound
+        ? cleanCallerNum
+        : String(src.deskphone || "").trim()
+      : String(src.DestinationNumber || src.CallTo || src.To || "").trim();
+
+    const dialWhomNumber = cleanMemberNum || String(src.DialWhomNumber || src.agent_number || "").trim();
+
     const durationRaw =
+      src.talk_duration ??
       src.TalkDuration ??
       src.CallDuration ??
+      src.total_duration ??
       src.ConversationDuration ??
       src.Duration ??
       "0";
 
     const recUrl =
+      src.file ||
       src.CallRecordingUrl ||
       src.RecordingUrl ||
       src.recording_url ||
       src.recording ||
       "";
 
+    const rawDigits = String(
+      src.key_pressed || src.digits || src.Digits || src.dtmf || ""
+    )
+      .replace(/["']/g, "")
+      .trim();
+
+    const rawStartTime = src.startdatetime || src.StartTime || src.call_date;
+
     return {
       provider: "callerdesk",
-      providerCallId: String(src.CallSid || src.call_id || src.uniqueid || "").trim(),
-      fromNumber: String(src.SourceNumber || src.CallFrom || src.From || "").trim(),
-      toNumber: String(src.DestinationNumber || src.CallTo || src.To || "").trim(),
-      dialWhomNumber: String(src.DialWhomNumber || src.agent_number || "").trim(),
+      providerCallId: String(
+        src.sid_id || src.CallSid || src.call_id || src.uniqueid || src.id || ""
+      ).trim(),
+      fromNumber,
+      toNumber,
+      dialWhomNumber,
       virtualNumber: String(
-        src.DestinationNumber || src.deskphone || src.CallTo || src.CallerId || ""
+        src.deskphone || src.DestinationNumber || src.CallTo || src.CallerId || ""
       ).trim(),
       callType,
       callStatus: mappedStatus,
       duration: parseInt(durationRaw, 10) || 0,
       recordingUrl: recUrl ? String(recUrl).trim() : null,
-      digits: String(src.digits || src.Digits || src.dtmf || "").replace(/["']/g, "").trim(),
+      digits: rawDigits === "--" ? "" : rawDigits,
       customField: String(src.CustomField || src.custom_field || "").trim(),
-      calledAt: src.StartTime ? new Date(src.StartTime) : new Date(),
+      calledAt: rawStartTime ? new Date(String(rawStartTime).replace(" ", "T")) : new Date(),
       raw: src,
     };
   }
