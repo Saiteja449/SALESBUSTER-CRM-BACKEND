@@ -8,6 +8,20 @@ function normalizeCallerDeskPhone(phone = "") {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+function parseCallerDeskDate(raw) {
+  if (!raw) return new Date();
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? new Date() : raw;
+  }
+  const s = String(raw).trim();
+  if (!s || s === "0000-00-00 00:00:00") return new Date();
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)
+    ? `${s.replace(/\s+/, "T")}+05:30`
+    : s;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
 function mapCallerDeskStatus(rawStatus = "") {
   const s = String(rawStatus || "").toLowerCase().trim();
   if (["answer", "answered", "completed", "connected", "success"].includes(s)) {
@@ -281,7 +295,7 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       recordingUrl: recUrl ? String(recUrl).trim() : null,
       digits: rawDigits === "--" ? "" : rawDigits,
       customField: String(src.CustomField || src.custom_field || "").trim(),
-      calledAt: rawStartTime ? new Date(String(rawStartTime).replace(" ", "T")) : new Date(),
+      calledAt: parseCallerDeskDate(rawStartTime),
       raw: src,
     };
   }
