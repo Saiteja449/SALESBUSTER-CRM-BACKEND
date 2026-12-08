@@ -191,6 +191,83 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
+   * Fetches CallerDesk members/agents list
+   */
+  async fetchMembers() {
+    if (!this.isConfigured()) return [];
+    const endpoints = [
+      `${this.baseUrl}/getmemberlist_v2?authcode=${encodeURIComponent(this.authcode)}`,
+      `${this.baseUrl}/get_member_list?authcode=${encodeURIComponent(this.authcode)}`,
+      `${this.baseUrl}/member_list?authcode=${encodeURIComponent(this.authcode)}`,
+    ];
+
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
+        if (!res.ok) continue;
+        const data = await res.json().catch(() => ({}));
+        const rows = Array.isArray(data?.result)
+          ? data.result
+          : Array.isArray(data?.data)
+          ? data.data
+          : Array.isArray(data?.members)
+          ? data.members
+          : [];
+        if (!rows.length) continue;
+
+        return rows.map((m) => ({
+          id: String(m.member_id || m.id || "").trim(),
+          name: String(m.member_name || m.name || "").trim(),
+          phone: String(m.member_num || m.mobile || m.phone || "").trim(),
+          email: String(m.member_email || m.email || "").trim(),
+          status: String(m.status || "active").trim(),
+        }));
+      } catch (err) {
+        console.warn("[CallerDeskProvider] fetchMembers error:", err?.message);
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Fetches CallerDesk call groups (used in IVR Journey routing)
+   */
+  async fetchCallGroups() {
+    if (!this.isConfigured()) return [];
+    const endpoints = [
+      `${this.baseUrl}/getcallgroup_v2?authcode=${encodeURIComponent(this.authcode)}`,
+      `${this.baseUrl}/getgroup_v2?authcode=${encodeURIComponent(this.authcode)}`,
+      `${this.baseUrl}/callgroup_list?authcode=${encodeURIComponent(this.authcode)}`,
+      `${this.baseUrl}/get_callgroup_list?authcode=${encodeURIComponent(this.authcode)}`,
+    ];
+
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
+        if (!res.ok) continue;
+        const data = await res.json().catch(() => ({}));
+        const rows = Array.isArray(data?.result)
+          ? data.result
+          : Array.isArray(data?.data)
+          ? data.data
+          : Array.isArray(data?.groups)
+          ? data.groups
+          : [];
+        if (!rows.length) continue;
+
+        return rows.map((g) => ({
+          id: String(g.group_id || g.id || "").trim(),
+          name: String(g.group_name || g.name || "").trim(),
+          members: Array.isArray(g.members) ? g.members : [],
+        }));
+      } catch (err) {
+        console.warn("[CallerDeskProvider] fetchCallGroups error:", err?.message);
+      }
+    }
+    return [];
+  }
+
+  /**
    * Parses CallerDesk Live Call / Inbound IVR webhook
    */
   parseInboundWebhook(payload = {}, query = {}) {

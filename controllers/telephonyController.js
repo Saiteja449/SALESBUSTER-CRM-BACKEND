@@ -1,4 +1,5 @@
 import { getMasterModels } from "../services/tenantManager.js";
+import { getTelephonyProvider } from "../services/telephony/telephonyManager.js";
 import {
   initiateClickToCall,
   handleInboundCallWebhook,
@@ -521,6 +522,74 @@ export const getExecutiveCallPerformance = async (req, res) => {
     return res.status(200).json({ success: true, data });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || "Failed to load executive call performance" });
+  }
+};
+
+export const syncCallerDeskDirectory = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const { Team, User } = req.tenantModels;
+    const config = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(config || { provider: "callerdesk" });
+
+    if (typeof provider.isConfigured === "function" && !provider.isConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: "CallerDesk Authcode is not configured.",
+      });
+    }
+
+    const [members, callGroups] = await Promise.all([
+      typeof provider.fetchMembers === "function" ? provider.fetchMembers().catch(() => []) : [],
+      typeof provider.fetchCallGroups === "function" ? provider.fetchCallGroups().catch(() => []) : [],
+    ]);
+
+    const shouldSyncTeams = req.method === "POST" || String(req.query.syncTeams || "") === "1";
+    let syncedTeams = 0;
+
+    if (shouldSyncTeams && callGroups.length > 0 && Team) {
+      const users = User ? await User.find({ status: "active" }).select("_id phone").lean() : [];
+      const userByLast10 = new Map();
+      for (const u of users) {
+        const d = String(u.phone || "").replace(/\D/g, "");
+        if (d.length >= 10) userByLast10.set(d.slice(-10), u._id);
+      }
+
+      for (const grp of callGroups) {
+        if (!grp.name) continue;
+        const memberIds = [];
+        for (const m of grp.members || []) {
+          const phone = String(m?.member_num || m?.phone || m || "").replace(/\D/g, "");
+          if (phone.length >= 10 && userByLast10.has(phone.slice(-10))) {
+            memberIds.push(userByLast10.get(phone.slice(-10)));
+          }
+        }
+        await Team.findOneAndUpdate(
+          { organizationId, name: grp.name },
+          {
+            $set: {
+              organizationId,
+              name: grp.name,
+              ...(memberIds.length ? { memberIds } : {}),
+            },
+            $setOnInsert: { department: grp.name },
+          },
+          { upsert: true }
+        );
+        syncedTeams++;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { members, callGroups, syncedTeams },
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message || "Failed to sync CallerDesk directory",
+    });
   }
 };
 

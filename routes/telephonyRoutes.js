@@ -15,6 +15,7 @@ import {
   analyzeCallRecord,
   getExecutiveCallPerformance,
   streamCallRecording,
+  syncCallerDeskDirectory,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -32,6 +33,8 @@ router.put("/config", upsertTelephonyConfig);
 router.get("/teams", getTeams);
 router.post("/teams", createTeam);
 router.delete("/teams/:id", deleteTeam);
+router.get("/callerdesk/directory", syncCallerDeskDirectory);
+router.post("/callerdesk/directory", syncCallerDeskDirectory);
 router.patch("/availability", updateMyAvailability);
 router.get("/admin/orgs", adminListTelephonyOrgs);
 router.put("/admin/assign/:orgId", adminAssignVirtualNumber);
