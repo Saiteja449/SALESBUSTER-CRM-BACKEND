@@ -1,4 +1,4 @@
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { createOpenRouterChatModel } from "../../services/ai/openrouterService.js";
 import {
   SystemMessage,
   HumanMessage,
@@ -116,15 +116,7 @@ export const runSalesManagerAssistant = async ({
   const startTime = Date.now();
   const WALL_CLOCK_LIMIT_MS = 45000; // 45-second total turn budget for multi-tool CRM queries
 
-  // 1. Resolve Platform Gemini API Key
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-
-  if (!geminiApiKey) {
-    throw new Error(
-      "Google Gemini API Key is not configured on the server. Please set GEMINI_API_KEY."
-    );
-  }
-
+  // 1. Initialize OpenRouter Model from Super Admin active settings (no fallback to other models)
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   const accumulateUsage = (resObj) => {
@@ -133,17 +125,11 @@ export const runSalesManagerAssistant = async ({
     totalOutputTokens += u.outputTokens;
   };
 
-  // 2. Initialize Gemini Model with configurable primary and fallback capability
-  const PRIMARY_MODEL = process.env.AI_ASSISTANT_MODEL;
-  const FALLBACK_MODEL = "gemini-2.5-flash";
-
-  let modelUsed = PRIMARY_MODEL;
-  let model = new ChatGoogleGenerativeAI({
-    model: PRIMARY_MODEL,
+  const { model, modelId } = await createOpenRouterChatModel({
     temperature: 0.1, // Low temperature for maximum factual reliability
-    maxOutputTokens: 2048,
-    apiKey: geminiApiKey,
+    maxTokens: 4096,
   });
+  let modelUsed = modelId;
 
   // 3. Build Authenticated Modular Tools
   const { tools, toolsByName } = buildAssistantTools({
@@ -309,21 +295,7 @@ QUERY PLANNING & EXECUTION INVARIANTS:
     try {
       aiResponse = await invokeWithTransientRetry(modelWithTools, messages);
     } catch (invokeErr) {
-      // Automatic fallback if primary model fails
-      if (invokeErr.message && invokeErr.message.includes(PRIMARY_MODEL)) {
-        console.warn(`[AI Assistant] Model ${PRIMARY_MODEL} failed, falling back to ${FALLBACK_MODEL}:`, invokeErr.message);
-        modelUsed = FALLBACK_MODEL;
-        const fallbackModel = new ChatGoogleGenerativeAI({
-          model: FALLBACK_MODEL,
-          temperature: 0.1,
-          maxOutputTokens: 2048,
-          apiKey: geminiApiKey,
-        });
-        const fallbackWithTools = fallbackModel.bindTools(tools);
-        aiResponse = await invokeWithTransientRetry(fallbackWithTools, messages);
-      } else {
-        throw invokeErr;
-      }
+      throw invokeErr;
     }
 
     messages.push(aiResponse);
@@ -454,11 +426,9 @@ QUERY PLANNING & EXECUTION INVARIANTS:
     try {
       console.log("[AI Assistant] Synthesizing final answer from tool outputs...");
       // Invoke bare model with no tools to synthesize findings
-      const directModel = new ChatGoogleGenerativeAI({
-        model: modelUsed,
+      const { model: directModel } = await createOpenRouterChatModel({
         temperature: 0.1,
-        maxOutputTokens: 1500,
-        apiKey: geminiApiKey,
+        maxTokens: 4096,
       });
 
       const synthesisPrompt = [
@@ -491,11 +461,9 @@ QUERY PLANNING & EXECUTION INVARIANTS:
       `[AI Assistant Safety Net] Raw 24-character ObjectId detected in reply for query "${userMessage}". Re-prompting model once to rewrite without IDs...`
     );
     try {
-      const directModel = new ChatGoogleGenerativeAI({
-        model: modelUsed,
+      const { model: directModel } = await createOpenRouterChatModel({
         temperature: 0.1,
-        maxOutputTokens: 1500,
-        apiKey: geminiApiKey,
+        maxTokens: 4096,
       });
 
       const rewritePrompt = [

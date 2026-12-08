@@ -1,4 +1,4 @@
-import { createGeminiClient, GEMINI_MODELS } from "../../configs/gemini.js";
+import { invokeOpenRouterJson } from "./openrouterService.js";
 import {
   checkWalletBalance,
   deductAiWalletUsage,
@@ -593,10 +593,6 @@ export async function extractSpeakerAwareContact({
     return baseline;
   }
 
-  // Conversation detail capture now uses the Gemini Live session directly.
-  // Never pass an absent/retired fallback model name into the GenAI SDK.
-  if (!GEMINI_MODELS.EXTRACTION_SUMMARY) return baseline;
-
   // Format segments text for LLM
   let segmentsText = "";
   if (Array.isArray(segments) && segments.length > 0) {
@@ -616,40 +612,28 @@ export async function extractSpeakerAwareContact({
       }
     }
 
-    const ai = createGeminiClient();
-    const modelName = GEMINI_MODELS.EXTRACTION_SUMMARY;
     const prompt = buildSpeakerAwarePrompt({ segmentsText, hostUser, organization });
 
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        temperature: 0.1,
-      },
+    const { parsed, raw, rawText, modelId } = await invokeOpenRouterJson({
+      prompt,
+      temperature: 0.1,
+      maxTokens: 4096,
     });
 
-    const rawText = response.text || "";
     if (orgId) {
-      const usage = extractTokenUsage(response);
+      const usage = extractTokenUsage(raw);
       const inTok = usage.inputTokens || estimateTokensFromText(prompt);
       const outTok = usage.outputTokens || estimateTokensFromText(rawText);
       await deductAiWalletUsage({
         organizationId: orgId,
-        model: modelName,
+        model: modelId,
         feature: "contact_extraction",
         inputTokens: inTok,
         outputTokens: outTok,
         totalTokens: usage.totalTokens || inTok + outTok,
       });
     }
-    const cleanJson = rawText
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "")
-      .trim();
-
-    if (cleanJson) {
-      const parsed = JSON.parse(cleanJson);
+    if (parsed) {
       const selectedId = (parsed.selectedSpeakerId || baseline.selectedSpeakerId || "").toLowerCase();
 
       // Guardrail 1: Strictly enforce speaker isolation and evidence validation

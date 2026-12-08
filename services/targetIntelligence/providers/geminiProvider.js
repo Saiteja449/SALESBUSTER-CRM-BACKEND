@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { invokeOpenRouterJson, getOpenRouterApiKey } from "../../ai/openrouterService.js";
 import BaseSearchProvider from "./baseProvider.js";
 import {
   deductAiWalletUsage,
@@ -41,14 +41,8 @@ export class GeminiSearchProvider extends BaseSearchProvider {
   async interpretPrompt(promptText, apiKey, organizationId = null) {
     if (!promptText || !promptText.trim()) return null;
 
-    if (apiKey) {
+    if (getOpenRouterApiKey()) {
       try {
-        const genAI = new GoogleGenerativeAI(apiKey);
-        const model = genAI.getGenerativeModel({
-          model: CONFIGURED_GEMINI_MODEL,
-          generationConfig: { responseMimeType: "application/json" },
-        });
-
         const instruction = `Extract structured B2B search parameters from this sales user prompt: "${promptText}".
 Return ONLY a valid JSON object matching this schema:
 {
@@ -61,23 +55,28 @@ Return ONLY a valid JSON object matching this schema:
 }
 DO NOT include employee counts or social media links.`;
 
-        const result = await executeWithBoundedRetry(() => model.generateContent(instruction));
-        const text = result?.response?.text();
+        const { parsed, raw, rawText, modelId } = await executeWithBoundedRetry(() =>
+          invokeOpenRouterJson({
+            prompt: instruction,
+            temperature: 0.1,
+            maxTokens: 4096,
+          })
+        );
         if (organizationId) {
-          const usage = extractTokenUsage(result);
+          const usage = extractTokenUsage(raw);
           const inTok = usage.inputTokens || estimateTokensFromText(instruction);
-          const outTok = usage.outputTokens || estimateTokensFromText(text);
+          const outTok = usage.outputTokens || estimateTokensFromText(rawText);
           await deductAiWalletUsage({
             organizationId,
-            model: CONFIGURED_GEMINI_MODEL,
+            model: modelId,
             feature: "target_intelligence",
             inputTokens: inTok,
             outputTokens: outTok,
             totalTokens: usage.totalTokens || inTok + outTok,
           });
         }
-        if (text) {
-          return JSON.parse(text);
+        if (parsed) {
+          return parsed;
         }
       } catch (err) {
         console.warn(`[GeminiSearchProvider] interpretPrompt error:`, err.message);

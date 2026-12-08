@@ -1,4 +1,7 @@
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import {
+  createOpenRouterChatModel,
+  getOpenRouterApiKey,
+} from "../services/ai/openrouterService.js";
 import SupportTicket from "../models/SupportTicket.js";
 import { getMasterModels } from "../services/tenantManager.js";
 import {
@@ -66,7 +69,7 @@ export const handleAiSupportChat = async (req, res) => {
     }
 
     const orgId = req.user?.organizationId || req.organization?._id;
-    const geminiApiKey = process.env.GEMINI_API_KEY;
+    const openRouterApiKey = getOpenRouterApiKey();
 
     let aiReply = "";
     let suggestedSubject = "";
@@ -74,12 +77,11 @@ export const handleAiSupportChat = async (req, res) => {
 
     const walletCheck = orgId ? await checkWalletBalance(orgId) : { allowed: true };
 
-    if (geminiApiKey && walletCheck.allowed) {
+    if (openRouterApiKey && walletCheck.allowed) {
       try {
-        const model = new ChatGoogleGenerativeAI({
-          apiKey: geminiApiKey,
-          model: "gemini-3.5-flash-lite",
+        const { model, modelId } = await createOpenRouterChatModel({
           temperature: 0.3,
+          maxTokens: 4096,
         });
 
         const messages = [
@@ -100,15 +102,15 @@ export const handleAiSupportChat = async (req, res) => {
           const outTok = usage.outputTokens || estimateTokensFromText(aiReply);
           await deductAiWalletUsage({
             organizationId: orgId,
-            model: "gemini-3.5-flash-lite",
+            model: modelId,
             feature: "support_ai",
             inputTokens: inTok,
             outputTokens: outTok,
             totalTokens: usage.totalTokens || inTok + outTok,
           });
         }
-      } catch (geminiErr) {
-        console.warn("[Support AI] Gemini call failed, using intelligent fallback:", geminiErr.message);
+      } catch (openRouterErr) {
+        console.warn("[Support AI] OpenRouter call failed, using intelligent fallback:", openRouterErr.message);
       }
     }
 

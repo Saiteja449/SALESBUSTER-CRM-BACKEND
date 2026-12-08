@@ -64,11 +64,20 @@ const systemSettingsSchema = new mongoose.Schema(
         isActive: { type: Boolean, default: true },
       },
     ],
+    aiModelPricingConfigured: {
+      type: Boolean,
+      default: false,
+    },
+    activeChatModelId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     aiModelPricing: [
       {
         modelId: { type: String, required: true, trim: true },
         displayName: { type: String, required: true, trim: true },
-        provider: { type: String, default: "google", trim: true },
+        provider: { type: String, default: "openrouter", trim: true },
         inputRatePer1MInr: { type: Number, default: 0, min: 0 },
         outputRatePer1MInr: { type: Number, default: 0, min: 0 },
         perRequestFlatInr: { type: Number, default: 0, min: 0 },

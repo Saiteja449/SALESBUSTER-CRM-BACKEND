@@ -21,6 +21,7 @@ import {
   getEffectiveModelPricing,
   invalidateModelPricingCache,
 } from "../services/aiWalletService.js";
+import { invalidateActiveChatModelCache } from "../services/ai/openrouterService.js";
 import {
   createCashfreePgOrder,
   fetchCashfreePgOrder,
@@ -2263,6 +2264,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
     const addons = getEffectiveAddonCatalog(settings);
     const plans = getEffectivePlanCatalog(settings);
     const aiModelPricing = getEffectiveModelPricing(settings);
+    const activeChatModelId = settings?.activeChatModelId || "";
 
     return res.status(200).json({
       success: true,
@@ -2273,6 +2275,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
         addons,
         plans,
         aiModelPricing,
+        activeChatModelId,
         updatedBy: settings?.updatedBy || "System",
         updatedAt: settings?.updatedAt || null,
       },
@@ -2294,6 +2297,7 @@ export const updatePricingSettingsHandler = async (req, res) => {
       extraRepMonthlyPriceYearly,
       extraRepMonthlyPriceQuarterly,
       aiModelPricing,
+      activeChatModelId,
     } = req.body;
     const { SystemSettings } = getMasterModels();
     if (!SystemSettings) {
@@ -2330,12 +2334,13 @@ export const updatePricingSettingsHandler = async (req, res) => {
     }
 
     if (Array.isArray(aiModelPricing)) {
+      settings.aiModelPricingConfigured = true;
       settings.aiModelPricing = aiModelPricing
         .filter((m) => m && String(m.modelId || "").trim())
         .map((m) => ({
           modelId: String(m.modelId).trim().toLowerCase(),
           displayName: String(m.displayName || m.modelId).trim(),
-          provider: String(m.provider || "google").trim().toLowerCase(),
+          provider: String(m.provider || "openrouter").trim().toLowerCase(),
           inputRatePer1MInr: Math.max(0, Number(m.inputRatePer1MInr) || 0),
           outputRatePer1MInr: Math.max(0, Number(m.outputRatePer1MInr) || 0),
           perRequestFlatInr: Math.max(0, Number(m.perRequestFlatInr) || 0),
@@ -2344,9 +2349,43 @@ export const updatePricingSettingsHandler = async (req, res) => {
       settings.markModified("aiModelPricing");
     }
 
+    if (activeChatModelId !== undefined) {
+      const normalizedActiveId = String(activeChatModelId || "").trim().toLowerCase();
+      if (normalizedActiveId) {
+        const list = Array.isArray(settings.aiModelPricing) ? settings.aiModelPricing : [];
+        const matched = list.find(
+          (m) => String(m.modelId || "").trim().toLowerCase() === normalizedActiveId
+        );
+        if (!matched) {
+          return res.status(400).json({
+            success: false,
+            message: `Active chat model "${normalizedActiveId}" must exist in aiModelPricing.`,
+          });
+        }
+        if (matched.isActive === false) {
+          return res.status(400).json({
+            success: false,
+            message: `Active chat model "${normalizedActiveId}" cannot be inactive.`,
+          });
+        }
+      }
+      settings.activeChatModelId = normalizedActiveId;
+    } else if (settings.activeChatModelId && Array.isArray(aiModelPricing)) {
+      const stillValid = settings.aiModelPricing.some(
+        (m) =>
+          String(m.modelId || "").trim().toLowerCase() ===
+            String(settings.activeChatModelId).trim().toLowerCase() &&
+          m.isActive !== false
+      );
+      if (!stillValid) {
+        settings.activeChatModelId = "";
+      }
+    }
+
     settings.updatedBy = req.user?.name || req.user?.email || "Admin";
     await settings.save();
     invalidateModelPricingCache();
+    invalidateActiveChatModelCache();
 
     return res.status(200).json({
       success: true,
@@ -2358,6 +2397,7 @@ export const updatePricingSettingsHandler = async (req, res) => {
         addons: getEffectiveAddonCatalog(settings),
         plans: getEffectivePlanCatalog(settings),
         aiModelPricing: getEffectiveModelPricing(settings),
+        activeChatModelId: settings.activeChatModelId || "",
         updatedBy: settings.updatedBy,
         updatedAt: settings.updatedAt,
       },

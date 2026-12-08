@@ -125,6 +125,25 @@ export const getEffectiveModelPricing = (sysSettings) => {
     : [];
   const map = new Map();
 
+  // When Super Admin has explicitly saved the model list, only return saved models
+  if (sysSettings?.aiModelPricingConfigured === true) {
+    for (const raw of configured) {
+      const obj = typeof raw?.toObject === "function" ? raw.toObject() : raw;
+      const key = normalizeModelId(obj?.modelId);
+      if (!key) continue;
+      map.set(key, {
+        modelId: key,
+        displayName: String(obj.displayName || key).trim(),
+        provider: String(obj.provider || "openrouter").trim().toLowerCase(),
+        inputRatePer1MInr: Math.max(0, Number(obj.inputRatePer1MInr) || 0),
+        outputRatePer1MInr: Math.max(0, Number(obj.outputRatePer1MInr) || 0),
+        perRequestFlatInr: Math.max(0, Number(obj.perRequestFlatInr) || 0),
+        isActive: obj.isActive !== false,
+      });
+    }
+    return Array.from(map.values());
+  }
+
   for (const item of DEFAULT_AI_MODEL_PRICING) {
     map.set(normalizeModelId(item.modelId), { ...item });
   }

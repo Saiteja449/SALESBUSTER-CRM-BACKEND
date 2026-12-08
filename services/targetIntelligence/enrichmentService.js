@@ -1,5 +1,5 @@
 import dns from "node:dns/promises";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { invokeOpenRouterJson, getOpenRouterApiKey } from "../ai/openrouterService.js";
 import {
   deductAiWalletUsage,
   extractTokenUsage,
@@ -360,14 +360,8 @@ export async function enrichCompanyWebsite(websiteUrl, companyName = "", apiKey 
     .replace(/\s+/g, " ")
     .slice(0, 18000);
 
-  if (apiKey && cleanText.length > 50) {
+  if (getOpenRouterApiKey() && cleanText.length > 50) {
     try {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({
-        model: CONFIGURED_GEMINI_MODEL,
-        generationConfig: { responseMimeType: "application/json" },
-      });
-
       const prompt = `Analyze this public website content for company "${companyName || "Company"}":
 Content excerpt:
 "${cleanText}"
@@ -391,23 +385,25 @@ Return JSON:
   ]
 }`;
 
-      const res = await model.generateContent(prompt);
-      const text = res?.response?.text();
+      const { parsed, raw, rawText, modelId } = await invokeOpenRouterJson({
+        prompt,
+        temperature: 0.1,
+        maxTokens: 4096,
+      });
       if (options?.organizationId) {
-        const usage = extractTokenUsage(res);
+        const usage = extractTokenUsage(raw);
         const inTok = usage.inputTokens || estimateTokensFromText(prompt);
-        const outTok = usage.outputTokens || estimateTokensFromText(text);
+        const outTok = usage.outputTokens || estimateTokensFromText(rawText);
         await deductAiWalletUsage({
           organizationId: options.organizationId,
-          model: CONFIGURED_GEMINI_MODEL,
+          model: modelId,
           feature: "target_intelligence",
           inputTokens: inTok,
           outputTokens: outTok,
           totalTokens: usage.totalTokens || inTok + outTok,
         });
       }
-      if (text) {
-        const parsed = JSON.parse(text);
+      if (parsed) {
         if (parsed.description && !result.description) {
           result.description = parsed.description;
         }

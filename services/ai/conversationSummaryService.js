@@ -1,4 +1,4 @@
-import { createGeminiClient, GEMINI_MODELS } from "../../configs/gemini.js";
+import { invokeOpenRouterJson } from "./openrouterService.js";
 import {
   checkWalletBalance,
   deductAiWalletUsage,
@@ -99,32 +99,41 @@ Respond ONLY with a valid JSON object matching this schema:
     }
   }
 
-  const ai = createGeminiClient();
-  const modelName = GEMINI_MODELS.EXTRACTION_SUMMARY;
-
-  const response = await ai.models.generateContent({
-    model: modelName,
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
+  let parsed = null;
+  let rawText = "";
+  try {
+    const res = await invokeOpenRouterJson({
+      prompt,
       temperature: 0.2,
-    },
-  });
-
-  const rawText = response.text || "";
-  if (orgId) {
-    const usage = extractTokenUsage(response);
-    const inTok = usage.inputTokens || estimateTokensFromText(prompt);
-    const outTok = usage.outputTokens || estimateTokensFromText(rawText);
-    await deductAiWalletUsage({
-      organizationId: orgId,
-      model: modelName,
-      feature: "conversation_summary",
-      inputTokens: inTok,
-      outputTokens: outTok,
-      totalTokens: usage.totalTokens || inTok + outTok,
+      maxTokens: 4096,
     });
+    parsed = res.parsed;
+    rawText = res.rawText || "";
+    if (orgId) {
+      const usage = extractTokenUsage(res.raw);
+      const inTok = usage.inputTokens || estimateTokensFromText(prompt);
+      const outTok = usage.outputTokens || estimateTokensFromText(rawText);
+      await deductAiWalletUsage({
+        organizationId: orgId,
+        model: res.modelId,
+        feature: "conversation_summary",
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: usage.totalTokens || inTok + outTok,
+      });
+    }
+    return parsed;
+  } catch (err) {
+    console.warn("[ConversationSummary] Fallback parsing summary:", rawText || err.message);
+    return {
+      keyDiscussion: (rawText || "").slice(0, 200),
+      topics: [],
+      actionItems: [],
+      decisions: [],
+      participants: [],
+    };
   }
+  /* legacy block removed */
   try {
     const cleanJson = rawText
       .replace(/^```(?:json)?\s*/i, "")

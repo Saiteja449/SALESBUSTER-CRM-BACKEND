@@ -1,7 +1,9 @@
+import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import {
-  GoogleGenerativeAIEmbeddings,
-  ChatGoogleGenerativeAI,
-} from "@langchain/google-genai";
+  createOpenRouterChatModel,
+  getOpenRouterApiKey,
+  invokeOpenRouterJson,
+} from "../services/ai/openrouterService.js";
 import { QdrantVectorStore } from "@langchain/qdrant";
 import { VoyageAIClient } from "voyageai";
 import { QdrantClient } from "@qdrant/js-client-rest";
@@ -545,11 +547,11 @@ export const generateAIResponse = async (
 
     const defaults = getDefaultAISettings(organization?.name || "");
 
-    // Platform Gemini API Key
-    const geminiApiKey = process.env.GEMINI_API_KEY;
-    if (!geminiApiKey) {
+    // Platform OpenRouter API Key
+    const openRouterApiKey = getOpenRouterApiKey();
+    if (!openRouterApiKey) {
       console.warn(
-        `[AI Service] AI response blocked for ${organization?.name || "organization"}: Platform GEMINI_API_KEY is missing.`,
+        `[AI Service] AI response blocked for ${organization?.name || "organization"}: Platform OPENROUTER_KEY is missing.`,
       );
       return "Thank you for reaching out! Our automated assistant is temporarily unavailable. A sales representative will be with you shortly.";
     }
@@ -648,14 +650,11 @@ export const generateAIResponse = async (
       }
     }
 
-    const primaryModelName = "gemini-3.5-flash-lite";
-    const fallbackModelNames = ["gemini-3.1-flash-lite"];
-    const modelGeminiPrimary = new ChatGoogleGenerativeAI({
-      model: primaryModelName,
-      temperature: 0,
-      maxOutputTokens: 1500,
-      apiKey: geminiApiKey,
-    });
+    const { model: openRouterModel, modelId: activeChatModelId } =
+      await createOpenRouterChatModel({
+        temperature: 0,
+        maxTokens: 4096,
+      });
 
     // History
     const totalMessagesCount = await MessageModel.countDocuments({ leadId });
@@ -686,7 +685,7 @@ export const generateAIResponse = async (
 History:
 ${chatHistoryLog}
 Latest Message: ${incomingText}`;
-        const rewriteRes = await modelGeminiPrimary.invoke([
+        const rewriteRes = await openRouterModel.invoke([
           ["user", rewritePrompt],
         ]);
         if (rewriteRes && rewriteRes.content) {
@@ -789,55 +788,46 @@ Latest Message: ${incomingText}`;
 
     let parsed = null;
     let lastError = null;
-    let responseModelName = null;
+    let responseModelName = activeChatModelId;
 
     console.log(
-      `Generating AI response with Gemini for ${effectiveSettings.companyName}...`,
+      `Generating AI response with OpenRouter (${activeChatModelId}) for ${effectiveSettings.companyName}...`,
     );
 
-    for (const modelName of [primaryModelName, ...fallbackModelNames]) {
-      try {
-        const model =
-          modelName === primaryModelName
-            ? modelGeminiPrimary
-            : new ChatGoogleGenerativeAI({
-                model: modelName,
-                temperature: 0,
-                maxOutputTokens: 1500,
-                apiKey: geminiApiKey,
-              });
-        const structuredModel = model.withStructuredOutput(qualificationSchema, {
-          includeRaw: true,
+    try {
+      const resultWithRaw = await invokeOpenRouterJson({
+        systemPrompt,
+        prompt: incomingText,
+        schema: qualificationSchema,
+        temperature: 0,
+        maxTokens: 4096,
+      });
+      parsed = resultWithRaw?.parsed ?? resultWithRaw;
+      responseModelName = resultWithRaw?.modelId || activeChatModelId;
+      const usage = extractTokenUsage(resultWithRaw?.raw);
+      const inTok =
+        usage.inputTokens ||
+        estimateTokensFromText(systemPrompt + "\n" + incomingText);
+      const outTok =
+        usage.outputTokens || estimateTokensFromText(JSON.stringify(parsed));
+      if (organization?._id) {
+        await deductAiWalletUsage({
+          organizationId: organization._id,
+          model: responseModelName,
+          feature: "whatsapp_ai",
+          inputTokens: inTok,
+          outputTokens: outTok,
+          totalTokens: usage.totalTokens || inTok + outTok,
+          metadata: { leadId },
         });
-        const resultWithRaw = await structuredModel.invoke([
-          ["system", systemPrompt],
-          ["user", incomingText],
-        ]);
-        parsed = resultWithRaw?.parsed ?? resultWithRaw;
-        responseModelName = modelName;
-        const usage = extractTokenUsage(resultWithRaw?.raw);
-        const inTok = usage.inputTokens || estimateTokensFromText(systemPrompt + "\n" + incomingText);
-        const outTok = usage.outputTokens || estimateTokensFromText(JSON.stringify(parsed));
-        if (organization?._id) {
-          await deductAiWalletUsage({
-            organizationId: organization._id,
-            model: modelName,
-            feature: "whatsapp_ai",
-            inputTokens: inTok,
-            outputTokens: outTok,
-            totalTokens: usage.totalTokens || inTok + outTok,
-            metadata: { leadId },
-          });
-        }
-        console.log(`Success with model: ${modelName}`);
-        break;
-      } catch (e) {
-        lastError = e;
-        console.warn(
-          `Model ${modelName} structured output failed. Error:`,
-          e.message,
-        );
       }
+      console.log(`Success with OpenRouter model: ${responseModelName}`);
+    } catch (e) {
+      lastError = e;
+      console.warn(
+        `Model ${activeChatModelId} structured output failed. Error:`,
+        e.message,
+      );
     }
 
     if (!parsed) {
@@ -1457,10 +1447,9 @@ export const summarizeChatConversation = async ({
     })
     .join("\n");
 
-  // Resolve platform Gemini API key & check AI Wallet
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-  if (!geminiApiKey) {
-    throw new Error("Platform GEMINI_API_KEY is not configured.");
+  // Resolve platform OpenRouter API key & check AI Wallet
+  if (!getOpenRouterApiKey()) {
+    throw new Error("Platform OPENROUTER_KEY is not configured.");
   }
 
   const orgId = organization?._id || organization;
@@ -1471,11 +1460,9 @@ export const summarizeChatConversation = async ({
     }
   }
 
-  const llm = new ChatGoogleGenerativeAI({
-    model: "gemini-3.5-flash-lite",
-    apiKey: geminiApiKey,
+  const { model: llm, modelId: activeModelId } = await createOpenRouterChatModel({
     temperature: 0.3,
-    maxOutputTokens: 1024,
+    maxTokens: 4096,
   });
 
   const prompt = `You are an expert CRM sales analyst. Analyze the following WhatsApp sales conversation and return ONLY a valid JSON object (no markdown, no code block, no explanation) with exactly these keys:
@@ -1500,7 +1487,7 @@ ${JSON.stringify(transcript)}
 Return ONLY the JSON object. Do not include any other text.`;
 
   console.log(
-    `[AI Summarize] Invoking Gemini for lead ${leadId} (${msgs.length} messages)...`,
+    `[AI Summarize] Invoking OpenRouter (${activeModelId}) for lead ${leadId} (${msgs.length} messages)...`,
   );
   const response = await llm.invoke(prompt);
   const rawText = (response.content || "").trim();
@@ -1511,7 +1498,7 @@ Return ONLY the JSON object. Do not include any other text.`;
     const outTok = usage.outputTokens || estimateTokensFromText(rawText);
     await deductAiWalletUsage({
       organizationId: orgId,
-      model: "gemini-3.5-flash-lite",
+      model: activeModelId,
       feature: "conversation_summary",
       inputTokens: inTok,
       outputTokens: outTok,

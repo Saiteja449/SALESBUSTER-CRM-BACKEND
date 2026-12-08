@@ -1,6 +1,7 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { QdrantVectorStore } from "@langchain/qdrant";
-import { GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
+import { createOpenRouterChatModel } from "./ai/openrouterService.js";
 import { VoyageAIClient } from "voyageai";
 import mongoose from "mongoose";
 import { getTenantModels } from "./tenantManager.js";
@@ -466,38 +467,26 @@ ${retrievedContext || "No specific document chunks retrieved. Rely only on verif
 ${formattedHistory ? `CONVERSATION HISTORY:\n${formattedHistory}\n` : ""}
 Visitor Message: ${trimmedMessage}`;
 
-  // 4. Generate answer with Gemini
+  // 4. Generate answer with OpenRouter (active Super Admin model)
   let replyText = "";
   let extractedLead = {};
   let suggestCalendly = false;
 
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-  const invokeGemini = async (modelName) => {
-    const model = new ChatGoogleGenerativeAI({
-      model: modelName,
-      temperature: 0.2,
-      maxOutputTokens: 1200,
-      apiKey: geminiApiKey,
-    });
-    const res = await model.invoke([["user", systemPrompt]]);
-    return (res?.content || "").trim();
-  };
-
   let rawOutput = "";
   try {
-    rawOutput = await invokeGemini("gemini-3.1-flash-lite");
+    const { model } = await createOpenRouterChatModel({
+      temperature: 0.2,
+      maxTokens: 4096,
+    });
+    const res = await model.invoke([["user", systemPrompt]]);
+    rawOutput = (typeof res?.content === "string" ? res.content : String(res?.content || "")).trim();
   } catch (err) {
-    console.warn("[StaticChat] gemini-3.1-flash-lite failed, falling back to gemini-3.5-flash-lite:", err.message);
-    try {
-      rawOutput = await invokeGemini("gemini-3.5-flash-lite");
-    } catch (fallbackErr) {
-      console.error("[StaticChat] Gemini fallback failed:", fallbackErr.message);
-      rawOutput = JSON.stringify({
-        reply: "Hello! I am here to help you explore SalesBuster CRM, features, pricing, and live demo booking. What is your team looking to achieve?",
-        extractedLead: {},
-        suggestCalendly: false,
-      });
-    }
+    console.error("[StaticChat] OpenRouter chat failed:", err.message);
+    rawOutput = JSON.stringify({
+      reply: "Hello! I am here to help you explore SalesBuster CRM, features, pricing, and live demo booking. What is your team looking to achieve?",
+      extractedLead: {},
+      suggestCalendly: false,
+    });
   }
 
   // Parse structured response
