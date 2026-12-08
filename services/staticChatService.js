@@ -2,7 +2,6 @@ import { QdrantClient } from "@qdrant/js-client-rest";
 import { QdrantVectorStore } from "@langchain/qdrant";
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { createOpenRouterChatModel } from "./ai/openrouterService.js";
-import { VoyageAIClient } from "voyageai";
 import mongoose from "mongoose";
 import { getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
@@ -373,29 +372,7 @@ export const handleStaticChatMessage = async ({ sessionId, message, clientLeadDe
     const searchResults = await vectorStore.similaritySearch(trimmedMessage, 8);
     const documents = searchResults.map((r) => r.pageContent).filter(Boolean);
 
-    if (documents.length > 0 && process.env.VOYAGE_API_KEY) {
-      try {
-        const voyageClient = new VoyageAIClient({
-          apiKey: process.env.VOYAGE_API_KEY,
-        });
-        const rerankRes = await voyageClient.rerank({
-          query: trimmedMessage,
-          documents: documents,
-          model: "rerank-2.5",
-          topK: 4,
-        });
-        if (rerankRes?.data) {
-          retrievedContext = rerankRes.data
-            .map((item) => item.document || documents[item.index])
-            .join("\n\n---\n\n");
-        } else {
-          retrievedContext = documents.slice(0, 4).join("\n\n---\n\n");
-        }
-      } catch (rerankErr) {
-        console.warn("[StaticChat] Voyage reranking warning:", rerankErr.message);
-        retrievedContext = documents.slice(0, 4).join("\n\n---\n\n");
-      }
-    } else if (documents.length > 0) {
+    if (documents.length > 0) {
       retrievedContext = documents.slice(0, 4).join("\n\n---\n\n");
     }
   } catch (ragErr) {

@@ -5,7 +5,6 @@ import {
   invokeOpenRouterJson,
 } from "../services/ai/openrouterService.js";
 import { QdrantVectorStore } from "@langchain/qdrant";
-import { VoyageAIClient } from "voyageai";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { z } from "zod";
 import path from "path";
@@ -724,43 +723,7 @@ Latest Message: ${incomingText}`;
         }
         const documents = results.map((r) => r.pageContent);
 
-        if (documents.length > 0 && process.env.VOYAGE_API_KEY) {
-          try {
-            const voyageClient = new VoyageAIClient({
-              apiKey: process.env.VOYAGE_API_KEY,
-            });
-            const rerankRes = await voyageClient.rerank({
-              query: finalSearchQuery,
-              documents: documents,
-              model: "rerank-2.5",
-              topK: 5,
-            });
-            if (organization?._id) {
-              const rerankTokens =
-                Number(rerankRes?.meta?.billedUnits?.totalTokens) ||
-                estimateTokensFromText(finalSearchQuery + " " + documents.join(" "));
-              await deductAiWalletUsage({
-                organizationId: organization._id,
-                model: "rerank-2.5",
-                feature: "rerank",
-                inputTokens: rerankTokens,
-                outputTokens: 0,
-                totalTokens: rerankTokens,
-                metadata: { leadId },
-              });
-            }
-            if (rerankRes.data) {
-              ragContext = rerankRes.data
-                .map((item) => item.document || documents[item.index])
-                .join("\n\n");
-            } else {
-              ragContext = documents.slice(0, 5).join("\n\n");
-            }
-          } catch (rerankError) {
-            console.warn("Voyage reranking failed:", rerankError.message);
-            ragContext = documents.slice(0, 5).join("\n\n");
-          }
-        } else if (documents.length > 0) {
+        if (documents.length > 0) {
           ragContext = documents.slice(0, 5).join("\n\n");
         }
       } catch (searchErr) {

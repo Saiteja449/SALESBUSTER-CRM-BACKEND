@@ -84,15 +84,6 @@ export const DEFAULT_AI_MODEL_PRICING = [
     isActive: true,
   },
   {
-    modelId: "rerank-2.5",
-    displayName: "Voyage Rerank 2.5",
-    provider: "voyage",
-    inputRatePer1MInr: 4.5,
-    outputRatePer1MInr: 0,
-    perRequestFlatInr: 0,
-    isActive: true,
-  },
-  {
     modelId: "default",
     displayName: "Default Fallback Model",
     provider: "other",
