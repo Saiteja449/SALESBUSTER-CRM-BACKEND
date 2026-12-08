@@ -20,6 +20,7 @@ import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import { createLeadSchema } from "../schemas/leadSchemas.js";
 import { enforceTrialLimits } from "../middleware/trialLimitMiddleware.js";
+import { canRecordCalls } from "../services/callRecordingSeats.js";
 
 const router = express.Router();
 
@@ -44,6 +45,7 @@ const recordingMulter = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 }, // 25MB max
   fileFilter: (req, file, cb) => {
+    if (!req.callRecordingEnabled) return cb(null, false);
     const isAudioMime = file.mimetype && file.mimetype.startsWith("audio/");
     const isAudioExt = /\.(mp3|wav|m4a|ogg|webm|aac|flac|mp4|opus)$/i.test(
       file.originalname
@@ -79,7 +81,9 @@ const excelMulter = multer({
 });
 
 // Middleware wrappers to handle multer validation and limit errors cleanly (400 Bad Request)
-const handleRecordingUpload = (req, res, next) => {
+const handleRecordingUpload = async (req, res, next) => {
+  if (!req.is("multipart/form-data")) return next();
+  req.callRecordingEnabled = await canRecordCalls(req);
   recordingMulter.single("recording")(req, res, (err) => {
     if (err) {
       return res.status(400).json({ success: false, message: err.message });
@@ -87,6 +91,17 @@ const handleRecordingUpload = (req, res, next) => {
     next();
   });
 };
+
+const requireRecordingSeat = async (req, res, next) => {
+  if (await canRecordCalls(req)) return next();
+  return res.status(403).json({
+    code: "CALL_RECORDING_SEAT_REQUIRED",
+    message: "Ask your manager to assign you a call recording seat.",
+  });
+};
+
+const requireRecordingAnalysisAccess = (req, res, next) =>
+  req.user?.role === "sales person" ? requireRecordingSeat(req, res, next) : next();
 
 const handleExcelUpload = (req, res, next) => {
   excelMulter.single("file")(req, res, (err) => {
@@ -136,10 +151,11 @@ router.post(
   "/:id/recordings",
   protect,
   requireCrmAccount,
+  requireRecordingSeat,
   handleRecordingUpload,
   uploadRecordingForLead
 );
 
-router.post("/:id/analyze-recording/:recordingId", protect, requireCrmAccount, analyzeRecording);
+router.post("/:id/analyze-recording/:recordingId", protect, requireCrmAccount, requireRecordingAnalysisAccess, analyzeRecording);
 
 export default router;

@@ -264,9 +264,13 @@ const organizationSchema = new mongoose.Schema(
         index: true,
       },
     },
+    callRecordingUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
+    callRecordingAssignmentExpiresAt: { type: Date, default: null },
     addonEntitlements: [
       {
         addonId: { type: String, required: true, trim: true },
+        quantity: { type: Number, min: 1 },
+        userIds: [{ type: mongoose.Schema.Types.ObjectId }],
         startsAt: { type: Date, required: true },
         expiresAt: { type: Date, required: true, index: true },
         orderId: { type: String, default: "" },

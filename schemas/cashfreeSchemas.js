@@ -10,6 +10,7 @@ export const createCashfreeOrderSchema = z.object({
     addonType: z.string().trim().optional().default(""),
     addonTerm: z.enum(["quarterly", "yearly"]).optional(),
     addonIds: z.array(z.string().trim()).optional().default([]),
+    recordingUserIds: z.array(z.string()).max(500).optional().default([]),
     additionalReps: z.union([z.number(), z.string()]).optional().default(0),
     orderAmount: z.union([z.number(), z.string()]).optional(),
     orderNote: z.string().trim().optional().default(""),
@@ -27,7 +28,10 @@ export const createCashfreeOrderSchema = z.object({
 });
 
 export const addonQuoteSchema = z.object({
-  body: z.object({ addonId: z.string().trim().min(1) }),
+  body: z.object({
+    addonId: z.string().trim().min(1),
+    recordingUserIds: z.array(z.string()).max(500).optional().default([]),
+  }),
 });
 
 export const seatQuoteSchema = z.object({

@@ -12,7 +12,6 @@ import {
   toggleAI,
   getGlobalSettings,
   updateGlobalSettings,
-  toggleMyAIAutoReply,
   testAI,
   getTestAIHistory,
   summarizeConversation,
@@ -180,7 +179,6 @@ router.use(requireCrmAccount);
 // Settings & Controls (Mutations restricted to manager/admin)
 router.get("/settings", getGlobalSettings);
 router.post("/settings", requireManagerOrOwner, updateGlobalSettings);
-router.post("/my-ai-toggle", toggleMyAIAutoReply);
 
 // Official Meta Cloud API Coexistence Endpoints (Restricted to manager/admin)
 router.post("/coexistence/onboard", requireManagerOrOwner, onboardCoexistenceAccount);

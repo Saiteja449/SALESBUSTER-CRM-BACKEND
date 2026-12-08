@@ -8,6 +8,7 @@ import {
   generateSecurePassword,
 } from "../services/tenantManager.js";
 import { getDefaultAISettings } from "../models/Organization.js";
+import { CALL_RECORDING_ADDON, validateRecordingPurchase } from "../services/callRecordingSeats.js";
 import {
   getEffectiveOrganizationSeats,
   getCurrentAddonEntitlement,
@@ -401,7 +402,7 @@ const setOrganizationAddon = (org, addonId, enabled) => {
   org.markModified?.("addons");
 };
 
-const applyPaidAddonItems = (org, order) => {
+export const applyPaidAddonItems = (org, order) => {
   const items = Array.isArray(order.addonItems) ? order.addonItems : [];
   if (!items.length) {
     // Historical orders carried only a boolean entitlement and remain grandfathered.
@@ -413,13 +414,14 @@ const applyPaidAddonItems = (org, order) => {
     if (!item.addonId || !item.expiresAt) continue;
     const alreadyApplied = org.addonEntitlements.some((entitlement) => entitlement.orderId === order.orderId && entitlement.addonId === item.addonId);
     if (alreadyApplied) continue;
-    setOrganizationAddon(org, item.addonId, true);
+    if (item.addonId !== CALL_RECORDING_ADDON) setOrganizationAddon(org, item.addonId, true);
     org.addonEntitlements.push({
       addonId: item.addonId,
       startsAt: item.startsAt || new Date(),
       expiresAt: item.expiresAt,
       orderId: order.orderId,
       source: "payment",
+      ...(item.addonId === CALL_RECORDING_ADDON && { quantity: item.quantity, userIds: item.userIds }),
     });
   }
 }
@@ -452,13 +454,17 @@ const getActivePlanCycle = (
   return { term, durationMonths: planMonths, startsAt: start, expiresAt: end, organization: org };
 };
 
-const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, now = new Date(), cycle = null, prorate = false }) => {
+export const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, now = new Date(), cycle = null, prorate = false, recordingUserIds = [] }) => {
   const uniqueIds = [...new Set((addonIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
   if (!uniqueIds.length) return [];
   return uniqueIds.map((addonId) => {
     const addon = catalog.find((item) => item.id === addonId && item.isActive !== false);
     if (!addon) throw new Error(`Add-on '${addonId}' is unavailable.`);
-    if (cycle && isOrganizationAddonActive(cycle.organization, addonId, now)) {
+    const isRecording = addonId === CALL_RECORDING_ADDON;
+    if (isRecording && !recordingUserIds.length) {
+      throw new Error("Purchase call recording seats from the organization add-ons tab.");
+    }
+    if (!isRecording && cycle && isOrganizationAddonActive(cycle.organization, addonId, now)) {
       throw new Error(`${addon.title} is already active for your organization.`);
     }
     const quote = calculateAddonQuote({
@@ -474,7 +480,8 @@ const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, now = n
       addonId,
       title: addon.title,
       term: quote.term,
-      baseAmount: quote.baseAmount,
+      baseAmount: isRecording ? Number((quote.baseAmount * recordingUserIds.length).toFixed(2)) : quote.baseAmount,
+      ...(isRecording && { quantity: recordingUserIds.length, userIds: recordingUserIds }),
       daysCovered: quote.daysCovered,
       totalTermDays: quote.totalTermDays,
       startsAt: quote.startsAt,
@@ -1267,6 +1274,7 @@ export const createOrderHandler = async (req, res) => {
       planId = "",
       addonType = "",
       addonIds = [],
+      recordingUserIds = [],
       addonTerm = "",
       additionalReps = 0,
       renewalSeatUserIds = [],
@@ -1310,8 +1318,12 @@ export const createOrderHandler = async (req, res) => {
       cycle = getActivePlanCycle(billingOrganization, new Date(), configuredDuration(organizationTerm));
       resolvedAddonTerm = cycle.term;
       resolvedAddonTermDurationMonths = cycle.durationMonths;
+      const requestedAddons = addonIds.length ? addonIds : [addonType];
       addonItems = buildAddonOrderItems({
-        addonIds: addonIds.length ? addonIds : [addonType],
+        addonIds: requestedAddons,
+        recordingUserIds: requestedAddons.includes(CALL_RECORDING_ADDON)
+          ? await validateRecordingPurchase(req, recordingUserIds)
+          : [],
         term: cycle.term,
         durationMonths: cycle.durationMonths,
         catalog,
@@ -1735,9 +1747,13 @@ export const getOrderStatusHandler = async (req, res) => {
       }
     }
 
+    const orderResponse = localOrder?.toObject();
+    for (const item of orderResponse?.addonItems || []) {
+      if (item.addonId === CALL_RECORDING_ADDON) delete item.userIds;
+    }
     return res.status(200).json({
       success: true,
-      order: localOrder,
+      order: orderResponse,
       liveStatus: effectiveLiveStatus || localOrder?.orderStatus,
       payments: cfPayments,
     });
@@ -2062,6 +2078,9 @@ export const getAddonQuoteHandler = async (req, res) => {
     const cycle = getActivePlanCycle(org, new Date(), durationMonths);
     const addonItems = buildAddonOrderItems({
       addonIds: [req.body.addonId],
+      recordingUserIds: req.body.addonId === CALL_RECORDING_ADDON
+        ? await validateRecordingPurchase(req, req.body.recordingUserIds)
+        : [],
       term: cycle.term,
       durationMonths: cycle.durationMonths,
       catalog,

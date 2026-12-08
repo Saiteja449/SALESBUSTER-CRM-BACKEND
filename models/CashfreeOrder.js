@@ -76,6 +76,8 @@ export const cashfreeOrderSchema = new mongoose.Schema(
     addonItems: [
       {
         addonId: { type: String, required: true },
+        quantity: { type: Number, min: 1 },
+        userIds: [{ type: mongoose.Schema.Types.ObjectId }],
         title: { type: String, default: "" },
         term: { type: String, enum: ["quarterly", "yearly"] },
         baseAmount: { type: Number, min: 0 },

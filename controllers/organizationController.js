@@ -10,6 +10,7 @@ import {
 } from "../services/tenantManager.js";
 import { getDefaultAISettings } from "../models/Organization.js";
 import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
+import { recordingRoster, recordingSeats } from "../services/callRecordingSeats.js";
 import {
   ingestDocumentForOrg,
   deleteDocumentForOrg,
@@ -424,11 +425,15 @@ export const getOrganizationById = async (req, res) => {
     }
 
     let usedSeats = 0;
+    let callRecordingSeats = null;
     try {
       const tenantModels = getTenantModels(org.tenantDbName);
       usedSeats = await tenantModels.User.countDocuments({
         role: "sales person",
       });
+      const roster = await recordingRoster({ organization: org, tenantModels });
+      const { capacity, assignedUserIds } = recordingSeats(org, roster);
+      callRecordingSeats = { capacity, assigned: assignedUserIds.length };
     } catch (e) {
       console.error(`Error counting users for ${org.tenantDbName}:`, e);
     }
@@ -445,6 +450,7 @@ export const getOrganizationById = async (req, res) => {
         whatsappConnectionMode: (org.whatsappLineLimit || 1) === 2 ? "double" : "single",
         seats: effectiveSeats,
         usedSeats,
+        callRecordingSeats,
         remainingSeats: Math.max(0, effectiveSeats - usedSeats),
         isExpired: !!isExpired,
       },

@@ -224,53 +224,6 @@ export const logoutWhatsApp = async (sessionId) => {
 };
 
 /**
- * Checks whether AI auto-replies are enabled for a specific assigned sales rep.
- */
-export const isRepAIAutoReplyEnabled = async (lead, sessionId, models) => {
-  try {
-    let repUserId = null;
-    if (sessionId && sessionId.includes("_user_")) {
-      repUserId = sessionId.split("_user_")[1];
-    } else if (sessionId && sessionId.startsWith("user_")) {
-      repUserId = sessionId.replace("user_", "");
-    } else if (lead?.assignedTo && lead.assignedTo !== "Unassigned") {
-      repUserId = typeof lead.assignedTo === "object"
-        ? (lead.assignedTo._id || lead.assignedTo.id || "").toString()
-        : lead.assignedTo.toString();
-    }
-
-    if (!repUserId || repUserId === "Unassigned") {
-      return true;
-    }
-
-    const UserModel = models?.User || User;
-    let repUser = null;
-    if (UserModel) {
-      if (typeof UserModel.findById === "function") {
-        const q = UserModel.findById(repUserId);
-        const withSelect = q?.select ? q.select("aiAutoReplyEnabled name") : q;
-        repUser = typeof withSelect?.lean === "function" ? await withSelect.lean() : await withSelect;
-      }
-      if (!repUser && typeof UserModel.findOne === "function") {
-        const q = UserModel.findOne({
-          $or: [{ _id: repUserId }, { name: repUserId }],
-        });
-        const withSelect = q?.select ? q.select("aiAutoReplyEnabled name") : q;
-        repUser = typeof withSelect?.lean === "function" ? await withSelect.lean() : await withSelect;
-      }
-    }
-
-    if (repUser && repUser.aiAutoReplyEnabled === false) {
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error("[isRepAIAutoReplyEnabled] Error checking rep settings:", err.message);
-    return true;
-  }
-};
-
-/**
  * Pause AI automated responses for a lead (e.g. for 5 minutes after manual agent message)
  */
 export const pauseAIForLead = async (leadId, models, orgId = null, durationMinutes = 5) => {

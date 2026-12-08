@@ -1,5 +1,6 @@
 import express from "express";
-import { protect, requireCrmAccount, verifySuperAdmin } from "../middleware/authMiddleware.js";
+import { protect, requireCrmAccount, requireManagerOrOwner, verifySuperAdmin } from "../middleware/authMiddleware.js";
+import { getRecordingAccess, getRecordingSeats, setRecordingSeats } from "../services/callRecordingSeats.js";
 import validateRequest from "../middleware/validateRequest.js";
 import {
   createCashfreeOrderSchema,
@@ -33,6 +34,10 @@ import {
 } from "../controllers/trialAutopayController.js";
 
 const router = express.Router();
+
+router.get("/recording-access", protect, requireCrmAccount, getRecordingAccess);
+router.get("/recording-seats", protect, requireCrmAccount, requireManagerOrOwner, getRecordingSeats);
+router.put("/recording-seats", protect, requireCrmAccount, requireManagerOrOwner, setRecordingSeats);
 
 // 1. Order Creation (Auth required)
 router.post(

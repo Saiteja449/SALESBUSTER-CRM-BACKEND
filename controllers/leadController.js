@@ -645,6 +645,7 @@ export const createLead = async (req, res) => {
     }
 
     const leadData = req.body || {};
+    delete leadData.recordings;
 
     // Normalize service and services input
     const { service: normService, services: normServices } = normalizeServiceInput(
@@ -976,6 +977,9 @@ export const updateLead = async (req, res) => {
   try {
     const { LeadModel, NotificationModel } = getModels(req);
     const updateData = req.body || {};
+    for (const field of Object.keys(updateData)) {
+      if (field === "recordings" || field.startsWith("recordings.")) delete updateData[field];
+    }
 
     if (updateData.service !== undefined || updateData.services !== undefined) {
       const { service: normService, services: normServices } = normalizeServiceInput(
