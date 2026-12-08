@@ -74,6 +74,10 @@ const telephonyConfigSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    roundRobinCursor: {
+      type: Number,
+      default: 0,
+    },
     webhookSecret: {
       type: String,
       trim: true,

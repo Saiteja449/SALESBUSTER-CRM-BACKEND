@@ -12,6 +12,24 @@ function normalizeLast10(phone = "") {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+const recentClickToCallMap = new Map();
+
+function verifyWebhookSecret({ config = null, payload = {}, query = {}, headers = {} }) {
+  const expected = String(
+    config?.webhookSecret || process.env.TELEPHONY_WEBHOOK_SECRET || ""
+  ).trim();
+  if (!expected) return true;
+  const provided = String(
+    headers["x-webhook-secret"] ||
+      headers["x-telephony-secret"] ||
+      query.token ||
+      query.secret ||
+      payload.webhookSecret ||
+      ""
+  ).trim();
+  return Boolean(provided && provided === expected);
+}
+
 export async function findLeadByPhone(LeadModel, rawPhone) {
   if (!LeadModel || !rawPhone) return null;
   const last10 = normalizeLast10(rawPhone);
@@ -36,13 +54,63 @@ export async function findOrCreateLeadByPhone(LeadModel, rawPhone, assignedExec 
       name: `Caller ${last10}`,
       phone: String(rawPhone).trim(),
       source: "Call",
-      status: "new",
-      assignedTo: assignedExec?._id || null,
+      status: "New",
+      folder: "New Leads",
+      assignedTo: assignedExec?._id || "Unassigned",
     });
     return created.toObject ? created.toObject() : created;
-  } catch {
+  } catch (err) {
+    console.error("[findOrCreateLeadByPhone] Lead.create failed:", err?.message);
     return await findLeadByPhone(LeadModel, rawPhone);
   }
+}
+
+async function pickRoundRobinExecutives({ organizationId, User, Team, excludeLast10 = "" }) {
+  const activeUsers = await User.find({ status: "active", phone: { $ne: "" } }).lean();
+  const seen = new Set();
+  let pool = [];
+
+  // Prefer members of configured routing teams first, then any remaining active executives
+  if (Team) {
+    const teams = await Team.find({}).lean().catch(() => []);
+    const teamMemberIds = new Set(
+      teams.flatMap((t) => (Array.isArray(t.memberIds) ? t.memberIds.map((id) => String(id)) : []))
+    );
+    const teamExecs = activeUsers.filter((u) => teamMemberIds.has(String(u._id)));
+    const nonTeamExecs = activeUsers.filter((u) => !teamMemberIds.has(String(u._id)));
+    pool = [...teamExecs, ...nonTeamExecs];
+  } else {
+    pool = [...activeUsers];
+  }
+
+  const eligible = [];
+  for (const u of pool) {
+    if (String(u.callAvailability || "available") === "offline") continue;
+    const p10 = normalizeLast10(u.phone);
+    if (!p10 || p10 === excludeLast10 || seen.has(p10)) continue;
+    seen.add(p10);
+    eligible.push(u);
+  }
+
+  if (eligible.length <= 1) return eligible;
+
+  // Prefer available executives over busy ones, rotating fairly via roundRobinCursor
+  const availableOnly = eligible.filter((u) => (u.callAvailability || "available") === "available");
+  const candidates = availableOnly.length > 0 ? availableOnly : eligible;
+
+  const { TelephonyConfig } = getMasterModels();
+  const updatedCfg = await TelephonyConfig.findOneAndUpdate(
+    { organizationId },
+    { $inc: { roundRobinCursor: 1 } },
+    { returnDocument: "before" }
+  )
+    .lean()
+    .catch(() => null);
+
+  const cursor = Math.abs(Number(updatedCfg?.roundRobinCursor || 0)) % candidates.length;
+  const rotated = [...candidates.slice(cursor), ...candidates.slice(0, cursor)];
+  const rest = eligible.filter((u) => !rotated.some((r) => String(r._id) === String(u._id)));
+  return [...rotated, ...rest];
 }
 
 export async function resolveOrgAndTenantByVirtualNumber(virtualNumber) {
@@ -94,8 +162,8 @@ export async function initiateClickToCall({
   const { User, Lead, CallRecord } = tenantModels;
   const execUser = await User.findById(user?._id || user?.id).lean();
   const execPhone = execUser?.phone || user?.phone || "";
-  if (!execPhone) {
-    throw new Error("Your executive profile does not have a phone number configured.");
+  if (normalizeLast10(execPhone).length < 10) {
+    throw new Error("Your executive profile does not have a valid 10-digit phone number configured.");
   }
 
   let lead = null;
@@ -106,9 +174,17 @@ export async function initiateClickToCall({
   }
 
   const targetCustomerPhone = customerPhone || lead?.phone || "";
-  if (!targetCustomerPhone) {
-    throw new Error("Customer phone number is required.");
+  const customerLast10 = normalizeLast10(targetCustomerPhone);
+  if (customerLast10.length < 10) {
+    throw new Error("Please provide a valid 10-digit customer phone number.");
   }
+
+  const dedupeKey = `${String(organizationId)}:${String(execUser?._id || user?.id || "")}:${customerLast10}`;
+  const lastAttempt = recentClickToCallMap.get(dedupeKey) || 0;
+  if (Date.now() - lastAttempt < 10000) {
+    throw new Error("Call already initiated. Please wait a few seconds before retrying.");
+  }
+  recentClickToCallMap.set(dedupeKey, Date.now());
 
   const provider = getTelephonyProvider(config);
   const statusCallbackUrl = baseWebhookUrl
@@ -170,7 +246,12 @@ export async function initiateClickToCall({
 /**
  * Handles inbound call / IVR webhook from CallerDesk
  */
-export async function handleInboundCallWebhook({ providerName = "callerdesk", payload = {}, query = {} }) {
+export async function handleInboundCallWebhook({
+  providerName = "callerdesk",
+  payload = {},
+  query = {},
+  headers = {},
+}) {
   const provider = getTelephonyProvider({ provider: providerName });
   const parsed = provider.parseInboundWebhook(payload, query);
 
@@ -180,6 +261,9 @@ export async function handleInboundCallWebhook({ providerName = "callerdesk", pa
   }
 
   const { config, org, tenantModels } = resolved;
+  if (!verifyWebhookSecret({ config, payload, query, headers })) {
+    return { status: 401, action: "reject", reason: "invalid_webhook_secret" };
+  }
   if (!isAddonActive(org, "cloudTelephony")) {
     return provider.buildPassthruResponse({ action: "reject", meta: { reason: "telephony_addon_inactive" } });
   }
@@ -252,7 +336,7 @@ export async function handleInboundCallWebhook({ providerName = "callerdesk", pa
     }
   }
 
-  // 2. Core Cloud Telephony Sequential Hunt: Lead Owner -> Fallback Executive -> Available Active Execs
+  // 2. Core Cloud Telephony Round-Robin Hunt: Lead Owner -> Fallback Executive -> Round-Robin Active Execs
   // Never route an inbound call back to the caller's own phone number
   const callerLast10 = normalizeLast10(parsed.fromNumber);
   const huntExecs = [];
@@ -267,22 +351,22 @@ export async function handleInboundCallWebhook({ providerName = "callerdesk", pa
     huntExecs.push(u);
   };
 
-  if (lead?.assignedTo) {
-    const owner = await User.findOne({ _id: lead.assignedTo, status: "active", phone: { $ne: "" } }).lean();
+  if (lead?.assignedTo && lead.assignedTo !== "Unassigned") {
+    const owner = await User.findOne({ _id: lead.assignedTo, status: "active", phone: { $ne: "" } }).lean().catch(() => null);
     pushIfEligible(owner);
   }
   if (config.fallbackExecutiveId) {
-    const fb = await User.findOne({ _id: config.fallbackExecutiveId, status: "active", phone: { $ne: "" } }).lean();
+    const fb = await User.findOne({ _id: config.fallbackExecutiveId, status: "active", phone: { $ne: "" } }).lean().catch(() => null);
     pushIfEligible(fb);
   }
 
-  const activeUsers = await User.find({ status: "active", phone: { $ne: "" } }).lean();
-  const sortedActive = [...activeUsers].sort((a, b) => {
-    const aAvail = (a.callAvailability || "available") === "available" ? 0 : 1;
-    const bAvail = (b.callAvailability || "available") === "available" ? 0 : 1;
-    return aAvail - bAvail;
+  const rrExecs = await pickRoundRobinExecutives({
+    organizationId: org._id,
+    User,
+    Team: tenantModels.Team,
+    excludeLast10: callerLast10,
   });
-  for (const u of sortedActive) {
+  for (const u of rrExecs) {
     pushIfEligible(u);
   }
 
@@ -305,7 +389,12 @@ export async function handleInboundCallWebhook({ providerName = "callerdesk", pa
 /**
  * Handles post-call Status / Call Report / Recording webhook from CallerDesk
  */
-export async function handleStatusCallWebhook({ providerName = "callerdesk", payload = {}, query = {} }) {
+export async function handleStatusCallWebhook({
+  providerName = "callerdesk",
+  payload = {},
+  query = {},
+  headers = {},
+}) {
   const provider = getTelephonyProvider({ provider: providerName });
   const parsed = provider.parseStatusWebhook(payload, query);
 
@@ -331,7 +420,10 @@ export async function handleStatusCallWebhook({ providerName = "callerdesk", pay
   }
 
   const { config, org, tenantModels } = resolved;
-  const { Lead, User, CallRecord, TelecallerAnalytics, Notification, Followup } = tenantModels;
+  if (!verifyWebhookSecret({ config, payload, query, headers })) {
+    return { processed: false, status: 401, reason: "invalid_webhook_secret" };
+  }
+  const { Lead, User, CallRecord, TelecallerAnalytics, Notification, Followup, IvrConfig } = tenantModels;
 
   const customerPhone =
     parsed.callType === "outgoing" ? parsed.toNumber : parsed.fromNumber;
@@ -356,11 +448,17 @@ export async function handleStatusCallWebhook({ providerName = "callerdesk", pay
       execUser = await User.findOne({ phone: { $regex: `${execLast10}$` } }).lean();
     }
   }
-  if (!execUser && lead?.assignedTo) {
+  if (!execUser && lead?.assignedTo && lead.assignedTo !== "Unassigned") {
     execUser = await User.findById(lead.assignedTo).lean().catch(() => null);
   }
   if (!execUser) {
-    execUser = await User.findOne({ status: "active", phone: { $ne: "" } }).lean();
+    const rrList = await pickRoundRobinExecutives({
+      organizationId: org._id,
+      User,
+      Team: tenantModels.Team,
+      excludeLast10: normalizeLast10(customerPhone),
+    });
+    execUser = rrList[0] || (await User.findOne({ status: "active", phone: { $ne: "" } }).lean());
   }
   if (!lead && customerPhone && parsed.callType !== "outgoing") {
     lead = await findOrCreateLeadByPhone(Lead, customerPhone, execUser);
@@ -394,6 +492,19 @@ export async function handleStatusCallWebhook({ providerName = "callerdesk", pay
   });
 
   if (CallRecord && (eventResult?.callRecord?._id || parsed.providerCallId)) {
+    let ivrSelectionPatch = {};
+    if (parsed.digits && IvrConfig) {
+      const ivrCfg = await IvrConfig.findOne({ organizationId: org._id }).lean().catch(() => null);
+      const matchedOpt = ivrCfg?.options?.find((o) => String(o.digit).trim() === String(parsed.digits).trim());
+      ivrSelectionPatch = {
+        ivrSelection: {
+          digit: String(parsed.digits).trim(),
+          label: matchedOpt?.label || `Key ${parsed.digits}`,
+          department: matchedOpt?.department || "",
+        },
+      };
+    }
+
     const filter = eventResult?.callRecord?._id
       ? { _id: eventResult.callRecord._id }
       : { $or: [{ callEventId: parsed.providerCallId }, { providerCallId: parsed.providerCallId }] };
@@ -404,6 +515,7 @@ export async function handleStatusCallWebhook({ providerName = "callerdesk", pay
         providerCallId: parsed.providerCallId,
         callStatus: parsed.callStatus,
         duration: parsed.duration,
+        ...ivrSelectionPatch,
         ...(parsed.recordingUrl ? { recordingUrl: parsed.recordingUrl } : {}),
       },
     }).catch(() => {});
@@ -428,15 +540,21 @@ export async function handleStatusCallWebhook({ providerName = "callerdesk", pay
     }
 
     if (config.missedCallAutoFollowup !== false && Followup && lead?._id) {
-      await Followup.create({
-        leadId: lead._id,
-        leadName: lead.name || customerPhone,
-        type: "Call",
-        date: getISTDateString(),
-        priority: "High",
-        notes: `Auto-created from missed call (${customerPhone}) on ${config.virtualNumber}`,
-        author: execUser?.name || "Cloud Telephony",
-      }).catch(() => {});
+      const marker = parsed.providerCallId ? `[${parsed.providerCallId}]` : "";
+      const existingFollowup = marker
+        ? await Followup.findOne({ leadId: lead._id, notes: { $regex: parsed.providerCallId } }).lean().catch(() => null)
+        : null;
+      if (!existingFollowup) {
+        await Followup.create({
+          leadId: lead._id,
+          leadName: lead.name || customerPhone,
+          type: "Call",
+          date: getISTDateString(),
+          priority: "High",
+          notes: `Auto-created from missed call (${customerPhone}) on ${config.virtualNumber} ${marker}`.trim(),
+          author: execUser?.name || "Cloud Telephony",
+        }).catch(() => {});
+      }
     }
   }
 
@@ -490,6 +608,7 @@ export async function syncTelephonyCalls({ organizationId, tenantModels }) {
     if (orgV10 && callV10 && callV10 !== orgV10) continue;
     await handleStatusCallWebhook({
       providerName: config.provider,
+      headers: config.webhookSecret ? { "x-webhook-secret": config.webhookSecret } : {},
       payload: {
         sid_id: call.providerCallId,
         deskphone: call.virtualNumber || config.virtualNumber,

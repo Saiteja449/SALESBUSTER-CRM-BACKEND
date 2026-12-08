@@ -1,4 +1,5 @@
 import { getMasterModels } from "../services/tenantManager.js";
+import { getTelephonyProvider } from "../services/telephony/telephonyManager.js";
 import {
   initiateClickToCall,
   handleInboundCallWebhook,
@@ -53,6 +54,8 @@ export const getCallHistory = async (req, res) => {
       salespersonId,
       leadId,
       search,
+      startDate,
+      endDate,
       page = 1,
       limit = 25,
     } = req.query;
@@ -62,6 +65,18 @@ export const getCallHistory = async (req, res) => {
     if (callStatus && callStatus !== "all") query.callStatus = callStatus;
     if (salespersonId && salespersonId !== "all") query.salespersonId = salespersonId;
     if (leadId) query.leadId = leadId;
+    if (startDate || endDate) {
+      query.calledAt = {};
+      if (startDate) {
+        const s = new Date(startDate);
+        if (!Number.isNaN(s.getTime())) query.calledAt.$gte = s;
+      }
+      if (endDate) {
+        const e = new Date(`${endDate}T23:59:59.999Z`);
+        if (!Number.isNaN(e.getTime())) query.calledAt.$lte = e;
+      }
+      if (!Object.keys(query.calledAt).length) delete query.calledAt;
+    }
     if (search && String(search).trim()) {
       const rx = new RegExp(String(search).trim(), "i");
       query.$or = [
@@ -186,6 +201,19 @@ export const upsertTelephonyConfig = async (req, res) => {
     const virtualDigits = resolvedVirtual.replace(/\D/g, "");
     const virtualNumberNormalized = virtualDigits.length >= 10 ? virtualDigits.slice(-10) : virtualDigits;
 
+    if (virtualNumberNormalized) {
+      const duplicateOrg = await TelephonyConfig.findOne({
+        virtualNumberNormalized,
+        organizationId: { $ne: organizationId },
+      }).lean();
+      if (duplicateOrg) {
+        return res.status(409).json({
+          success: false,
+          message: "This virtual number is already assigned to another organization.",
+        });
+      }
+    }
+
     const updatePayload = {
       organizationId,
       tenantDbName,
@@ -271,6 +299,31 @@ export const createTeam = async (req, res) => {
   }
 };
 
+export const updateTeam = async (req, res) => {
+  try {
+    const { Team } = req.tenantModels;
+    const { name, department, memberIds, leadUserId } = req.body || {};
+    const update = {};
+    if (name !== undefined && String(name).trim()) update.name = String(name).trim();
+    if (department !== undefined) update.department = String(department || "").trim();
+    if (Array.isArray(memberIds)) update.memberIds = memberIds;
+    if (leadUserId !== undefined) update.leadUserId = leadUserId || null;
+
+    const updated = await Team.findByIdAndUpdate(
+      req.params.id,
+      { $set: update },
+      { returnDocument: "after" }
+    ).populate("memberIds", "name email phone department callAvailability");
+
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "Team not found." });
+    }
+    return res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to update team" });
+  }
+};
+
 export const deleteTeam = async (req, res) => {
   try {
     const { Team } = req.tenantModels;
@@ -311,6 +364,7 @@ export const inboundWebhook = async (req, res) => {
       providerName,
       payload: req.body || {},
       query: req.query || {},
+      headers: req.headers || {},
     });
     if (String(req.query?.format || "").toLowerCase() === "text") {
       const rawList = Array.isArray(result.destination_numbers)
@@ -395,6 +449,18 @@ export const adminAssignVirtualNumber = async (req, res) => {
     if (cleanVirtual) {
       const digits = cleanVirtual.replace(/\D/g, "");
       const virtualNumberNormalized = digits.length >= 10 ? digits.slice(-10) : digits;
+      if (virtualNumberNormalized) {
+        const duplicateOrg = await TelephonyConfig.findOne({
+          virtualNumberNormalized,
+          organizationId: { $ne: org._id },
+        }).lean();
+        if (duplicateOrg) {
+          return res.status(409).json({
+            success: false,
+            message: "This virtual number is already assigned to another organization.",
+          });
+        }
+      }
       await TelephonyConfig.findOneAndUpdate(
         { organizationId: org._id },
         {
@@ -524,6 +590,74 @@ export const getExecutiveCallPerformance = async (req, res) => {
   }
 };
 
+export const syncCallerDeskDirectory = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const { Team, User } = req.tenantModels;
+    const config = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(config || { provider: "callerdesk" });
+
+    if (typeof provider.isConfigured === "function" && !provider.isConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: "CallerDesk Authcode is not configured.",
+      });
+    }
+
+    const [members, callGroups] = await Promise.all([
+      typeof provider.fetchMembers === "function" ? provider.fetchMembers().catch(() => []) : [],
+      typeof provider.fetchCallGroups === "function" ? provider.fetchCallGroups().catch(() => []) : [],
+    ]);
+
+    const shouldSyncTeams = req.method === "POST" || String(req.query.syncTeams || "") === "1";
+    let syncedTeams = 0;
+
+    if (shouldSyncTeams && callGroups.length > 0 && Team) {
+      const users = User ? await User.find({ status: "active" }).select("_id phone").lean() : [];
+      const userByLast10 = new Map();
+      for (const u of users) {
+        const d = String(u.phone || "").replace(/\D/g, "");
+        if (d.length >= 10) userByLast10.set(d.slice(-10), u._id);
+      }
+
+      for (const grp of callGroups) {
+        if (!grp.name) continue;
+        const memberIds = [];
+        for (const m of grp.members || []) {
+          const phone = String(m?.member_num || m?.phone || m || "").replace(/\D/g, "");
+          if (phone.length >= 10 && userByLast10.has(phone.slice(-10))) {
+            memberIds.push(userByLast10.get(phone.slice(-10)));
+          }
+        }
+        await Team.findOneAndUpdate(
+          { organizationId, name: grp.name },
+          {
+            $set: {
+              organizationId,
+              name: grp.name,
+              ...(memberIds.length ? { memberIds } : {}),
+            },
+            $setOnInsert: { department: grp.name },
+          },
+          { upsert: true }
+        );
+        syncedTeams++;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { members, callGroups, syncedTeams },
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message || "Failed to sync CallerDesk directory",
+    });
+  }
+};
+
 export const statusWebhook = async (req, res) => {
   try {
     const providerName = req.params.provider || "callerdesk";
@@ -548,16 +682,18 @@ export const statusWebhook = async (req, res) => {
         providerName,
         payload,
         query,
+        headers: req.headers || {},
       });
-      return res.status(200).json({ success: true, event: "live_call", data: liveResult });
+      return res.status(liveResult?.status || 200).json({ success: liveResult?.status !== 401, event: "live_call", data: liveResult });
     }
 
     const result = await handleStatusCallWebhook({
       providerName,
       payload,
       query,
+      headers: req.headers || {},
     });
-    return res.status(200).json({ success: true, event: "call_report", data: result });
+    return res.status(result?.status || 200).json({ success: result?.status !== 401, event: "call_report", data: result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

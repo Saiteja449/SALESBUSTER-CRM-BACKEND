@@ -50,6 +50,25 @@ export const upsertIvrConfig = async (req, res) => {
           }))
       : [];
 
+    const seenDigits = new Set();
+    for (const opt of cleanOptions) {
+      if (seenDigits.has(opt.digit)) {
+        return res.status(400).json({
+          success: false,
+          message: `Duplicate IVR keypad digit '${opt.digit}' is not allowed.`,
+        });
+      }
+      seenDigits.add(opt.digit);
+      const hasDest =
+        opt.targetType === "department" ? Boolean(opt.department || opt.targetId) : Boolean(opt.targetId);
+      if (!hasDest) {
+        return res.status(400).json({
+          success: false,
+          message: `IVR option '${opt.label}' (Key ${opt.digit}) must have a routing destination.`,
+        });
+      }
+    }
+
     const saved = await IvrConfig.findOneAndUpdate(
       { organizationId },
       {
@@ -75,7 +94,20 @@ export const upsertIvrConfig = async (req, res) => {
 export const getIvrReports = async (req, res) => {
   try {
     const { CallRecord } = req.tenantModels;
+    const { startDate, endDate } = req.query || {};
     const match = { "ivrSelection.digit": { $exists: true, $ne: "" } };
+    if (startDate || endDate) {
+      match.calledAt = {};
+      if (startDate) {
+        const s = new Date(startDate);
+        if (!Number.isNaN(s.getTime())) match.calledAt.$gte = s;
+      }
+      if (endDate) {
+        const e = new Date(`${endDate}T23:59:59.999Z`);
+        if (!Number.isNaN(e.getTime())) match.calledAt.$lte = e;
+      }
+      if (!Object.keys(match.calledAt).length) delete match.calledAt;
+    }
 
     const breakdown = await CallRecord.aggregate([
       { $match: match },
@@ -127,6 +159,7 @@ export const ivrDtmfWebhook = async (req, res) => {
       providerName,
       payload: req.body || {},
       query: req.query || {},
+      headers: req.headers || {},
     });
     return res.status(result.status || 200).json(result);
   } catch (err) {
