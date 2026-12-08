@@ -8,7 +8,7 @@ import {
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 
-const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL;
 
 /**
  * SSRF Protection: Check if an IP address belongs to private/internal networks

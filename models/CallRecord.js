@@ -95,6 +95,7 @@ callRecordSchema.index({ customerPhoneNormalized: 1, calledAt: -1 });
 callRecordSchema.index({ salespersonId: 1, calledAt: -1 });
 callRecordSchema.index({ salespersonName: 1, calledAt: -1 });
 callRecordSchema.index({ organizationId: 1, calledAt: -1 });
+callRecordSchema.index({ recordingUrl: 1 }, { partialFilterExpression: { recordingUrl: { $type: "string" } } });
 callRecordSchema.index({ callStatus: 1, calledAt: -1 });
 callRecordSchema.index({ callType: 1, calledAt: -1 });
 callRecordSchema.index({ callEventId: 1 }, { unique: true, sparse: true });

@@ -11,7 +11,7 @@ import {
   syncRecentInstagramComments,
 } from "../services/instagramService.js";
 
-const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION || "v21.0";
+const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () => `https://graph.facebook.com/${getGraphApiVersion()}`;
 
 /**
@@ -23,9 +23,9 @@ export const verifyInstagramWebhook = (req, res) => {
   const challenge = req.query["hub.challenge"];
 
   const expectedToken =
+    process.env.META_WEBHOOK_VERIFY_TOKEN ||
     process.env.META_VERIFY_TOKEN ||
-    process.env.WHATSAPP_CLOUD_VERIFY_TOKEN ||
-    "salesbuster_meta_verify_token_2026";
+    process.env.WHATSAPP_CLOUD_VERIFY_TOKEN;
 
   if (mode === "subscribe" && token === expectedToken) {
     console.log("[InstagramWebhook] Webhook successfully verified by Meta.");
@@ -206,7 +206,7 @@ export const onboardInstagramAccount = async (req, res) => {
     // This allows Meta to return permanent (never-expiring) Page Access Tokens
     let effectiveUserToken = accessToken;
     const metaAppSecret = process.env.META_APP_SECRET;
-    const metaAppId = process.env.META_APP_ID || "1486860230013437";
+    const metaAppId = process.env.META_APP_ID;
 
     if (metaAppSecret) {
       try {

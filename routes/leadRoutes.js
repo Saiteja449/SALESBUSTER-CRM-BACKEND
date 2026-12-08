@@ -2,6 +2,7 @@ import express from "express";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
+import { randomUUID } from "node:crypto";
 import {
   getLeads,
   getLeadById,
@@ -21,6 +22,7 @@ import { validateRequest } from "../middleware/validateRequest.js";
 import { createLeadSchema } from "../schemas/leadSchemas.js";
 import { enforceTrialLimits } from "../middleware/trialLimitMiddleware.js";
 import { canRecordCalls } from "../services/callRecordingSeats.js";
+import { CALL_AUDIO_DIRECTORY } from "../services/callRecordingRetention.js";
 
 const router = express.Router();
 
@@ -42,7 +44,15 @@ const storage = multer.diskStorage({
 
 // Multer instance for audio recording uploads (25MB limit + audio MIME filter)
 const recordingMulter = multer({
-  storage,
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => {
+      fs.mkdir(CALL_AUDIO_DIRECTORY, { recursive: true }, (error) => callback(error, CALL_AUDIO_DIRECTORY));
+    },
+    filename: (_req, file, callback) => {
+      const name = file.originalname.replace(/[^a-zA-Z0-9.\-_]/g, "_");
+      callback(null, `${Date.now()}-${randomUUID()}-${name}`);
+    },
+  }),
   limits: { fileSize: 25 * 1024 * 1024 }, // 25MB max
   fileFilter: (req, file, cb) => {
     if (!req.callRecordingEnabled) return cb(null, false);

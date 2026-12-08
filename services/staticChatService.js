@@ -7,8 +7,8 @@ import { getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
 
 const COLLECTION_NAME = "salesbuster_kb";
-export const TARGET_TENANT_DB = process.env.SALESBUSTER_TENANT_DB || "sb_tenant_salesbuster_9f3f71";
-const CALENDLY_URL = process.env.CALENDLY_URL || "https://calendly.com/team-salesbuster/30min";
+export const TARGET_TENANT_DB = process.env.SALESBUSTER_TENANT_DB;
+const CALENDLY_URL = process.env.CALENDLY_URL;
 
 // In-memory conversation session store with TTL cleanup
 const sessions = new Map();

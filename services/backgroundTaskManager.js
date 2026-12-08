@@ -12,6 +12,7 @@ import {
   stopInstagramCommentWatcher,
 } from "./instagramService.js";
 import { initAllOrganizationWhatsAppConnections } from "../whatsapp/whatsappService.js";
+import { startCallRecordingRetention, stopCallRecordingRetention } from "./callRecordingRetention.js";
 
 let areWorkersRunning = false;
 let workerStartTime = null;
@@ -21,6 +22,7 @@ const workerRegistry = {
   campaignScheduler: false,
   webhookRetry: false,
   instagramWatcher: false,
+  callRecordingRetention: false,
 };
 
 /**
@@ -45,6 +47,8 @@ export const startBackgroundWorkers = (io = null) => {
   console.log("[BackgroundTasks] Initializing background workers and scheduled tasks...");
 
   try {
+    startCallRecordingRetention();
+    workerRegistry.callRecordingRetention = true;
     // 1. WhatsApp Connections for tenant organizations
     initAllOrganizationWhatsAppConnections();
     workerRegistry.whatsappConnections = true;
@@ -78,6 +82,8 @@ export const startBackgroundWorkers = (io = null) => {
  * Gracefully terminates all background intervals and cron tasks.
  */
 export const stopBackgroundWorkers = () => {
+  stopCallRecordingRetention();
+  workerRegistry.callRecordingRetention = false;
   if (!areWorkersRunning) return;
 
   console.log("[BackgroundTasks] Stopping all background workers...");

@@ -18,7 +18,7 @@ dotenv.config();
 import mongoose from "mongoose";
 
 const MONGODB_URI = process.env.MONGODB_URI;
-const MASTER_DB_NAME = process.env.MASTER_DB_NAME || "salesbuster_master";
+const MASTER_DB_NAME = process.env.MASTER_DB_NAME;
 
 async function cleanup() {
   console.log("\n╔════════════════════════════════════════════════════╗");

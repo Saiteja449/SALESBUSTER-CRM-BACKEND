@@ -10,8 +10,8 @@ import SystemSettings from "../models/SystemSettings.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
 import fs from "fs";
-import path from "path";
 import { processAudioUpload } from "../utils/audioConverter.js";
+import { CALL_AUDIO_UPLOAD_URL, resolveCallAudioPath } from "../services/callRecordingRetention.js";
 import { analyzeAudioFile } from "../services/audioAnalysisService.js";
 
 import { recordAiUsage, checkAiQuotaAvailable, reserveAiQuota, releaseAiQuota } from "../services/aiUsageService.js";
@@ -781,7 +781,7 @@ export const createLead = async (req, res) => {
       console.log(`[createLead] [Step 7] Processing uploaded audio: ${req.file.originalname}`);
       await processAudioUpload(req.file);
       const host = req.get("host") || "";
-      const basePath = "/uploads/";
+      const basePath = CALL_AUDIO_UPLOAD_URL;
       const protocol =
         req.headers["x-forwarded-proto"] ||
         (host && !host.includes("localhost") ? "https" : req.protocol);
@@ -1050,7 +1050,7 @@ export const updateLead = async (req, res) => {
       console.log(`[updateLead] [Step 5] Processing audio upload: ${req.file.originalname}`);
       await processAudioUpload(req.file);
       const host = req.get("host") || "";
-      const basePath = "/uploads/";
+      const basePath = CALL_AUDIO_UPLOAD_URL;
       const protocol =
         req.headers["x-forwarded-proto"] ||
         (host && !host.includes("localhost") ? "https" : req.protocol);
@@ -1464,21 +1464,15 @@ export const analyzeRecording = async (req, res) => {
         .status(404)
         .json({ success: false, message: "Recording not found" });
 
-    let filename = recording.url.split("/uploads/")[1];
-    if (!filename)
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid recording URL" });
-
-    try {
-      filename = decodeURIComponent(filename);
-    } catch (e) {
-      // Ignored
+    if (!recording.url || recording.audioDeletedAt) {
+      return res.status(410).json({
+        success: false,
+        message: "This call audio has expired. Any saved transcript is still available.",
+      });
     }
 
-    const filePath = path.join(process.cwd(), "uploads", filename);
-
-    if (!fs.existsSync(filePath)) {
+    const filePath = resolveCallAudioPath(recording.url);
+    if (!filePath || !fs.existsSync(filePath)) {
       return res
         .status(404)
         .json({ success: false, message: "Audio file not found on disk" });
@@ -1567,7 +1561,7 @@ export const uploadRecordingForLead = async (req, res) => {
     await processAudioUpload(req.file);
 
     const host = req.get("host") || "";
-    const basePath = "/uploads/";
+    const basePath = CALL_AUDIO_UPLOAD_URL;
     const protocol =
       req.headers["x-forwarded-proto"] ||
       (host && !host.includes("localhost") ? "https" : req.protocol);

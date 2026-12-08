@@ -294,7 +294,7 @@ export const provisionOrganization = async (req, res) => {
         ownerEmail: cleanEmail,
         temporaryPassword,
         loginUrl:
-          process.env.FRONTEND_URL || "https://crm.salesbuster.com/login",
+          process.env.FRONTEND_URL,
       });
     } catch (emailErr) {
       console.error("Failed to send welcome email:", emailErr);
@@ -327,7 +327,7 @@ export const provisionOrganization = async (req, res) => {
           email: cleanEmail,
           temporaryPassword,
           loginUrl:
-            process.env.FRONTEND_URL || "https://crm.salesbuster.com/login",
+            process.env.FRONTEND_URL,
         },
       },
     });
@@ -836,7 +836,7 @@ export const resendWelcomeEmail = async (req, res) => {
       organization: org,
       ownerEmail: org.email,
       temporaryPassword,
-      loginUrl: process.env.FRONTEND_URL || "https://crm.salesbuster.com/login",
+      loginUrl: process.env.FRONTEND_URL,
     });
 
     res.status(200).json({
@@ -847,7 +847,7 @@ export const resendWelcomeEmail = async (req, res) => {
         email: org.email,
         temporaryPassword,
         loginUrl:
-          process.env.FRONTEND_URL || "https://crm.salesbuster.com/login",
+          process.env.FRONTEND_URL,
       },
     });
   } catch (error) {
@@ -1932,7 +1932,7 @@ export const upgradeGuestOrganization = async (req, res) => {
           organization: org,
           ownerEmail: recipientEmail,
           temporaryPassword: finalPassword,
-          loginUrl: process.env.FRONTEND_URL || "https://crm.salesbuster.ai/login",
+          loginUrl: process.env.FRONTEND_URL,
         });
       } catch (mailErr) {
         console.warn("[upgradeGuestOrganization] sendTenantWelcomeEmail error:", mailErr.message);
@@ -1947,7 +1947,7 @@ export const upgradeGuestOrganization = async (req, res) => {
         email: recipientEmail,
         temporaryPassword: finalPassword,
         welcomeEmailSent: Boolean(welcomeEmailSent),
-        loginUrl: process.env.FRONTEND_URL || "https://crm.salesbuster.ai/login",
+        loginUrl: process.env.FRONTEND_URL,
       },
     });
   } catch (error) {

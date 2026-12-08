@@ -1,6 +1,6 @@
 import { normalizeDomain, normalizeAndVerifyPhone, verifyEmail } from "../verificationService.js";
 
-const RAPIDAPI_HOST = process.env.RAPIDAPI_HOST || "website-social-scraper-api.p.rapidapi.com";
+const RAPIDAPI_HOST = process.env.RAPIDAPI_HOST;
 const RAPIDAPI_BASE_URL = `https://${RAPIDAPI_HOST}/v1/contacts`;
 
 /**

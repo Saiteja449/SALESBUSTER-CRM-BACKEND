@@ -97,7 +97,7 @@ export const registerTrialWorkspace = async (req, res) => {
         organization: org,
         ownerEmail: cleanEmail,
         temporaryPassword,
-        loginUrl: process.env.CRM_APP_URL || "https://app.salesbuster.ai/login",
+        loginUrl: process.env.CRM_APP_URL,
       });
     } catch (emailError) {
       console.error("[TrialSignup] Failed to send trial credentials email:", emailError);

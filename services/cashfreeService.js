@@ -22,7 +22,7 @@ export const getCashfreeBaseUrl = () => {
  * Returns Cashfree API version
  */
 export const getCashfreeApiVersion = () => {
-  return process.env.CASHFREE_API_VERSION || "2023-08-01";
+  return process.env.CASHFREE_API_VERSION;
 };
 
 /**

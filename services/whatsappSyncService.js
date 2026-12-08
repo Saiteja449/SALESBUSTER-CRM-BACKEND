@@ -1,7 +1,7 @@
 import WAAccount from "../models/WhatsAppAccount.js";
 import { decryptApiKey } from "../utils/encryption.js";
 
-const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION || "v26.0";
+const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () =>
   `https://graph.facebook.com/${getGraphApiVersion()}`;
 

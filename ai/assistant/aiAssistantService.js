@@ -134,7 +134,7 @@ export const runSalesManagerAssistant = async ({
   };
 
   // 2. Initialize Gemini Model with configurable primary and fallback capability
-  const PRIMARY_MODEL = process.env.AI_ASSISTANT_MODEL || "gemini-3.5-flash-lite";
+  const PRIMARY_MODEL = process.env.AI_ASSISTANT_MODEL;
   const FALLBACK_MODEL = "gemini-2.5-flash";
 
   let modelUsed = PRIMARY_MODEL;

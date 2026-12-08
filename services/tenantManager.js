@@ -67,7 +67,7 @@ export const getMasterModels = () => {
   if (typeof _masterModelsOverride === "function") {
     return _masterModelsOverride();
   }
-  const masterDbName = process.env.MASTER_DB_NAME || "salesbuster_master";
+  const masterDbName = process.env.MASTER_DB_NAME;
   const masterDb = mongoose.connection.useDb(masterDbName);
 
   const MasterOrg =
@@ -149,7 +149,7 @@ export const getTenantModels = (tenantDbName) => {
   if (typeof _tenantModelsOverride === "function") {
     return _tenantModelsOverride(tenantDbName);
   }
-  const effectiveDbName = tenantDbName || process.env.MASTER_DB_NAME || "salesbuster_master";
+  const effectiveDbName = tenantDbName || process.env.MASTER_DB_NAME;
   if (_tenantModelsCache.has(effectiveDbName)) {
     return _tenantModelsCache.get(effectiveDbName);
   }

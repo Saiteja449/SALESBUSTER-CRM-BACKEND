@@ -340,6 +340,7 @@ const leadSchema = new mongoose.Schema(
         },
         name: String,
         url: String,
+        audioDeletedAt: Date,
         transcription: String,
         analysis: String,
         analysisStatus: { type: String, default: "pending" }, // pending, completed, failed
@@ -369,6 +370,8 @@ leadSchema.index({ source: 1 });
 leadSchema.index({ phoneNormalized: 1, source: 1 });
 leadSchema.index({ assignedTo: 1, status: 1 });
 leadSchema.index({ status: 1, createdAt: -1 });
+leadSchema.index({ "recordings.uploadedAt": 1 });
+leadSchema.index({ "callHistory.recordingUrl": 1 }, { sparse: true });
 
 const normalizeLeadPhone = function () {
   if (this.phone) {

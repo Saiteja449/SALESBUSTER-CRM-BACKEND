@@ -10,8 +10,10 @@ const getDerivedKey = (secretOverride) => {
   const secret =
     secretOverride ||
     process.env.ENCRYPTION_KEY ||
-    process.env.JWT_SECRET ||
-    "salesbuster_gemini_api_key_secret_salt_2026";
+    process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error("ENCRYPTION_KEY or JWT_SECRET must be defined in environment variables.");
+  }
   return crypto.createHash("sha256").update(secret).digest();
 };
 

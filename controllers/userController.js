@@ -263,8 +263,7 @@ export const addSalesPerson = async (req, res) => {
     const loginUrl =
       process.env.CRM_APP_URL ||
       process.env.APP_URL ||
-      process.env.FRONTEND_URL ||
-      "https://betaapp.salesbuster.ai/";
+      process.env.FRONTEND_URL;
     let emailSent = false;
     try {
       emailSent = await sendSalesPersonWelcomeEmail({

@@ -6,7 +6,7 @@ import {
   estimateTokensFromText,
 } from "../../aiWalletService.js";
 
-const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL;
 
 /**
  * Execute a Gemini call with bounded retries on transient errors

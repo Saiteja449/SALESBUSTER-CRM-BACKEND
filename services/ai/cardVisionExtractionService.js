@@ -6,7 +6,7 @@ import {
   estimateTokensFromText,
 } from "../aiWalletService.js";
 
-const PRIMARY_MODEL = process.env.CARD_VISION_MODEL || "gemini-3.5-flash-lite";
+const PRIMARY_MODEL = process.env.CARD_VISION_MODEL;
 const FALLBACK_MODEL = "gemini-2.5-flash";
 
 /**

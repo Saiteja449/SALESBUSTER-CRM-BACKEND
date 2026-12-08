@@ -8,19 +8,19 @@ let transporter = null;
  */
 export const getTransporter = () => {
   if (!transporter) {
-    const port = Number(process.env.SMTP_PORT) || 465;
+    const port = Number(process.env.SMTP_PORT);
     const isSecure =
       process.env.SMTP_SECURE !== undefined
         ? process.env.SMTP_SECURE === "true"
         : port === 465;
 
     transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST || "smtp.hostinger.com",
+      host: process.env.SMTP_HOST,
       port,
       secure: isSecure,
       family: 4, // Enforce IPv4 to avoid cloud container IPv6 network timeouts
       auth: {
-        user: process.env.SMTP_USER || "info@salesbuster.ai",
+        user: process.env.SMTP_USER,
         pass: process.env.SMTP_PASS,
       },
       pool: true,
@@ -60,7 +60,7 @@ export const sendEmail = async (options) => {
     const mailOptions = {
       from:
         process.env.SMTP_FROM ||
-        `"SalesBuster CRM" <${process.env.SMTP_USER || "info@salesbuster.ai"}>`,
+        `"SalesBuster CRM" <${process.env.SMTP_USER}>`,
       to: options.email,
       subject: options.subject,
       text: options.message,
@@ -90,8 +90,7 @@ export const sendTenantWelcomeEmail = async ({
 }) => {
   const appLoginUrl =
     loginUrl ||
-    process.env.FRONTEND_URL ||
-    "https://crm.salesbuster.com/login";
+    process.env.FRONTEND_URL;
 
   const htmlMessage = `
 <!DOCTYPE html>
@@ -205,8 +204,7 @@ export const sendSalesPersonWelcomeEmail = async ({
     loginUrl ||
     process.env.CRM_APP_URL ||
     process.env.APP_URL ||
-    process.env.FRONTEND_URL ||
-    "https://betaapp.salesbuster.ai/";
+    process.env.FRONTEND_URL;
   const orgDisplayName = organizationName || "Your Organization";
 
   const htmlMessage = `
@@ -409,8 +407,7 @@ export const sendPasswordResetEmail = async ({
     loginUrl ||
     process.env.CRM_APP_URL ||
     process.env.APP_URL ||
-    process.env.FRONTEND_URL ||
-    "https://betaapp.salesbuster.ai/";
+    process.env.FRONTEND_URL;
   const recipientName = name || email.split("@")[0];
 
   if (resetUrl && !temporaryPassword) {
@@ -543,8 +540,7 @@ export const buildPaymentReceiptEmailPayload = ({
     loginUrl ||
     process.env.CRM_APP_URL ||
     process.env.APP_URL ||
-    process.env.FRONTEND_URL ||
-    "https://betaapp.salesbuster.ai/";
+    process.env.FRONTEND_URL;
 
   const rawOrderId = order.orderId || "N/A";
   const shortCode = rawOrderId !== "N/A"

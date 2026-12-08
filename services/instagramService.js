@@ -44,7 +44,7 @@ const emitInstagramRealtime = (io, organizationId, contact, message, leadId = nu
   }
 };
 
-const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION || "v21.0";
+const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () => `https://graph.facebook.com/${getGraphApiVersion()}`;
 
 /**

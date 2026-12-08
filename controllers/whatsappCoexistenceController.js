@@ -5,7 +5,7 @@ import { enqueueSyncJob, processInitialSync } from "../services/whatsappSyncServ
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 
-const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION || "v26.0";
+const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () =>
   `https://graph.facebook.com/${getGraphApiVersion()}`;
 
@@ -317,7 +317,7 @@ export const onboardCoexistenceAccount = async (req, res) => {
       );
     } else {
       try {
-        const regPin = process.env.META_TWO_STEP_VERIFICATION_PIN || "123456";
+        const regPin = process.env.META_TWO_STEP_VERIFICATION_PIN;
         const regRes = await fetch(
           `${getGraphApiBaseUrl()}/${phoneNumberId}/register`,
           {

@@ -57,7 +57,7 @@ async function main() {
     },
     ownerEmail: targetEmail,
     temporaryPassword: "DemoPassword#2026",
-    loginUrl: process.env.FRONTEND_URL || "https://crm.salesbuster.ai/login",
+    loginUrl: process.env.FRONTEND_URL,
   });
 
   if (welcomeSent) {

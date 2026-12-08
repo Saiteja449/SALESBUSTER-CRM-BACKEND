@@ -18,9 +18,7 @@ const DEFAULT_STORAGE_PATH = path.resolve(__dirname, "../../uploads/voice");
 class AudioBufferService {
   constructor() {
     this.sessions = new Map();
-    this.storageDir = process.env.AUDIO_STORAGE_PATH
-      ? path.resolve(process.env.AUDIO_STORAGE_PATH)
-      : DEFAULT_STORAGE_PATH;
+    this.storageDir = path.resolve(process.env.AUDIO_STORAGE_PATH);
 
     if (!fs.existsSync(this.storageDir)) {
       try {

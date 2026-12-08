@@ -22,7 +22,7 @@ export const getTenantScope = (req) => {
 
   const tenantModels = tenantDbName
     ? getTenantModels(tenantDbName)
-    : req.tenantModels || getTenantModels(process.env.MASTER_DB_NAME || "salesbuster_master");
+    : req.tenantModels || getTenantModels(process.env.MASTER_DB_NAME);
 
   const user = req.user || null;
   const userId =

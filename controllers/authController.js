@@ -569,8 +569,7 @@ export const forgotPassword = async (req, res) => {
       const appUrl = (
         process.env.CRM_APP_URL ||
         process.env.APP_URL ||
-        process.env.FRONTEND_URL ||
-        "https://betaapp.salesbuster.ai"
+        process.env.FRONTEND_URL
       ).replace(/\/+$/, "");
       const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
 

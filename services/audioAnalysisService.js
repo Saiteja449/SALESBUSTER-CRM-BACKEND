@@ -100,7 +100,7 @@ export const analyzeAudioFile = async (
     await new Promise((resolve) => setTimeout(resolve, 2000));
 
     // Initialize Gemini model: gemini-3.5-flash-lite / gemini-3.8-flash for best multilingual Indian language audio accuracy
-    const preferredModel = process.env.GEMINI_AUDIO_MODEL || "gemini-3.5-flash-lite";
+    const preferredModel = process.env.GEMINI_AUDIO_MODEL;
 
     const prompt = `
 You are a sales call transcription and analysis assistant for SalesBuster AI CRM.

@@ -1160,8 +1160,7 @@ export const fulfillOrderBenefits = async (order) => {
           const appLoginUrl =
             process.env.CRM_APP_URL ||
             process.env.APP_URL ||
-            process.env.FRONTEND_URL ||
-            "https://betaapp.salesbuster.ai/";
+            process.env.FRONTEND_URL;
 
           const sendCredentials = Boolean(
             isNewAccount && temporaryPassword && !org?.initialCredentialsEmailSent
@@ -1502,9 +1501,9 @@ export const createOrderHandler = async (req, res) => {
 
     // Webhook and redirect return URLs
     const appBaseUrl =
-      process.env.APP_URL || process.env.FRONTEND_URL || "https://salesbuster.ai";
+      process.env.APP_URL || process.env.FRONTEND_URL;
     const backendBaseUrl =
-      process.env.BACKEND_URL || "https://betaapi.salesbuster.ai";
+      process.env.BACKEND_URL;
 
     let finalReturnUrl =
       returnUrl || `${appBaseUrl}/payment/status?order_id={order_id}`;
@@ -1631,7 +1630,7 @@ export const createOrderHandler = async (req, res) => {
       orderCurrency: newOrder.orderCurrency,
       addonItems: newOrder.addonItems || [],
       isDevMock: Boolean(cfResult.isDevMock),
-      environment: process.env.CASHFREE_ENV || "SANDBOX",
+      environment: process.env.CASHFREE_ENV,
     };
 
     return res.status(201).json({
@@ -2771,7 +2770,7 @@ export const resendInvoiceHandler = async (req, res) => {
       organization: org || {},
       temporaryPassword: null,
       isNewAccount: false,
-      loginUrl: process.env.APP_URL || process.env.FRONTEND_URL || "https://salesbuster.ai/beta",
+      loginUrl: process.env.APP_URL || process.env.FRONTEND_URL,
     });
 
     if (!sent) {

@@ -111,7 +111,7 @@ export const buildReportHtmlEmail = ({
 
       <!-- Action Button -->
       <div style="text-align: center; margin: 28px 0 12px 0;">
-        <a href="${process.env.FRONTEND_URL || 'https://crm.salesbuster.com'}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 12px 28px; border-radius: 8px; box-shadow: 0 2px 4px rgba(37, 99, 235, 0.2);">
+        <a href="${process.env.FRONTEND_URL}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 12px 28px; border-radius: 8px; box-shadow: 0 2px 4px rgba(37, 99, 235, 0.2);">
           Open SalesBuster CRM Dashboard &rarr;
         </a>
       </div>

@@ -111,7 +111,7 @@ export const backfillCallRecords = async ({
 
 // Executable if run directly via CLI
 if (process.argv[1] && process.argv[1].endsWith("backfillCallRecords.js")) {
-  const mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/salesbuster";
+  const mongoUri = process.env.MONGODB_URI;
   mongoose.connect(mongoUri)
     .then(async () => {
       await backfillCallRecords({});

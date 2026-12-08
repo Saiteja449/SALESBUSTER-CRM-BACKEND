@@ -171,7 +171,7 @@ app.use("/api", (req, res) => {
 // Centralized Global Error Handler
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT;
 
 // Graceful application shutdown
 const gracefulShutdown = (signal) => {

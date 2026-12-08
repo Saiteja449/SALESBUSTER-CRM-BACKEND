@@ -551,9 +551,7 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
    - If a name is unavailable, say 'unknown team member' or use the customer's phone number.
    - IDs are strictly for internal tool calls only.`;
 
-    const liveModel =
-      process.env.AI_ASSISTANT_LIVE_MODEL ||
-      "gemini-3.8-live";
+    const liveModel = process.env.AI_ASSISTANT_LIVE_MODEL;
 
     console.log(`[Gemini Live Gateway] Connecting user ${this.user?.id} to model ${liveModel} (Mode: ${this.sessionMode}, Silent: ${this.silentMode})`);
 
@@ -575,7 +573,7 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
       "Director",
     ].filter(Boolean);
 
-    const transcriptionMode = (process.env.VOICE_TRANSCRIPTION_MODE || "basic").toLowerCase().trim();
+    const transcriptionMode = (process.env.VOICE_TRANSCRIPTION_MODE || "").toLowerCase().trim();
     // Event capture needs verbatim captions for CRM field extraction. Keep
     // language and vocabulary hints enabled in this mode even when the general
     // assistant is configured for basic transcription.

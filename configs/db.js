@@ -35,7 +35,7 @@ const connectDB = async () => {
 
     // Clean up any legacy empty-string email duplicates and sync partial index
     try {
-      const masterDbName = process.env.MASTER_DB_NAME || "salesbuster_master";
+      const masterDbName = process.env.MASTER_DB_NAME;
       const masterDb = conn.connection.useDb(masterDbName);
       const authUsersColl = masterDb.collection("authusers");
 

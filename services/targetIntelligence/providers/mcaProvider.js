@@ -1,8 +1,6 @@
 import BaseSearchProvider from "./baseProvider.js";
 
 const DATA_GOV_RESOURCE_ID = "4dbe5667-7b6b-41d7-82af-211562424d9a";
-const DEFAULT_DATA_GOV_API_KEY =
-  "579b464db66ec23bdd000001cdd3946e44ce4aad7209ff7b23ac571b";
 
 const CITY_TO_STATE_MAP = {
   hyderabad: "telangana",
@@ -240,7 +238,7 @@ export class McaSearchProvider extends BaseSearchProvider {
   }
 
   getApiKey() {
-    return (process.env.DATA_GOV_IN_API_KEY || DEFAULT_DATA_GOV_API_KEY).trim();
+    return (process.env.DATA_GOV_IN_API_KEY || "").trim();
   }
 
   isConfigured() {

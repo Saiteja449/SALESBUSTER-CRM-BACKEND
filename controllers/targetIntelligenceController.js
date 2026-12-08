@@ -495,7 +495,7 @@ export const getProviderStatus = asyncHandler(async (req, res) => {
     data: {
       gemini: {
         configured: Boolean(apiKey),
-        model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+        model: process.env.GEMINI_MODEL,
       },
       tavily: {
         configured: Boolean(tavilyKey),
