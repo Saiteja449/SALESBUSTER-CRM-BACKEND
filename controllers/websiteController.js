@@ -70,6 +70,26 @@ export const receiveWebsiteLead = async (req, res) => {
             e.message,
           );
         }
+
+        // Some website integrations send the owner's AuthUser ID instead of
+        // the Organization document ID. Resolve that only after the direct
+        // organization ID lookup misses.
+        if (!organization) {
+          try {
+            organization = await Organization.findOne({ ownerId: explicitOrgId });
+            console.log(`${logPrefix} Organization lookup by ownerId result:`, {
+              found: Boolean(organization),
+              orgId: organization?._id?.toString() || null,
+              tenantDbName: organization?.tenantDbName || null,
+              status: organization?.status || null,
+            });
+          } catch (e) {
+            console.error(
+              `${logPrefix} Organization.findOne by ownerId error for "${explicitOrgId}":`,
+              e.message,
+            );
+          }
+        }
       } else if (apiKey) {
         try {
           organization = await Organization.findOne({ webhookKey: apiKey });

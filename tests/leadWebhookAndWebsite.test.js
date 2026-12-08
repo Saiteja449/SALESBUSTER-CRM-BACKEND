@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { updateStatusByWebhook } from "../controllers/leadController.js";
 import { receiveWebsiteLead } from "../controllers/websiteController.js";
+import { setMasterModelsMock, setTenantModelsMock } from "../services/tenantManager.js";
 
 const createMockRes = () => {
   const res = {
@@ -213,6 +214,53 @@ test("Webhook: Idempotent - returns 200 when lead is already at target status", 
 // ============================================================================
 // 4. WEBSITE LEAD INGESTION TESTS
 // ============================================================================
+test("Website Lead: Resolves organization using owner ID when organization ID lookup misses", async () => {
+  const ownerId = "507f1f77bcf86cd799439011";
+  const mockOrganization = {
+    _id: "org_owner_fallback",
+    ownerId,
+    tenantDbName: "tenant_owner_fallback",
+    status: "active",
+  };
+  const lookupCalls = [];
+  const tenantModels = {};
+
+  setMasterModelsMock(() => ({
+    Organization: {
+      findById: async (id) => {
+        lookupCalls.push(["id", id]);
+        return null;
+      },
+      findOne: async (query) => {
+        lookupCalls.push(["ownerId", query.ownerId]);
+        return query.ownerId === ownerId ? mockOrganization : null;
+      },
+    },
+  }));
+  setTenantModelsMock((tenantDbName) => {
+    assert.equal(tenantDbName, mockOrganization.tenantDbName);
+    return tenantModels;
+  });
+
+  try {
+    const req = {
+      headers: {},
+      query: { orgId: ownerId },
+      body: {},
+    };
+    const res = createMockRes();
+    await receiveWebsiteLead(req, res);
+
+    assert.deepEqual(lookupCalls, [["id", ownerId], ["ownerId", ownerId]]);
+    assert.equal(req.organization, mockOrganization);
+    assert.equal(req.tenantModels, tenantModels);
+    assert.equal(res.statusCode, 400);
+  } finally {
+    setMasterModelsMock(null);
+    setTenantModelsMock(null);
+  }
+});
+
 test("Website Lead: Missing full name or mobile returns 400 Bad Request", async () => {
   const req = {
     body: { name: "", mobile: "" },
