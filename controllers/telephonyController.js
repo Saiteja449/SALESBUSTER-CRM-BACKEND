@@ -1021,6 +1021,35 @@ export const syncCallerDeskDirectory = async (req, res) => {
 
     const shouldSyncTeams = req.method === "POST" || String(req.query.syncTeams || "") === "1";
     let syncedTeams = 0;
+    let syncedMembers = 0;
+
+    if (shouldSyncTeams && User && members.length > 0) {
+      const existingUsers = await User.find({ status: "active" }).lean();
+      const existingBy10 = new Map();
+      for (const u of existingUsers) {
+        const d = String(u.phone || "").replace(/\D/g, "");
+        if (d.length >= 10) existingBy10.set(d.slice(-10), u);
+      }
+
+      for (const m of members) {
+        const d = String(m.phone || "").replace(/\D/g, "");
+        const last10 = d.length >= 10 ? d.slice(-10) : "";
+        if (!last10 || existingBy10.has(last10)) continue;
+        const created = await User.create({
+          name: m.name || `Agent ${last10}`,
+          email: m.email || undefined,
+          phone: last10,
+          role: "sales person",
+          organizationId,
+          status: "active",
+          callAvailability: "available",
+        }).catch(() => null);
+        if (created) {
+          existingBy10.set(last10, created);
+          syncedMembers++;
+        }
+      }
+    }
 
     if (shouldSyncTeams && callGroups.length > 0 && Team) {
       const users = User ? await User.find({ status: "active" }).select("_id phone").lean() : [];
@@ -1032,9 +1061,13 @@ export const syncCallerDeskDirectory = async (req, res) => {
 
       for (const grp of callGroups) {
         if (!grp.name) continue;
+        let grpMembers = grp.members || [];
+        if ((!grpMembers || grpMembers.length === 0) && grp.id && typeof provider.fetchCallGroupById === "function") {
+          grpMembers = await provider.fetchCallGroupById(grp.id).catch(() => []);
+        }
         const memberIds = [];
-        for (const m of grp.members || []) {
-          const phone = String(m?.member_num || m?.phone || m || "").replace(/\D/g, "");
+        for (const m of grpMembers) {
+          const phone = String(m?.member_num || m?.mobile || m?.phone || m || "").replace(/\D/g, "");
           if (phone.length >= 10 && userByLast10.has(phone.slice(-10))) {
             memberIds.push(userByLast10.get(phone.slice(-10)));
           }
@@ -1058,7 +1091,7 @@ export const syncCallerDeskDirectory = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: { members, callGroups, syncedTeams },
+      data: { members, callGroups, syncedTeams, syncedMembers },
     });
   } catch (err) {
     return res.status(500).json({

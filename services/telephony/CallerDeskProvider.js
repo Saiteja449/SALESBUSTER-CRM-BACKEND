@@ -240,7 +240,9 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     try {
       const { ok, data } = await this.postForm("getdeskphone_v2");
       if (!ok) return [];
-      const rows = Array.isArray(data?.result)
+      const rows = Array.isArray(data?.getdeskphone)
+        ? data.getdeskphone
+        : Array.isArray(data?.result)
         ? data.result
         : Array.isArray(data?.data)
         ? data.data
@@ -264,7 +266,9 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     try {
       const { ok, data } = await this.postForm("getmemberlist_V2");
       if (!ok) return [];
-      const rows = Array.isArray(data?.result)
+      const rows = Array.isArray(data?.getmember)
+        ? data.getmember
+        : Array.isArray(data?.result)
         ? data.result
         : Array.isArray(data?.data)
         ? data.data
@@ -292,7 +296,9 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     try {
       const { ok, data } = await this.postForm("getgrouplist_v2");
       if (!ok) return [];
-      const rows = Array.isArray(data?.result)
+      const rows = Array.isArray(data?.grouplist)
+        ? data.grouplist
+        : Array.isArray(data?.result)
         ? data.result
         : Array.isArray(data?.data)
         ? data.data
@@ -302,10 +308,35 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       return rows.map((g) => ({
         id: String(g.group_id || g.id || "").trim(),
         name: String(g.group_name || g.name || "").trim(),
+        memberCount: Number(g.groupmember_count ?? 0),
+        deskphoneId: String(g.deskphone_id || "").trim(),
         members: Array.isArray(g.members) ? g.members : [],
       }));
     } catch (err) {
       console.warn("[CallerDeskProvider] fetchCallGroups error:", err?.message);
+      return [];
+    }
+  }
+
+  /**
+   * Fetches member details for a specific CallerDesk Call Group via POST /getgroupbyid_v2
+   */
+  async fetchCallGroupById(groupId) {
+    if (!this.isConfigured() || !groupId) return [];
+    try {
+      const { ok, data } = await this.postForm("getgroupbyid_v2", { group_id: String(groupId).trim() });
+      if (!ok) return [];
+      const rows = Array.isArray(data?.result)
+        ? data.result
+        : Array.isArray(data?.group_member)
+        ? data.group_member
+        : Array.isArray(data?.members)
+        ? data.members
+        : Array.isArray(data?.data)
+        ? data.data
+        : [];
+      return rows;
+    } catch {
       return [];
     }
   }
@@ -525,7 +556,12 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     if (!this.isConfigured()) return null;
     try {
       const { ok, data } = await this.postForm("profile_billing_v2");
-      return ok ? data?.result || data?.data || data : null;
+      if (!ok) return null;
+      const acct = data?.login_account || data?.result || data?.data || data;
+      return {
+        ...acct,
+        balance: acct?.avail_call_coins ?? acct?.call_coins ?? acct?.balance ?? 0,
+      };
     } catch {
       return null;
     }
@@ -538,7 +574,10 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     if (!this.isConfigured()) return [];
     try {
       const { ok, data } = await this.postForm("getroutingdetail_V2");
-      return ok && Array.isArray(data?.result) ? data.result : [];
+      if (!ok) return [];
+      if (Array.isArray(data?.routing_detail)) return data.routing_detail;
+      if (Array.isArray(data?.result)) return data.result;
+      return data?.routing_detail ? [data.routing_detail] : [];
     } catch {
       return [];
     }
