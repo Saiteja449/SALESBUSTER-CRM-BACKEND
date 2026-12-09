@@ -491,6 +491,8 @@ export async function handleStatusCallWebhook({
       provider: config.provider,
       virtualNumber: config.virtualNumber,
       providerCallId: parsed.providerCallId,
+      totalDuration: parsed.totalDuration ?? parsed.duration ?? 0,
+      coinDeducted: parsed.coinDeducted ?? 0,
     },
   });
 

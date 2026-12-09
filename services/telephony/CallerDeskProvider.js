@@ -153,15 +153,26 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
-   * Fetches recent call logs (CDRs) from CallerDesk call_list_v2 API
+   * Fetches recent call logs (CDRs) from CallerDesk call_list_v2 API (POST primary, GET fallback)
    */
   async fetchRecentCalls({ pageSize = 25 } = {}) {
     if (!this.isConfigured()) return [];
 
+    try {
+      const { ok, data } = await this.postForm("call_list_v2");
+      const rows = ok && Array.isArray(data?.result) ? data.result : [];
+      if (rows.length) {
+        return rows.slice(0, pageSize).map((c) => ({
+          ...this.parseStatusWebhook(c),
+          rawCallerDesk: c,
+        }));
+      }
+    } catch (err) {
+      console.warn("[CallerDeskProvider] POST call_list_v2 error:", err?.message);
+    }
+
     const endpoints = [
       `${this.baseUrl}/call_list_v2?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/call_report?authcode=${encodeURIComponent(this.authcode)}&limit=${pageSize}`,
-      `${this.baseUrl}/getcallreport_v2?authcode=${encodeURIComponent(this.authcode)}&limit=${pageSize}`,
     ];
 
     for (const endpoint of endpoints) {
@@ -173,8 +184,6 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
           ? data.result
           : Array.isArray(data?.data)
           ? data.data
-          : Array.isArray(data?.calls)
-          ? data.calls
           : [];
         if (!rows.length) continue;
 
@@ -191,84 +200,118 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
-   * Fetches CallerDesk members/agents list
+   * Internal helper for CallerDesk POST FormData endpoints
+   */
+  async postForm(path, fields = {}) {
+    const form = new FormData();
+    form.append("authcode", this.authcode);
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== undefined && v !== null && String(v) !== "") {
+        form.append(k, String(v));
+      }
+    }
+    const res = await fetch(`${this.baseUrl}/${path.replace(/^\//, "")}`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: form,
+    });
+    const rawText = await res.text().catch(() => "");
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { rawText };
+    }
+    const apiType = String(data?.type || data?.status || "").toLowerCase();
+    const ok =
+      res.ok &&
+      apiType !== "error" &&
+      apiType !== "fail" &&
+      data?.status !== false &&
+      data?.status !== 0;
+    return { ok, status: res.status, data };
+  }
+
+  /**
+   * Fetches CallerDesk virtual numbers (did_id / deskphone_id) via POST /getdeskphone_v2
+   */
+  async fetchDeskphones() {
+    if (!this.isConfigured()) return [];
+    try {
+      const { ok, data } = await this.postForm("getdeskphone_v2");
+      if (!ok) return [];
+      const rows = Array.isArray(data?.result)
+        ? data.result
+        : Array.isArray(data?.data)
+        ? data.data
+        : [];
+      return rows.map((d) => ({
+        didId: String(d.did_id || d.deskphone_id || d.id || "").trim(),
+        number: String(d.did_num || d.deskphone || d.number || "").trim(),
+        raw: d,
+      }));
+    } catch (err) {
+      console.warn("[CallerDeskProvider] fetchDeskphones error:", err?.message);
+      return [];
+    }
+  }
+
+  /**
+   * Fetches CallerDesk members/agents list via POST /getmemberlist_V2
    */
   async fetchMembers() {
     if (!this.isConfigured()) return [];
-    const endpoints = [
-      `${this.baseUrl}/getmemberlist_v2?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/get_member_list?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/member_list?authcode=${encodeURIComponent(this.authcode)}`,
-    ];
-
-    for (const endpoint of endpoints) {
-      try {
-        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
-        if (!res.ok) continue;
-        const data = await res.json().catch(() => ({}));
-        const rows = Array.isArray(data?.result)
-          ? data.result
-          : Array.isArray(data?.data)
-          ? data.data
-          : Array.isArray(data?.members)
-          ? data.members
-          : [];
-        if (!rows.length) continue;
-
-        return rows.map((m) => ({
-          id: String(m.member_id || m.id || "").trim(),
-          name: String(m.member_name || m.name || "").trim(),
-          phone: String(m.member_num || m.mobile || m.phone || "").trim(),
-          email: String(m.member_email || m.email || "").trim(),
-          status: String(m.status || "active").trim(),
-        }));
-      } catch (err) {
-        console.warn("[CallerDeskProvider] fetchMembers error:", err?.message);
-      }
+    try {
+      const { ok, data } = await this.postForm("getmemberlist_V2");
+      if (!ok) return [];
+      const rows = Array.isArray(data?.result)
+        ? data.result
+        : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.members)
+        ? data.members
+        : [];
+      return rows.map((m) => ({
+        id: String(m.member_id || m.id || "").trim(),
+        name: String(m.member_name || m.name || "").trim(),
+        phone: String(m.member_num || m.mobile || m.phone || "").trim(),
+        email: String(m.member_email || m.email || "").trim(),
+        status: String(m.status || m.active || "active").trim(),
+      }));
+    } catch (err) {
+      console.warn("[CallerDeskProvider] fetchMembers error:", err?.message);
+      return [];
     }
-    return [];
   }
 
   /**
-   * Fetches CallerDesk call groups (used in IVR Journey routing)
+   * Fetches CallerDesk call groups via POST /getgrouplist_v2
    */
   async fetchCallGroups() {
     if (!this.isConfigured()) return [];
-    const endpoints = [
-      `${this.baseUrl}/getcallgroup_v2?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/getgroup_v2?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/callgroup_list?authcode=${encodeURIComponent(this.authcode)}`,
-      `${this.baseUrl}/get_callgroup_list?authcode=${encodeURIComponent(this.authcode)}`,
-    ];
-
-    for (const endpoint of endpoints) {
-      try {
-        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
-        if (!res.ok) continue;
-        const data = await res.json().catch(() => ({}));
-        const rows = Array.isArray(data?.result)
-          ? data.result
-          : Array.isArray(data?.data)
-          ? data.data
-          : Array.isArray(data?.groups)
-          ? data.groups
-          : [];
-        if (!rows.length) continue;
-
-        return rows.map((g) => ({
-          id: String(g.group_id || g.id || "").trim(),
-          name: String(g.group_name || g.name || "").trim(),
-          members: Array.isArray(g.members) ? g.members : [],
-        }));
-      } catch (err) {
-        console.warn("[CallerDeskProvider] fetchCallGroups error:", err?.message);
-      }
+    try {
+      const { ok, data } = await this.postForm("getgrouplist_v2");
+      if (!ok) return [];
+      const rows = Array.isArray(data?.result)
+        ? data.result
+        : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.groups)
+        ? data.groups
+        : [];
+      return rows.map((g) => ({
+        id: String(g.group_id || g.id || "").trim(),
+        name: String(g.group_name || g.name || "").trim(),
+        members: Array.isArray(g.members) ? g.members : [],
+      }));
+    } catch (err) {
+      console.warn("[CallerDeskProvider] fetchCallGroups error:", err?.message);
+      return [];
     }
-    return [];
   }
 
   /**
-   * Adds a member/agent to CallerDesk (addmember_v2)
+   * Adds a member/agent to CallerDesk via POST /addmember_v2
    */
   async addMember({ name, phone, email = "" }) {
     if (!this.isConfigured()) return { skipped: true, reason: "CallerDesk Authcode not configured" };
@@ -277,34 +320,267 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       throw new Error("Member name and 10-digit phone number are required.");
     }
 
+    try {
+      const { ok, status, data } = await this.postForm("addmember_v2", {
+        member_name: String(name).trim(),
+        member_num: cleanPhone,
+        access: "2",
+        active: "1",
+        ...(email ? { member_email: String(email).trim() } : {}),
+      });
+      console.log(`[CallerDeskProvider] addmember_v2 phone=${cleanPhone} http=${status}`, data);
+      if (ok) {
+        return { success: true, memberId: String(data?.member_id || data?.id || ""), raw: data };
+      }
+      return {
+        success: false,
+        warning: data?.message || data?.error || `CallerDesk error (${status})`,
+      };
+    } catch (err) {
+      return { success: false, warning: err?.message || "Failed to add member in CallerDesk" };
+    }
+  }
+
+  async resolveCallerDeskMemberIds(memberPhones = []) {
+    const wanted10 = new Set(
+      (memberPhones || []).map((p) => normalizeCallerDeskPhone(p)).filter((p) => p.length === 10)
+    );
+    if (!wanted10.size) return [];
+    const cdMembers = await this.fetchMembers();
+    const ids = [];
+    for (const m of cdMembers) {
+      const m10 = normalizeCallerDeskPhone(m.phone);
+      if (m10 && wanted10.has(m10) && m.id) ids.push(m.id);
+    }
+    return ids;
+  }
+
+  /**
+   * Creates a Call Group in CallerDesk via POST /createcallgroup
+   */
+  async createCallGroup({ groupName, virtualNumber = "", memberPhones = [], ownerName = "" }) {
+    if (!this.isConfigured()) return { skipped: true, reason: "CallerDesk Authcode not configured" };
+    try {
+      const deskphones = await this.fetchDeskphones();
+      const v10 = normalizeCallerDeskPhone(virtualNumber);
+      const matchedDid =
+        deskphones.find((d) => normalizeCallerDeskPhone(d.number) === v10) || deskphones[0];
+      if (!matchedDid?.didId) {
+        return { success: false, warning: "No matching CallerDesk deskphone_id found via getdeskphone_v2" };
+      }
+
+      const memberIds = await this.resolveCallerDeskMemberIds(memberPhones);
+      const { ok, status, data } = await this.postForm("createcallgroup", {
+        group_name: String(groupName).trim(),
+        deskphone_id: matchedDid.didId,
+        ...(memberIds.length ? { member_id: memberIds.join(",") } : {}),
+        ...(ownerName ? { group_owner_name: String(ownerName).trim() } : {}),
+      });
+      console.log(`[CallerDeskProvider] createcallgroup name=${groupName} http=${status}`, data);
+      if (ok) {
+        return {
+          success: true,
+          groupId: String(data?.group_id || data?.id || data?.result?.group_id || ""),
+          raw: data,
+        };
+      }
+      return {
+        success: false,
+        warning: data?.message || data?.error || `CallerDesk createcallgroup error (${status})`,
+      };
+    } catch (err) {
+      return { success: false, warning: err?.message || "Failed to create Call Group in CallerDesk" };
+    }
+  }
+
+  /**
+   * Updates a Call Group in CallerDesk via POST /updategroup_v2
+   */
+  async updateCallGroup({ groupId, groupName, memberPhones = [] }) {
+    if (!this.isConfigured() || !groupId) {
+      return { skipped: true, reason: "CallerDesk group_id or Authcode missing" };
+    }
+    try {
+      const memberIds = await this.resolveCallerDeskMemberIds(memberPhones);
+      const { ok, status, data } = await this.postForm("updategroup_v2", {
+        group_id: String(groupId).trim(),
+        group_name: String(groupName).trim(),
+        ...(memberIds.length ? { member_id: memberIds.join(",") } : {}),
+      });
+      console.log(`[CallerDeskProvider] updategroup_v2 id=${groupId} http=${status}`, data);
+      if (ok) return { success: true, raw: data };
+      return {
+        success: false,
+        warning: data?.message || data?.error || `CallerDesk updategroup_v2 error (${status})`,
+      };
+    } catch (err) {
+      return { success: false, warning: err?.message || "Failed to update Call Group in CallerDesk" };
+    }
+  }
+
+  /**
+   * Updates member working status in CallerDesk via GET /update-working-status-v2
+   */
+  async updateMemberStatus({ name, phone, availability = "available" }) {
+    if (!this.isConfigured()) return { skipped: true };
+    const cleanPhone = normalizeCallerDeskPhone(phone);
+    if (!cleanPhone) return { skipped: true };
+    const workingStatus = availability === "available" ? "Working" : "Break Time";
     const params = new URLSearchParams({
       authcode: this.authcode,
-      member_name: String(name).trim(),
-      member_num: `0${cleanPhone}`,
+      member_name: String(name || cleanPhone).trim(),
+      member_num: cleanPhone,
+      direction: "IVR",
+      working_status: workingStatus,
     });
-    if (email) params.set("member_email", String(email).trim());
-
-    const endpoints = [
-      `${this.baseUrl}/addmember_v2?${params.toString()}`,
-      `${this.baseUrl}/add_member?${params.toString()}`,
-    ];
-
-    let lastError = "Failed to add member in CallerDesk";
-    for (const endpoint of endpoints) {
-      try {
-        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
-        const data = await res.json().catch(() => ({}));
-        const apiType = String(data?.type || data?.status || "").toLowerCase();
-        if (res.ok && apiType !== "error" && data?.status !== false) {
-          return { success: true, raw: data };
-        }
-        lastError = data?.message || data?.error || `CallerDesk error (${res.status})`;
-      } catch (err) {
-        lastError = err?.message || lastError;
-      }
+    try {
+      const res = await fetch(`${this.baseUrl}/update-working-status-v2?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+      });
+      const data = await res.json().catch(() => ({}));
+      return { success: res.ok, data };
+    } catch (err) {
+      return { success: false, warning: err?.message };
     }
+  }
 
-    return { success: false, warning: lastError };
+  /**
+   * Updates a member in CallerDesk via POST /updatemember_v2
+   */
+  async updateMember({ memberId, name, phone, email = "", access = "2", status = "1" }) {
+    if (!this.isConfigured() || !memberId) return { skipped: true };
+    const cleanPhone = normalizeCallerDeskPhone(phone);
+    try {
+      const { ok, status: httpStatus, data } = await this.postForm("updatemember_v2", {
+        member_id: String(memberId).trim(),
+        member_name: String(name || "").trim(),
+        member_num: cleanPhone,
+        member_email: String(email || "").trim(),
+        access,
+        status,
+      });
+      return { success: ok, raw: data, warning: ok ? undefined : data?.message || `HTTP ${httpStatus}` };
+    } catch (err) {
+      return { success: false, warning: err?.message };
+    }
+  }
+
+  /**
+   * Deletes a member in CallerDesk via POST /deletemember_v2
+   */
+  async deleteMember({ memberId }) {
+    if (!this.isConfigured() || !memberId) return { skipped: true };
+    try {
+      const { ok, status: httpStatus, data } = await this.postForm("deletemember_v2", {
+        member_id: String(memberId).trim(),
+      });
+      return { success: ok, raw: data, warning: ok ? undefined : data?.message || `HTTP ${httpStatus}` };
+    } catch (err) {
+      return { success: false, warning: err?.message };
+    }
+  }
+
+  /**
+   * Blocks or unblocks a caller number in CallerDesk (POST /block_number & /unblock_number)
+   */
+  async blockNumber(callerNumber) {
+    if (!this.isConfigured()) return { skipped: true };
+    const clean = normalizeCallerDeskPhone(callerNumber);
+    if (!clean) throw new Error("Valid 10-digit caller number is required.");
+    const { ok, status, data } = await this.postForm("block_number", { caller_number: clean });
+    if (!ok) throw new Error(data?.message || `CallerDesk block_number error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  async unblockNumber(callerNumber) {
+    if (!this.isConfigured()) return { skipped: true };
+    const clean = normalizeCallerDeskPhone(callerNumber);
+    if (!clean) throw new Error("Valid 10-digit caller number is required.");
+    const { ok, status, data } = await this.postForm("unblock_number", { caller_number: clean });
+    if (!ok) throw new Error(data?.message || `CallerDesk unblock_number error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  /**
+   * Fetches currently active live calls via GET /live_call_v2
+   */
+  async fetchLiveCalls() {
+    if (!this.isConfigured()) return [];
+    try {
+      const res = await fetch(`${this.baseUrl}/live_call_v2?authcode=${encodeURIComponent(this.authcode)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => ({}));
+      return Array.isArray(data?.result) ? data.result : Array.isArray(data?.data) ? data.data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Fetches master CallerDesk profile & balance via POST /profile_billing_v2
+   */
+  async fetchProfileAndBalance() {
+    if (!this.isConfigured()) return null;
+    try {
+      const { ok, data } = await this.postForm("profile_billing_v2");
+      return ok ? data?.result || data?.data || data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fetches CallerDesk routing details via POST /getroutingdetail_V2
+   */
+  async fetchRoutingDetails() {
+    if (!this.isConfigured()) return [];
+    try {
+      const { ok, data } = await this.postForm("getroutingdetail_V2");
+      return ok && Array.isArray(data?.result) ? data.result : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Fetches & uploads voice prompts (POST /getprompt & /upload-voice-template)
+   */
+  async fetchPrompts() {
+    if (!this.isConfigured()) return [];
+    try {
+      const { ok, data } = await this.postForm("getprompt");
+      return ok && Array.isArray(data?.result) ? data.result : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async uploadVoicePrompt({ voiceClipType = "1", voiceClipUrl }) {
+    if (!this.isConfigured()) return { skipped: true };
+    const { ok, status, data } = await this.postForm("upload-voice-template", {
+      voice_clip_type: String(voiceClipType),
+      voice_clip_url: String(voiceClipUrl || "").trim(),
+    });
+    if (!ok) throw new Error(data?.message || `CallerDesk upload-voice-template error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  /**
+   * Deletes a Call Group in CallerDesk via POST /deletegroup
+   */
+  async deleteCallGroup({ groupId }) {
+    if (!this.isConfigured() || !groupId) return { skipped: true };
+    try {
+      const { ok, status, data } = await this.postForm("deletegroup", {
+        group_id: String(groupId).trim(),
+      });
+      console.log(`[CallerDeskProvider] deletegroup id=${groupId} http=${status}`, data);
+      return { success: ok, raw: data };
+    } catch (err) {
+      return { success: false, warning: err?.message };
+    }
   }
 
   /**
@@ -379,6 +655,14 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       src.Duration ??
       "0";
 
+    const totalDurationRaw =
+      src.total_duration ??
+      src.CallDuration ??
+      src.Duration ??
+      durationRaw;
+
+    const coinsRaw = src.coin_deducted ?? src.coins ?? "0";
+
     const recUrl =
       src.file ||
       src.CallRecordingUrl ||
@@ -409,6 +693,8 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
       callType,
       callStatus: mappedStatus,
       duration: parseInt(durationRaw, 10) || 0,
+      totalDuration: parseInt(totalDurationRaw, 10) || 0,
+      coinDeducted: parseFloat(coinsRaw) || 0,
       recordingUrl: recUrl ? String(recUrl).trim() : null,
       digits: rawDigits === "--" ? "" : rawDigits,
       customField: String(src.CustomField || src.custom_field || "").trim(),

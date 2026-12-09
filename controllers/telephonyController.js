@@ -350,6 +350,151 @@ export const addTelephonyMember = async (req, res) => {
   }
 };
 
+export const updateTelephonyMember = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
+    const { name, phone, email, department, callAvailability } = req.body || {};
+
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: "Member not found." });
+
+    const oldPhone = user.phone;
+    if (name !== undefined && String(name).trim()) user.name = String(name).trim();
+    if (phone !== undefined) {
+      const digits = String(phone).replace(/\D/g, "");
+      if (digits.length >= 10) user.phone = digits.slice(-10);
+    }
+    if (email !== undefined) user.email = String(email).trim().toLowerCase();
+    if (department !== undefined) user.department = String(department).trim();
+    if (["available", "busy", "offline"].includes(callAvailability)) {
+      user.callAvailability = callAvailability;
+    }
+    await user.save();
+
+    let providerSync = null;
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    if (typeof provider.fetchMembers === "function" && typeof provider.updateMember === "function") {
+      const cdMembers = await provider.fetchMembers().catch(() => []);
+      const target10 = String(oldPhone || user.phone || "").replace(/\D/g, "").slice(-10);
+      const match = cdMembers.find((m) => String(m.phone || "").replace(/\D/g, "").slice(-10) === target10);
+      if (match?.id) {
+        providerSync = await provider
+          .updateMember({
+            memberId: match.id,
+            name: user.name,
+            phone: user.phone,
+            email: user.email,
+          })
+          .catch(() => null);
+      }
+    }
+
+    return res.status(200).json({ success: true, data: user, providerSync });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to update member" });
+  }
+};
+
+export const deleteTelephonyMember = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: "Member not found." });
+
+    const oldPhone = user.phone;
+    user.phone = "";
+    user.callAvailability = "offline";
+    await user.save();
+
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    if (typeof provider.fetchMembers === "function" && typeof provider.deleteMember === "function" && oldPhone) {
+      const cdMembers = await provider.fetchMembers().catch(() => []);
+      const target10 = String(oldPhone).replace(/\D/g, "").slice(-10);
+      const match = cdMembers.find((m) => String(m.phone || "").replace(/\D/g, "").slice(-10) === target10);
+      if (match?.id) {
+        await provider.deleteMember({ memberId: match.id }).catch(() => null);
+      }
+    }
+
+    return res.status(200).json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to remove member" });
+  }
+};
+
+export const blockCallerNumber = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const { phone = "" } = req.body || {};
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    const result = await provider.blockNumber(phone);
+    return res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to block number" });
+  }
+};
+
+export const unblockCallerNumber = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const { phone = "" } = req.body || {};
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    const result = await provider.unblockNumber(phone);
+    return res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to unblock number" });
+  }
+};
+
+export const getLiveCalls = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    const allLive = typeof provider.fetchLiveCalls === "function" ? await provider.fetchLiveCalls() : [];
+    const v10 = cfg?.virtualNumberNormalized || "";
+    const filtered = v10
+      ? allLive.filter((c) => {
+          const d = String(c.deskphone || c.DestinationNumber || "").replace(/\D/g, "").slice(-10);
+          return !d || d === v10;
+        })
+      : allLive;
+    return res.status(200).json({ success: true, data: filtered });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load live calls" });
+  }
+};
+
+export const adminGetProviderOverview = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req)) {
+      return res.status(403).json({ success: false, message: "Super Admin access required." });
+    }
+    const provider = getTelephonyProvider({ provider: "callerdesk" });
+    const [profile, deskphones] = await Promise.all([
+      typeof provider.fetchProfileAndBalance === "function" ? provider.fetchProfileAndBalance() : null,
+      typeof provider.fetchDeskphones === "function" ? provider.fetchDeskphones() : [],
+    ]);
+    return res.status(200).json({
+      success: true,
+      data: { profile, deskphones },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load provider overview" });
+  }
+};
+
 export const getTeams = async (req, res) => {
   try {
     const { Team } = req.tenantModels;
@@ -362,7 +507,8 @@ export const getTeams = async (req, res) => {
 
 export const createTeam = async (req, res) => {
   try {
-    const { Team } = req.tenantModels;
+    const { Team, User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
     const organizationId = req.organization?._id || req.user?.organizationId;
     const { name, department = "", memberIds = [], leadUserId = null } = req.body || {};
 
@@ -370,15 +516,42 @@ export const createTeam = async (req, res) => {
       return res.status(400).json({ success: false, message: "Team name is required." });
     }
 
+    const cleanName = String(name).trim();
+    const cleanMembers = Array.isArray(memberIds) ? memberIds : [];
+
     const team = await Team.create({
       organizationId,
-      name: String(name).trim(),
+      name: cleanName,
       department: String(department || "").trim(),
-      memberIds: Array.isArray(memberIds) ? memberIds : [],
+      memberIds: cleanMembers,
       leadUserId: leadUserId || null,
     });
 
-    return res.status(201).json({ success: true, data: team });
+    // Best-effort sync to CallerDesk Call Group (POST /createcallgroup)
+    let providerSync = null;
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    if (typeof provider.createCallGroup === "function") {
+      const users =
+        cleanMembers.length > 0 && User
+          ? await User.find({ _id: { $in: cleanMembers } }).select("phone").lean()
+          : [];
+      providerSync = await provider
+        .createCallGroup({
+          groupName: cleanName,
+          virtualNumber: cfg?.virtualNumber || "",
+          memberPhones: users.map((u) => u.phone).filter(Boolean),
+          ownerName: req.user?.name || "",
+        })
+        .catch((e) => ({ success: false, warning: e?.message }));
+
+      if (providerSync?.success && providerSync.groupId) {
+        await Team.updateOne({ _id: team._id }, { $set: { callerdeskGroupId: providerSync.groupId } });
+        team.callerdeskGroupId = providerSync.groupId;
+      }
+    }
+
+    return res.status(201).json({ success: true, data: team, providerSync });
   } catch (err) {
     return res.status(400).json({ success: false, message: err.message || "Failed to create team" });
   }
@@ -386,7 +559,9 @@ export const createTeam = async (req, res) => {
 
 export const updateTeam = async (req, res) => {
   try {
-    const { Team } = req.tenantModels;
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { Team, User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
     const { name, department, memberIds, leadUserId } = req.body || {};
     const update = {};
     if (name !== undefined && String(name).trim()) update.name = String(name).trim();
@@ -403,7 +578,48 @@ export const updateTeam = async (req, res) => {
     if (!updated) {
       return res.status(404).json({ success: false, message: "Team not found." });
     }
-    return res.status(200).json({ success: true, data: updated });
+
+    let providerSync = null;
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    if (typeof provider.updateCallGroup === "function") {
+      const phones = (updated.memberIds || []).map((m) => m?.phone).filter(Boolean);
+      let groupId = updated.callerdeskGroupId;
+      if (!groupId && typeof provider.fetchCallGroups === "function") {
+        const cdGroups = await provider.fetchCallGroups().catch(() => []);
+        const found = cdGroups.find(
+          (g) => g.name.toLowerCase() === String(updated.name || "").toLowerCase()
+        );
+        if (found?.id) {
+          groupId = found.id;
+          await Team.updateOne({ _id: updated._id }, { $set: { callerdeskGroupId: groupId } });
+        }
+      }
+
+      if (groupId) {
+        providerSync = await provider
+          .updateCallGroup({
+            groupId,
+            groupName: updated.name,
+            memberPhones: phones,
+          })
+          .catch((e) => ({ success: false, warning: e?.message }));
+      } else if (typeof provider.createCallGroup === "function") {
+        providerSync = await provider
+          .createCallGroup({
+            groupName: updated.name,
+            virtualNumber: cfg?.virtualNumber || "",
+            memberPhones: phones,
+            ownerName: req.user?.name || "",
+          })
+          .catch((e) => ({ success: false, warning: e?.message }));
+        if (providerSync?.success && providerSync.groupId) {
+          await Team.updateOne({ _id: updated._id }, { $set: { callerdeskGroupId: providerSync.groupId } });
+        }
+      }
+    }
+
+    return res.status(200).json({ success: true, data: updated, providerSync });
   } catch (err) {
     return res.status(400).json({ success: false, message: err.message || "Failed to update team" });
   }
@@ -411,8 +627,17 @@ export const updateTeam = async (req, res) => {
 
 export const deleteTeam = async (req, res) => {
   try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
     const { Team } = req.tenantModels;
-    await Team.findByIdAndDelete(req.params.id);
+    const { TelephonyConfig } = getMasterModels();
+    const existing = await Team.findByIdAndDelete(req.params.id).lean();
+    if (existing?.callerdeskGroupId) {
+      const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+      const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+      if (typeof provider.deleteCallGroup === "function") {
+        await provider.deleteCallGroup({ groupId: existing.callerdeskGroupId }).catch(() => null);
+      }
+    }
     return res.status(200).json({ success: true });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || "Failed to delete team" });
@@ -421,7 +646,9 @@ export const deleteTeam = async (req, res) => {
 
 export const updateMyAvailability = async (req, res) => {
   try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
     const { User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
     const { callAvailability, department } = req.body || {};
     const update = {};
     if (["available", "busy", "offline"].includes(callAvailability)) {
@@ -435,6 +662,20 @@ export const updateMyAvailability = async (req, res) => {
       { $set: update },
       { returnDocument: "after" }
     ).select("name email phone department callAvailability");
+
+    if (callAvailability && updated?.phone) {
+      const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+      const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+      if (typeof provider.updateMemberStatus === "function") {
+        await provider
+          .updateMemberStatus({
+            name: updated.name || updated.email,
+            phone: updated.phone,
+            availability: callAvailability,
+          })
+          .catch(() => null);
+      }
+    }
 
     return res.status(200).json({ success: true, data: updated });
   } catch (err) {
@@ -497,6 +738,7 @@ export const adminListTelephonyOrgs = async (req, res) => {
         cloudTelephony: Boolean(o.addons?.cloudTelephony),
         ivrSystem: Boolean(o.addons?.ivrSystem),
         virtualNumber: cfg?.virtualNumber || "",
+        numberStatus: cfg?.numberStatus || (cfg?.virtualNumber ? "assigned" : "pending"),
         existingBusinessNumber: cfg?.existingBusinessNumber || "",
         mode: cfg?.mode || "reseller",
       };
@@ -514,7 +756,7 @@ export const adminAssignVirtualNumber = async (req, res) => {
       return res.status(403).json({ success: false, message: "Super Admin access required." });
     }
     const { orgId } = req.params;
-    const { virtualNumber = "", cloudTelephony, ivrSystem } = req.body || {};
+    const { virtualNumber = "", cloudTelephony, ivrSystem, numberStatus } = req.body || {};
     const { Organization, TelephonyConfig } = getMasterModels();
 
     const org = await Organization.findById(orgId);
@@ -546,6 +788,9 @@ export const adminAssignVirtualNumber = async (req, res) => {
           });
         }
       }
+      const validStatuses = ["pending", "kyc_pending", "available", "assigned", "suspended", "released"];
+      const resolvedNumStatus = validStatuses.includes(numberStatus) ? numberStatus : "assigned";
+      const isNumEnabled = !["suspended", "released"].includes(resolvedNumStatus);
       await TelephonyConfig.findOneAndUpdate(
         { organizationId: org._id },
         {
@@ -554,13 +799,28 @@ export const adminAssignVirtualNumber = async (req, res) => {
             tenantDbName: org.tenantDbName,
             provider: "callerdesk",
             mode: "reseller",
-            enabled: true,
+            enabled: isNumEnabled,
+            numberStatus: resolvedNumStatus,
             virtualNumber: cleanVirtual,
             virtualNumberNormalized,
           },
         },
         { upsert: true }
       );
+    } else if (numberStatus) {
+      const validStatuses = ["pending", "kyc_pending", "available", "assigned", "suspended", "released"];
+      if (validStatuses.includes(numberStatus)) {
+        await TelephonyConfig.updateOne(
+          { organizationId: org._id },
+          {
+            $set: {
+              numberStatus,
+              enabled: !["suspended", "released"].includes(numberStatus),
+              ...(numberStatus === "released" ? { virtualNumber: "", virtualNumberNormalized: "" } : {}),
+            },
+          }
+        );
+      }
     }
 
     return res.status(200).json({ success: true, message: "Organization telephony updated." });
@@ -576,6 +836,19 @@ export const streamCallRecording = async (req, res) => {
     const callRecord = await CallRecord.findById(req.params.id).lean();
     if (!callRecord?.recordingUrl) {
       return res.status(404).json({ success: false, message: "Recording not found." });
+    }
+
+    const role = String(req.user?.role || "").toLowerCase();
+    const isPrivileged =
+      isSuperAdminUser(req) || role === "sales manager" || Boolean(req.user?.isOrgOwner);
+    if (!isPrivileged && callRecord.salespersonId) {
+      const reqUid = String(req.user?._id || req.user?.id || "");
+      if (reqUid && String(callRecord.salespersonId) !== reqUid) {
+        return res.status(403).json({
+          success: false,
+          message: "You do not have permission to access another executive's recording.",
+        });
+      }
     }
 
     const upstream = await fetch(callRecord.recordingUrl, {
@@ -620,6 +893,57 @@ export const analyzeCallRecord = async (req, res) => {
     return res.status(200).json({ success: true, data: aiAnalysis });
   } catch (err) {
     return res.status(400).json({ success: false, message: err.message || "AI call analysis failed" });
+  }
+};
+
+export const getTelephonyUsage = async (req, res) => {
+  try {
+    const { CallRecord } = req.tenantModels;
+    const { startDate, endDate } = req.query || {};
+    const match = { source: "CloudTelephony" };
+    if (startDate || endDate) {
+      match.calledAt = {};
+      if (startDate) {
+        const s = new Date(startDate);
+        if (!Number.isNaN(s.getTime())) match.calledAt.$gte = s;
+      }
+      if (endDate) {
+        const e = new Date(`${endDate}T23:59:59.999Z`);
+        if (!Number.isNaN(e.getTime())) match.calledAt.$lte = e;
+      }
+      if (!Object.keys(match.calledAt).length) delete match.calledAt;
+    }
+
+    const [agg] = await CallRecord.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: null,
+          totalCalls: { $sum: 1 },
+          connectedCalls: { $sum: { $cond: [{ $eq: ["$callStatus", "connected"] }, 1, 0] } },
+          missedCalls: { $sum: { $cond: [{ $eq: ["$callStatus", "missed"] }, 1, 0] } },
+          totalTalkSeconds: { $sum: { $ifNull: ["$duration", 0] } },
+          totalDurationSeconds: {
+            $sum: { $ifNull: ["$metadata.totalDuration", { $ifNull: ["$duration", 0] }] },
+          },
+          totalCoins: { $sum: { $ifNull: ["$metadata.coinDeducted", 0] } },
+        },
+      },
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: agg || {
+        totalCalls: 0,
+        connectedCalls: 0,
+        missedCalls: 0,
+        totalTalkSeconds: 0,
+        totalDurationSeconds: 0,
+        totalCoins: 0,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load telephony usage" });
   }
 };
 
@@ -721,6 +1045,7 @@ export const syncCallerDeskDirectory = async (req, res) => {
             $set: {
               organizationId,
               name: grp.name,
+              ...(grp.id ? { callerdeskGroupId: grp.id } : {}),
               ...(memberIds.length ? { memberIds } : {}),
             },
             $setOnInsert: { department: grp.name },

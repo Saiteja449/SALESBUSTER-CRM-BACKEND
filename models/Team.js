@@ -29,6 +29,11 @@ const teamSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    callerdeskGroupId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     isActive: {
       type: Boolean,
       default: true,

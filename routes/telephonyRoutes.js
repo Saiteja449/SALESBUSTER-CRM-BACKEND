@@ -8,6 +8,12 @@ import {
   upsertTelephonyConfig,
   getTelephonyMembers,
   addTelephonyMember,
+  updateTelephonyMember,
+  deleteTelephonyMember,
+  blockCallerNumber,
+  unblockCallerNumber,
+  getLiveCalls,
+  adminGetProviderOverview,
   getTeams,
   createTeam,
   updateTeam,
@@ -16,6 +22,7 @@ import {
   adminListTelephonyOrgs,
   adminAssignVirtualNumber,
   analyzeCallRecord,
+  getTelephonyUsage,
   getExecutiveCallPerformance,
   streamCallRecording,
   syncCallerDeskDirectory,
@@ -30,11 +37,18 @@ router.post("/call", clickToCall);
 router.get("/calls", getCallHistory);
 router.get("/calls/:id/recording", streamCallRecording);
 router.post("/calls/:id/analyze", analyzeCallRecord);
+router.get("/usage", getTelephonyUsage);
 router.get("/performance", getExecutiveCallPerformance);
 router.get("/config", getTelephonyConfig);
 router.put("/config", upsertTelephonyConfig);
 router.get("/members", getTelephonyMembers);
 router.post("/members", addTelephonyMember);
+router.put("/members/:id", updateTelephonyMember);
+router.delete("/members/:id", deleteTelephonyMember);
+router.post("/block", blockCallerNumber);
+router.post("/unblock", unblockCallerNumber);
+router.get("/live-calls", getLiveCalls);
+router.get("/admin/provider-overview", adminGetProviderOverview);
 router.get("/teams", getTeams);
 router.post("/teams", createTeam);
 router.put("/teams/:id", updateTeam);

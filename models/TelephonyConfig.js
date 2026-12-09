@@ -46,6 +46,11 @@ const telephonyConfigSchema = new mongoose.Schema(
       index: true,
       default: "",
     },
+    numberStatus: {
+      type: String,
+      enum: ["pending", "kyc_pending", "available", "assigned", "suspended", "released"],
+      default: "assigned",
+    },
     callerdeskBaseUrl: {
       type: String,
       trim: true,
