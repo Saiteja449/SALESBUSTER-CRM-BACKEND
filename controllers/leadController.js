@@ -19,6 +19,7 @@ import * as XLSX from "xlsx";
 import { decryptApiKey } from "../utils/encryption.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { sendTemplateMessage } from "../services/whatsappCloudService.js";
+import { sendWelcomeEnquiryMessage } from "../whatsapp/whatsappService.js";
 import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import CallRecord from "../models/CallRecord.js";
