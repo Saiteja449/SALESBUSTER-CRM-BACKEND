@@ -17,6 +17,41 @@ const canQueryModel = (model) => {
   return true;
 };
 
+const SUM_FIELDS = [
+  "totalCalls",
+  "talkTime",
+  "incoming",
+  "outgoing",
+  "missed",
+  "connected",
+  "rejected",
+  "notConnected",
+];
+
+/**
+ * Merges duplicate TelecallerAnalytics documents that share the same key
+ * (e.g. same date for a rep, or same rep for today) into single aggregated entries.
+ */
+const mergeAnalyticsDocs = (docs, keyFn) => {
+  const map = new Map();
+  for (const doc of docs || []) {
+    const plain = typeof doc.toObject === "function" ? doc.toObject() : { ...doc };
+    const key = keyFn(plain);
+    if (!map.has(key)) {
+      map.set(key, { ...plain });
+    } else {
+      const acc = map.get(key);
+      for (const field of SUM_FIELDS) {
+        acc[field] = (acc[field] || 0) + (plain[field] || 0);
+      }
+      acc.longestCall = Math.max(acc.longestCall || 0, plain.longestCall || 0);
+      if (!acc.salesperson && plain.salesperson) acc.salesperson = plain.salesperson;
+      if (!acc.salespersonId && plain.salespersonId) acc.salespersonId = plain.salespersonId;
+    }
+  }
+  return Array.from(map.values());
+};
+
 const getModels = (req) => ({
   AnalyticsModel: req.tenantModels?.TelecallerAnalytics || TelecallerAnalytics,
   AILimitModel: req.tenantModels?.AILimit || AILimit,
@@ -145,12 +180,25 @@ export const logCall = async (req, res) => {
       queryFilter = { salesperson: repIdentifier, date };
     }
 
-    // Use upsert to create the document if it doesn't exist
-    const analytics = await AnalyticsModel.findOneAndUpdate(
-      queryFilter,
-      update,
-      { new: true, upsert: true },
-    );
+    // Use upsert to create the document if it doesn't exist; retry on E11000 race
+    let analytics;
+    try {
+      analytics = await AnalyticsModel.findOneAndUpdate(
+        queryFilter,
+        update,
+        { new: true, upsert: true },
+      );
+    } catch (upsertErr) {
+      if (upsertErr?.code === 11000) {
+        analytics = await AnalyticsModel.findOneAndUpdate(
+          queryFilter,
+          update,
+          { new: true },
+        );
+      } else {
+        throw upsertErr;
+      }
+    }
 
     // Save individual call record if CallRecordModel is available
     const { CallRecordModel } = getModels(req);
@@ -233,10 +281,15 @@ export const getAnalyticsBySalesperson = async (req, res) => {
       orConditions.push({ salespersonId: new mongoose.Types.ObjectId(target) });
     }
 
-    // Fetch last 7 days of records sorted by date descending
-    const analytics = await AnalyticsModel.find({ $or: orConditions })
+    // Fetch records sorted by date descending, merge any duplicate-date docs, then take last 7 days
+    const rawAnalytics = await AnalyticsModel.find({ $or: orConditions })
       .sort({ date: -1 })
-      .limit(7);
+      .limit(30)
+      .lean();
+
+    const analytics = mergeAnalyticsDocs(rawAnalytics, (d) => d.date || String(d._id))
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .slice(0, 7);
 
     res.status(200).json({ success: true, data: analytics });
   } catch (error) {
@@ -256,7 +309,12 @@ export const getTodayAnalyticsForAll = async (req, res) => {
 
     const today = new Date().toISOString().split("T")[0];
     const { AnalyticsModel } = getModels(req);
-    const analytics = await AnalyticsModel.find({ date: today });
+    const rawAnalytics = await AnalyticsModel.find({ date: today }).lean();
+    const analytics = mergeAnalyticsDocs(
+      rawAnalytics,
+      (d) =>
+        (d.salespersonId ? String(d.salespersonId) : (d.salesperson || String(d._id)).trim().toLowerCase())
+    );
     res.status(200).json({ success: true, data: analytics });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -478,14 +536,14 @@ export const getDashboardSummary = async (req, res) => {
         }
       }
 
-      const repAnalytics = (todayAnalytics || []).find(
+      const matchingAnalytics = (todayAnalytics || []).filter(
         (a) =>
           (a.salespersonId && String(a.salespersonId) === uId) ||
           (a.salesperson && a.salesperson.trim().toLowerCase() === uName)
       );
 
       const convPct = repAssigned > 0 ? Math.round((repWon / repAssigned) * 100) : 0;
-      const callsCount = repAnalytics?.totalCalls || 0;
+      const callsCount = matchingAnalytics.reduce((sum, a) => sum + (a.totalCalls || 0), 0);
 
       return {
         id: uId,
@@ -518,7 +576,11 @@ export const getDashboardSummary = async (req, res) => {
         overdueFollowupsCount,
         recentActivities,
         performersList,
-        todayAnalytics: todayAnalytics || [],
+        todayAnalytics: mergeAnalyticsDocs(
+          todayAnalytics || [],
+          (d) =>
+            (d.salespersonId ? String(d.salespersonId) : (d.salesperson || String(d._id)).trim().toLowerCase())
+        ),
       },
     });
   } catch (error) {
