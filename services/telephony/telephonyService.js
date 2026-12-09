@@ -464,6 +464,9 @@ export async function handleStatusCallWebhook({
     lead = await findOrCreateLeadByPhone(Lead, customerPhone, execUser);
   }
 
+  const effectiveRecordingUrl =
+    config.recordingEnabled === false ? null : parsed.recordingUrl;
+
   const eventResult = await recordCallEvent({
     CallRecordModel: CallRecord,
     LeadModel: Lead,
@@ -481,8 +484,8 @@ export async function handleStatusCallWebhook({
     calledAt: parsed.calledAt,
     source: "CloudTelephony",
     receivedSimNumber: config.virtualNumber,
-    recordingObj: parsed.recordingUrl
-      ? { url: parsed.recordingUrl, duration: parsed.duration, name: `${parsed.providerCallId || "call"}.mp3` }
+    recordingObj: effectiveRecordingUrl
+      ? { url: effectiveRecordingUrl, duration: parsed.duration, name: `${parsed.providerCallId || "call"}.mp3` }
       : null,
     metadata: {
       provider: config.provider,
@@ -516,7 +519,7 @@ export async function handleStatusCallWebhook({
         callStatus: parsed.callStatus,
         duration: parsed.duration,
         ...ivrSelectionPatch,
-        ...(parsed.recordingUrl ? { recordingUrl: parsed.recordingUrl } : {}),
+        ...(effectiveRecordingUrl ? { recordingUrl: effectiveRecordingUrl } : {}),
       },
     }).catch(() => {});
   }
@@ -560,14 +563,14 @@ export async function handleStatusCallWebhook({
 
   // Auto-trigger Phase 2 AI Call Analysis in background when a recording is available
   if (
-    parsed.recordingUrl &&
+    effectiveRecordingUrl &&
     parsed.duration >= 5 &&
     eventResult?.callRecord?._id &&
     !eventResult?.callRecord?.aiAnalysis?.analyzedAt &&
     getGeminiApiKey(org)
   ) {
     analyzeCallRecording({
-      callRecord: { ...eventResult.callRecord.toObject?.() || eventResult.callRecord, recordingUrl: parsed.recordingUrl },
+      callRecord: { ...eventResult.callRecord.toObject?.() || eventResult.callRecord, recordingUrl: effectiveRecordingUrl },
       organization: org,
       telephonyConfig: config,
       CallRecordModel: CallRecord,
