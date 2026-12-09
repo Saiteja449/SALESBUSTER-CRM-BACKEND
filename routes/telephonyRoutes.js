@@ -6,6 +6,8 @@ import {
   getCallHistory,
   getTelephonyConfig,
   upsertTelephonyConfig,
+  getTelephonyMembers,
+  addTelephonyMember,
   getTeams,
   createTeam,
   updateTeam,
@@ -31,6 +33,8 @@ router.post("/calls/:id/analyze", analyzeCallRecord);
 router.get("/performance", getExecutiveCallPerformance);
 router.get("/config", getTelephonyConfig);
 router.put("/config", upsertTelephonyConfig);
+router.get("/members", getTelephonyMembers);
+router.post("/members", addTelephonyMember);
 router.get("/teams", getTeams);
 router.post("/teams", createTeam);
 router.put("/teams/:id", updateTeam);

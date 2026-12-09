@@ -268,6 +268,46 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
+   * Adds a member/agent to CallerDesk (addmember_v2)
+   */
+  async addMember({ name, phone, email = "" }) {
+    if (!this.isConfigured()) return { skipped: true, reason: "CallerDesk Authcode not configured" };
+    const cleanPhone = normalizeCallerDeskPhone(phone);
+    if (!name || !cleanPhone) {
+      throw new Error("Member name and 10-digit phone number are required.");
+    }
+
+    const params = new URLSearchParams({
+      authcode: this.authcode,
+      member_name: String(name).trim(),
+      member_num: `0${cleanPhone}`,
+    });
+    if (email) params.set("member_email", String(email).trim());
+
+    const endpoints = [
+      `${this.baseUrl}/addmember_v2?${params.toString()}`,
+      `${this.baseUrl}/add_member?${params.toString()}`,
+    ];
+
+    let lastError = "Failed to add member in CallerDesk";
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, { headers: { Accept: "application/json" } });
+        const data = await res.json().catch(() => ({}));
+        const apiType = String(data?.type || data?.status || "").toLowerCase();
+        if (res.ok && apiType !== "error" && data?.status !== false) {
+          return { success: true, raw: data };
+        }
+        lastError = data?.message || data?.error || `CallerDesk error (${res.status})`;
+      } catch (err) {
+        lastError = err?.message || lastError;
+      }
+    }
+
+    return { success: false, warning: lastError };
+  }
+
+  /**
    * Parses CallerDesk Live Call / Inbound IVR webhook
    */
   parseInboundWebhook(payload = {}, query = {}) {

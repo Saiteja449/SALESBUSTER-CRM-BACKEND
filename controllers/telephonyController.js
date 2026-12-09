@@ -265,6 +265,91 @@ export const upsertTelephonyConfig = async (req, res) => {
   }
 };
 
+export const getTelephonyMembers = async (req, res) => {
+  try {
+    const { User } = req.tenantModels;
+    const members = await User.find({ status: "active" })
+      .select("name email phone department callAvailability role")
+      .sort({ name: 1 })
+      .lean();
+    return res.status(200).json({ success: true, data: members });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load members" });
+  }
+};
+
+export const addTelephonyMember = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { User } = req.tenantModels;
+    const { TelephonyConfig } = getMasterModels();
+    const { name = "", phone = "", email = "", department = "" } = req.body || {};
+
+    const cleanName = String(name || "").trim();
+    const digits = String(phone || "").replace(/\D/g, "");
+    const last10 = digits.length >= 10 ? digits.slice(-10) : "";
+
+    if (!cleanName || last10.length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Member name and a valid 10-digit phone number are required.",
+      });
+    }
+
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const filter = cleanEmail
+      ? { $or: [{ email: cleanEmail }, { phone: { $regex: `${last10}$` } }] }
+      : { phone: { $regex: `${last10}$` } };
+
+    let user = await User.findOne(filter);
+    if (user) {
+      user.name = cleanName || user.name;
+      user.phone = last10;
+      if (department) user.department = String(department).trim();
+      if (cleanEmail && !user.email) user.email = cleanEmail;
+      user.status = "active";
+      user.callAvailability = user.callAvailability || "available";
+      await user.save();
+    } else {
+      user = await User.create({
+        name: cleanName,
+        email: cleanEmail || undefined,
+        phone: last10,
+        department: String(department || "").trim(),
+        role: "sales person",
+        organizationId,
+        status: "active",
+        callAvailability: "available",
+      });
+    }
+
+    // Best-effort sync to CallerDesk directory
+    let providerSync = null;
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const provider = getTelephonyProvider(cfg || { provider: "callerdesk" });
+    if (typeof provider.addMember === "function") {
+      providerSync = await provider
+        .addMember({ name: cleanName, phone: last10, email: cleanEmail })
+        .catch((e) => ({ success: false, warning: e?.message }));
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        _id: user._id,
+        name: user.name,
+        email: user.email || "",
+        phone: user.phone,
+        department: user.department || "",
+        callAvailability: user.callAvailability || "available",
+      },
+      providerSync,
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to add member" });
+  }
+};
+
 export const getTeams = async (req, res) => {
   try {
     const { Team } = req.tenantModels;
