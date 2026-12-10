@@ -450,26 +450,49 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
   }
 
   /**
+   * Fetches member break/working status via POST /member_analysis_v2
+   */
+  async fetchMemberBreakStatus() {
+    if (!this.isConfigured()) return [];
+    try {
+      const { ok, data } = await this.postForm("member_analysis_v2");
+      if (!ok) return [];
+      const rows = Array.isArray(data?.result)
+        ? data.result
+        : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.member_analysis)
+        ? data.member_analysis
+        : [];
+      return rows;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * Updates member working status in CallerDesk via GET /update-working-status-v2
    */
-  async updateMemberStatus({ name, phone, availability = "available" }) {
+  async updateMemberStatus({ name, phone, availability = "available", workingStatus = "" }) {
     if (!this.isConfigured()) return { skipped: true };
     const cleanPhone = normalizeCallerDeskPhone(phone);
     if (!cleanPhone) return { skipped: true };
-    const workingStatus = availability === "available" ? "Working" : "Break Time";
+    const resolvedStatus =
+      workingStatus ||
+      (availability === "available" ? "Working" : availability === "busy" ? "Wrap Time" : "Break Time");
     const params = new URLSearchParams({
       authcode: this.authcode,
       member_name: String(name || cleanPhone).trim(),
       member_num: cleanPhone,
       direction: "IVR",
-      working_status: workingStatus,
+      working_status: resolvedStatus,
     });
     try {
       const res = await fetch(`${this.baseUrl}/update-working-status-v2?${params.toString()}`, {
         headers: { Accept: "application/json" },
       });
       const data = await res.json().catch(() => ({}));
-      return { success: res.ok, data };
+      return { success: res.ok, workingStatus: resolvedStatus, data };
     } catch (err) {
       return { success: false, warning: err?.message };
     }
@@ -620,6 +643,192 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
     } catch (err) {
       return { success: false, warning: err?.message };
     }
+  }
+
+  /**
+   * Call Group Time Schedule & Member Removal (POST /getgroupschedule, /delete_user_call_group)
+   */
+  async fetchGroupSchedule(groupId) {
+    if (!this.isConfigured() || !groupId) return null;
+    const { ok, data } = await this.postForm("getgroupschedule", { group_id: String(groupId).trim() });
+    return ok ? data : null;
+  }
+
+  async removeMemberFromGroup(mappingId) {
+    if (!this.isConfigured() || !mappingId) return { skipped: true };
+    const { ok, data } = await this.postForm("delete_user_call_group", { id: String(mappingId).trim() });
+    return { success: ok, raw: data };
+  }
+
+  /**
+   * CallerDesk Contact Sync APIs (savecontact_v2, editContact_v2, deleteContact, contact_list_v2, contact_list_do_v2)
+   */
+  async addContact({ phone, name = "", email = "", address = "" }) {
+    if (!this.isConfigured()) return { skipped: true };
+    const clean = normalizeCallerDeskPhone(phone);
+    if (!clean) throw new Error("Valid 10-digit contact number is required.");
+    const { ok, status, data } = await this.postForm("savecontact_v2", {
+      contact_num: clean,
+      contact_name: String(name || clean).trim(),
+      contact_email: String(email || "").trim(),
+      contact_address: String(address || "").trim(),
+    });
+    if (!ok) throw new Error(data?.message || `CallerDesk savecontact_v2 error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  async updateContact({ contactId, name = "", email = "" }) {
+    if (!this.isConfigured() || !contactId) return { skipped: true };
+    const { ok, status, data } = await this.postForm("editContact_v2", {
+      contact_id: String(contactId).trim(),
+      contact_name: String(name || "").trim(),
+      contact_email: String(email || "").trim(),
+    });
+    if (!ok) throw new Error(data?.message || `CallerDesk editContact_v2 error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  async deleteContact(phone) {
+    if (!this.isConfigured()) return { skipped: true };
+    const clean = normalizeCallerDeskPhone(phone);
+    const { ok, status, data } = await this.postForm("deleteContact", { contact_num: clean });
+    if (!ok) throw new Error(data?.message || `CallerDesk deleteContact error (${status})`);
+    return { success: true, raw: data };
+  }
+
+  async fetchContacts() {
+    if (!this.isConfigured()) return [];
+    const { ok, data } = await this.postForm("contact_list_v2");
+    if (!ok) return [];
+    return Array.isArray(data?.result) ? data.result : Array.isArray(data?.data) ? data.data : [];
+  }
+
+  async fetchDoWiseContacts() {
+    if (!this.isConfigured()) return [];
+    try {
+      const res = await fetch(
+        `${this.baseUrl}/contact_list_do_v2?authcode=${encodeURIComponent(this.authcode)}`,
+        { headers: { Accept: "application/json" } }
+      );
+      const data = await res.json().catch(() => ({}));
+      return Array.isArray(data?.result) ? data.result : Array.isArray(data?.data) ? data.data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Additional Click-to-Call variants (v2 w/ CallGroup, v3 Reverse C2C, v4 Member ID, Single-Leg Mobile)
+   */
+  async initiateClickToCallViaMemberId({ memberId, toCustomerPhone, virtualNumber }) {
+    if (!this.isConfigured()) throw new Error("CallerDesk Authcode is not configured.");
+    const params = new URLSearchParams({
+      calling_party_b: normalizeCallerDeskPhone(toCustomerPhone),
+      deskphone: String(virtualNumber || "").trim(),
+      call_from_did: "1",
+      authcode: this.authcode,
+      member_id: String(memberId).trim(),
+    });
+    const res = await fetch(`${this.baseUrl}/click_to_call_v4?${params.toString()}`, {
+      headers: { Accept: "application/json" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || String(data?.type || "").toLowerCase() === "error") {
+      throw new Error(data?.message || `CallerDesk click_to_call_v4 error (${res.status})`);
+    }
+    return { provider: "callerdesk", providerCallId: String(data?.CallSid || data?.campid || `cd_${Date.now()}`), raw: data };
+  }
+
+  async initiateClickToCallWithGroup({ fromExecutivePhone, toCustomerPhone, virtualNumber, groupName }) {
+    if (!this.isConfigured()) throw new Error("CallerDesk Authcode is not configured.");
+    const params = new URLSearchParams({
+      calling_party_a: normalizeCallerDeskPhone(fromExecutivePhone),
+      calling_party_b: normalizeCallerDeskPhone(toCustomerPhone),
+      deskphone: String(virtualNumber || "").trim(),
+      group_name: String(groupName || "").trim(),
+      call_from_did: "1",
+      authcode: this.authcode,
+    });
+    const res = await fetch(`${this.baseUrl}/click_to_call_v2?${params.toString()}`, {
+      headers: { Accept: "application/json" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || String(data?.type || "").toLowerCase() === "error") {
+      throw new Error(data?.message || `CallerDesk click_to_call_v2 group error (${res.status})`);
+    }
+    return { provider: "callerdesk", providerCallId: String(data?.CallSid || data?.campid || `cd_${Date.now()}`), raw: data };
+  }
+
+  async initiateReverseClickToCall({ fromCustomerPhone, toAgentOrGroup, virtualNumber, isGroup = false }) {
+    if (!this.isConfigured()) throw new Error("CallerDesk Authcode is not configured.");
+    const params = new URLSearchParams({
+      calling_party_a: normalizeCallerDeskPhone(fromCustomerPhone),
+      deskphone: String(virtualNumber || "").trim(),
+      call_from_did: "1",
+      authcode: this.authcode,
+    });
+    if (isGroup) params.set("group_name", String(toAgentOrGroup).trim());
+    else params.set("calling_party_b", normalizeCallerDeskPhone(toAgentOrGroup));
+
+    const res = await fetch(`${this.baseUrl}/click_to_call_v3?${params.toString()}`, {
+      headers: { Accept: "application/json" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || String(data?.type || "").toLowerCase() === "error") {
+      throw new Error(data?.message || `CallerDesk click_to_call_v3 error (${res.status})`);
+    }
+    return { provider: "callerdesk", providerCallId: String(data?.CallSid || data?.campid || `cd_${Date.now()}`), raw: data };
+  }
+
+  async initiateSingleLegCall({ agentPhone, customerPhone, virtualNumber }) {
+    if (!this.isConfigured()) throw new Error("CallerDesk Authcode is not configured.");
+    const { ok, status, data } = await this.postForm("singleleg-clicktocall", {
+      agent_number: normalizeCallerDeskPhone(agentPhone),
+      customer_number: normalizeCallerDeskPhone(customerPhone),
+      callerid: String(virtualNumber || "").trim(),
+    });
+    if (!ok) throw new Error(data?.message || `CallerDesk singleleg-clicktocall error (${status})`);
+    return { provider: "callerdesk", raw: data };
+  }
+
+  async fetchSingleLegCallReport() {
+    if (!this.isConfigured()) return [];
+    const { ok, data } = await this.postForm("app_call_list_v2");
+    return ok && Array.isArray(data?.result) ? data.result : [];
+  }
+
+  /**
+   * Dashboard, Security Trail, Member Analysis & Notification Settings
+   */
+  async fetchDashboardSummary() {
+    if (!this.isConfigured()) return null;
+    const { ok, data } = await this.postForm("dashboard_v2");
+    return ok ? data : null;
+  }
+
+  async fetchActivityTrail() {
+    if (!this.isConfigured()) return [];
+    const { ok, data } = await this.postForm("security-activity");
+    return ok && Array.isArray(data?.result) ? data.result : [];
+  }
+
+  async fetchMemberAnalysisReport() {
+    if (!this.isConfigured()) return [];
+    const { ok, data } = await this.postForm("get-count-v2");
+    return ok && Array.isArray(data?.result) ? data.result : [];
+  }
+
+  async fetchNotificationSettings() {
+    if (!this.isConfigured()) return null;
+    const { ok, data } = await this.postForm("get_notification_setting_v2");
+    return ok ? data : null;
+  }
+
+  async updateNotificationSettings(fields = {}) {
+    if (!this.isConfigured()) return { skipped: true };
+    const { ok, status, data } = await this.postForm("save_notification_setting", fields);
+    if (!ok) throw new Error(data?.message || `CallerDesk save_notification_setting error (${status})`);
+    return { success: true, raw: data };
   }
 
   /**
