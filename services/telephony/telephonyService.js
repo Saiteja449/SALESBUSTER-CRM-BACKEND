@@ -141,6 +141,32 @@ export async function resolveOrgAndTenantByVirtualNumber(virtualNumber) {
   return { config, org, tenantModels };
 }
 
+export function resolveExecutivePhone({ execUser = null, user = null, config = null } = {}) {
+  const candidates = [execUser?.phone, user?.phone];
+  const members = Array.isArray(config?.members) ? config.members : [];
+  const uid = String(execUser?._id || user?._id || user?.id || "").trim();
+  const email = String(execUser?.email || user?.email || "").trim().toLowerCase();
+  const name = String(execUser?.name || user?.name || "").trim().toLowerCase();
+
+  const matchedMember = members.find(
+    (m) =>
+      m &&
+      m.isActive !== false &&
+      ((uid && String(m.userId || "") === uid) ||
+        (email && String(m.email || "").trim().toLowerCase() === email) ||
+        (name && String(m.name || "").trim().toLowerCase() === name))
+  );
+  if (matchedMember?.phone) candidates.push(matchedMember.phone);
+  if (config?.defaultExecutivePhone) candidates.push(config.defaultExecutivePhone);
+  const firstActiveMember = members.find((m) => m && m.isActive !== false && normalizeLast10(m.phone).length >= 10);
+  if (firstActiveMember?.phone) candidates.push(firstActiveMember.phone);
+
+  for (const c of candidates) {
+    if (normalizeLast10(c).length >= 10) return String(c).trim();
+  }
+  return "";
+}
+
 /**
  * Click-to-Call from SalesBuster CRM with number masking
  */
@@ -158,12 +184,15 @@ export async function initiateClickToCall({
   if (!config) {
     throw new Error("Cloud Telephony is not configured for this organization.");
   }
+  if (!String(config.virtualNumber || "").trim()) {
+    throw new Error("Virtual business number (deskphone) is not configured for this organization.");
+  }
 
   const { User, Lead, CallRecord } = tenantModels;
   const execUser = await User.findById(user?._id || user?.id).lean();
-  const execPhone = execUser?.phone || user?.phone || "";
+  const execPhone = resolveExecutivePhone({ execUser, user, config });
   if (normalizeLast10(execPhone).length < 10) {
-    throw new Error("Your executive profile does not have a valid 10-digit phone number configured.");
+    throw new Error("No valid 10-digit executive phone found. Add your phone to your profile or set a Default Executive in Numbers & Teams.");
   }
 
   let lead = null;

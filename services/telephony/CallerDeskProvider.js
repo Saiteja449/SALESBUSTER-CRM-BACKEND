@@ -782,12 +782,22 @@ export class CallerDeskProvider extends BaseTelephonyProvider {
 
   async initiateSingleLegCall({ agentPhone, customerPhone, virtualNumber }) {
     if (!this.isConfigured()) throw new Error("CallerDesk Authcode is not configured.");
+    const agent = normalizeCallerDeskPhone(agentPhone);
+    const customer = normalizeCallerDeskPhone(customerPhone);
+    const callerid = normalizeCallerDeskPhone(virtualNumber) || String(virtualNumber || "").trim();
+    if (!agent || !customer || !callerid) {
+      throw new Error("Executive phone, customer phone, and CallerDesk virtual number are required.");
+    }
     const { ok, status, data } = await this.postForm("singleleg-clicktocall", {
-      agent_number: normalizeCallerDeskPhone(agentPhone),
-      customer_number: normalizeCallerDeskPhone(customerPhone),
-      callerid: String(virtualNumber || "").trim(),
+      agent_number: agent,
+      customer_number: customer,
+      callerid,
     });
-    if (!ok) throw new Error(data?.message || `CallerDesk singleleg-clicktocall error (${status})`);
+    console.log(
+      `[CallerDeskProvider] singleleg-clicktocall agent=${agent} customer=${customer} callerid=${callerid} http=${status}`,
+      data
+    );
+    if (!ok) throw new Error(data?.message || data?.error || `CallerDesk singleleg-clicktocall error (${status})`);
     return { provider: "callerdesk", raw: data };
   }
 

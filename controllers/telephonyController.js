@@ -2,6 +2,7 @@ import { getMasterModels } from "../services/tenantManager.js";
 import { getTelephonyProvider } from "../services/telephony/telephonyManager.js";
 import {
   initiateClickToCall,
+  resolveExecutivePhone,
   handleInboundCallWebhook,
   handleStatusCallWebhook,
   syncTelephonyCalls,
@@ -804,11 +805,24 @@ export const initiateSingleLegMobileCall = async (req, res) => {
     if (!cfg) {
       return res.status(400).json({ success: false, message: "Cloud Telephony is not configured." });
     }
+    if (!String(cfg.virtualNumber || "").trim()) {
+      return res.status(400).json({ success: false, message: "Virtual business number is not configured." });
+    }
     const execUser = await User.findById(req.user?._id || req.user?.id).lean();
+    const agentPhone = resolveExecutivePhone({ execUser, user: req.user, config: cfg });
+    if (String(agentPhone).replace(/\D/g, "").length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "No valid 10-digit executive phone found. Add your phone to your profile or set a Default Executive in Numbers & Teams.",
+      });
+    }
     const { customerPhone = "" } = req.body || {};
+    if (String(customerPhone).replace(/\D/g, "").length < 10) {
+      return res.status(400).json({ success: false, message: "Please enter a valid 10-digit customer phone number." });
+    }
     const provider = getTelephonyProvider(cfg);
     const result = await provider.initiateSingleLegCall({
-      agentPhone: execUser?.phone || "",
+      agentPhone,
       customerPhone,
       virtualNumber: cfg.virtualNumber,
     });
