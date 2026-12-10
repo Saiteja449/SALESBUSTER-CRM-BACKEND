@@ -23,6 +23,51 @@ import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import CallRecord from "../models/CallRecord.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
 import { recordCallEvent } from "../services/callEventService.js";
+import { getISTDateString } from "../ai/assistant/dateUtils.js";
+
+const syncRecordingCallToAnalytics = async ({
+  AnalyticsModel,
+  salespersonId,
+  salespersonName,
+  duration = 0,
+  calledAt = new Date(),
+}) => {
+  if (!AnalyticsModel || typeof AnalyticsModel.findOneAndUpdate !== "function") return;
+  const repIdStr = salespersonId ? String(salespersonId).trim() : null;
+  const repNameStr = salespersonName ? String(salespersonName).trim() : "Sales Representative";
+  if (!repIdStr && !repNameStr) return;
+
+  try {
+    const dateStr = getISTDateString(calledAt ? new Date(calledAt) : new Date());
+    const durationNum = parseInt(duration, 10) || 0;
+    const queryFilter = repIdStr
+      ? { salespersonId: repIdStr, date: dateStr }
+      : { salesperson: repNameStr, date: dateStr };
+
+    const update = {
+      $inc: {
+        totalCalls: 1,
+        outgoing: 1,
+        connected: 1,
+        talkTime: durationNum,
+      },
+      $max: { longestCall: durationNum },
+      ...(repIdStr ? { $setOnInsert: { salesperson: repNameStr } } : {}),
+    };
+
+    try {
+      await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true, upsert: true });
+    } catch (upsertErr) {
+      if (upsertErr?.code === 11000) {
+        await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true });
+      } else {
+        throw upsertErr;
+      }
+    }
+  } catch (err) {
+    console.warn("[leadController] Failed to sync recording call to TelecallerAnalytics:", err.message);
+  }
+};
 
 
 // Feature toggle for AI Call Analysis & Transcription
@@ -1080,6 +1125,13 @@ export const updateLead = async (req, res) => {
     let finalLead = lead;
     let newRecording = null;
     if (recordingObj) {
+      const prevCallCount = lead.callCount || 0;
+      const callTimestamp = req.body.callTimestamp
+        ? new Date(req.body.callTimestamp)
+        : req.body.startTimestamp
+        ? new Date(req.body.startTimestamp)
+        : new Date();
+
       // Atomically add recording, increment callCount, increment repCallCounts, update lastCallAt
       const atomicallyUpdatedLead = await recordLeadCallAtomic({
         LeadModel,
@@ -1089,11 +1141,21 @@ export const updateLead = async (req, res) => {
         callEventId: req.body.callEventId || req.body.eventId || null,
         recordingObj,
         duration: recordingObj.duration || 0,
-        calledAt: req.body.callTimestamp ? new Date(req.body.callTimestamp) : (req.body.startTimestamp ? new Date(req.body.startTimestamp) : new Date()),
+        calledAt: callTimestamp,
       });
 
       if (atomicallyUpdatedLead) {
         finalLead = atomicallyUpdatedLead;
+        if ((finalLead.callCount || 0) > prevCallCount) {
+          const { AnalyticsModel } = getModels(req);
+          await syncRecordingCallToAnalytics({
+            AnalyticsModel,
+            salespersonId: uploaderId,
+            salespersonName: uploaderName,
+            duration: recordingObj.duration || 0,
+            calledAt: callTimestamp,
+          });
+        }
         newRecording =
           (finalLead.recordings && finalLead.recordings.find(
             (r) => r._id && r._id.toString() === recordingObj._id.toString()
@@ -1585,6 +1647,13 @@ export const uploadRecordingForLead = async (req, res) => {
       uploadedAt: new Date(),
     };
 
+    const prevCallCount = lead.callCount || 0;
+    const callTimestamp = req.body.callTimestamp
+      ? new Date(req.body.callTimestamp)
+      : req.body.startTimestamp
+      ? new Date(req.body.startTimestamp)
+      : new Date();
+
     // Atomically increment callCount, increment repCallCounts, update lastCallAt, and push recording
     const updatedLead = await recordLeadCallAtomic({
       LeadModel,
@@ -1594,11 +1663,22 @@ export const uploadRecordingForLead = async (req, res) => {
       callEventId: req.body.callEventId || req.body.eventId || null,
       recordingObj,
       duration: recordingObj.duration || 0,
-      calledAt: req.body.callTimestamp ? new Date(req.body.callTimestamp) : (req.body.startTimestamp ? new Date(req.body.startTimestamp) : new Date()),
+      calledAt: callTimestamp,
     });
 
     if (!updatedLead) {
       return res.status(404).json({ success: false, message: "Lead not found" });
+    }
+
+    if ((updatedLead.callCount || 0) > prevCallCount) {
+      const { AnalyticsModel } = getModels(req);
+      await syncRecordingCallToAnalytics({
+        AnalyticsModel,
+        salespersonId: uploaderId,
+        salespersonName: uploaderName,
+        duration: recordingObj.duration || 0,
+        calledAt: callTimestamp,
+      });
     }
 
     const newRecording =

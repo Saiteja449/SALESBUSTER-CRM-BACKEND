@@ -122,6 +122,42 @@ export const recordLeadCallAtomic = async ({
   }
 
   // ---------------------------------------------------------------------------
+  // 2b. UNRECORDED CALL-LOG ATTACHMENT:
+  // When a recording is uploaded without a stable callEventId (e.g. mobile
+  // recording upload after /analytics/log-call already logged the call),
+  // attach the recording to the matching unrecorded callHistory entry from the
+  // same salesperson within +/- 3 minutes instead of double-counting.
+  // ---------------------------------------------------------------------------
+  if (matchedCallIndex === -1 && recordingObj && !cleanCallEventId) {
+    const ATTACHMENT_WINDOW_MS = 3 * 60 * 1000;
+    const targetMs = callTimestamp.getTime();
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+
+    history.forEach((entry, idx) => {
+      if (entry.recordingUrl || entry.recordingId) return;
+
+      const sameRep =
+        (repIdStr && entry.salespersonId && String(entry.salespersonId) === repIdStr) ||
+        (repNameStr && entry.salespersonName && entry.salespersonName.toLowerCase() === repNameStr.toLowerCase());
+      if (!sameRep) return;
+
+      const entryMs = entry.calledAt ? new Date(entry.calledAt).getTime() : NaN;
+      if (Number.isNaN(entryMs)) return;
+
+      const diff = Math.abs(targetMs - entryMs);
+      if (diff <= ATTACHMENT_WINDOW_MS && diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = idx;
+      }
+    });
+
+    if (bestIdx !== -1) {
+      matchedCallIndex = bestIdx;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // SCENARIO A: Existing matching call found. Update entry idempotently without
   // incrementing callCount or repCallCounts.
   // ---------------------------------------------------------------------------

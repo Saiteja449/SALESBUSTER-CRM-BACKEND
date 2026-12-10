@@ -910,6 +910,7 @@ export const getSalespersonDailyLeadCalls = async (req, res) => {
               salespersonName: rec.salespersonName || repName || "Sales Representative",
               uploadedAt: rec.uploadedAt || rec.createdAt || null,
               analysisStatus: rec.analysisStatus || null,
+              transcription: rec.transcription || "",
             });
           }
         }
