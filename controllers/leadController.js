@@ -1592,6 +1592,17 @@ export const uploadRecordingForLead = async (req, res) => {
 
     const androidCall = isAndroidCallEvent(body.callEventId);
     const unlinkedUpload = androidCall && id === "unlinked";
+    console.log("[UploadRecording] Handler start:", {
+      leadParamId: id,
+      userId: req.user?._id || req.user?.id || null,
+      orgId: req.organization?._id || req.user?.organizationId || null,
+      hasFile: Boolean(req.file),
+      file: req.file ? { name: req.file.originalname, mimetype: req.file.mimetype, size: req.file.size } : null,
+      callEventId: body.callEventId || null,
+      phone: body.phone || null,
+      androidCall,
+      unlinkedUpload,
+    });
     let lead = null;
     if (id && mongoose.Types.ObjectId.isValid(id)) {
       lead = await LeadModel.findById(id);
@@ -1615,6 +1626,7 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     if (!lead && !unlinkedUpload) {
+      console.warn("[UploadRecording] Lead not found:", { leadParamId: id, phone: body.phone || null });
       return res.status(404).json({
         success: false,
         message: "Lead not found",
@@ -1628,6 +1640,7 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     if (!req.file) {
+      console.warn("[UploadRecording] Missing req.file:", { leadParamId: id, contentType: req.headers["content-type"] });
       return res.status(400).json({
         success: false,
         message: "No audio file provided. Please attach a recording file.",
@@ -1691,8 +1704,18 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     if (!updatedLead && !androidCall) {
+      console.warn("[UploadRecording] recordLeadCallAtomic returned null:", { leadParamId: id });
       return res.status(404).json({ success: false, message: "Lead not found" });
     }
+
+    console.log("[UploadRecording] Stored result:", {
+      leadParamId: id,
+      androidCall,
+      updatedLeadId: updatedLead?._id || null,
+      recordingsCount: updatedLead?.recordings?.length ?? null,
+      callRecordId: androidResult?.callRecord?._id || null,
+      callRecordRecordingId: androidResult?.callRecord?.recordingId || null,
+    });
 
     if (!androidCall && (updatedLead.callCount || 0) > prevCallCount) {
       const { AnalyticsModel } = getModels(req);

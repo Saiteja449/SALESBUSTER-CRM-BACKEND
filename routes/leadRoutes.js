@@ -79,7 +79,24 @@ const excelMulter = multer({
 const handleRecordingUpload = (req, res, next) => {
   recordingMulter.single("recording")(req, res, (err) => {
     if (err) {
+      console.error("[UploadRecording] Multer error:", {
+        method: req.method,
+        url: req.originalUrl,
+        contentType: req.headers["content-type"],
+        message: err.message,
+      });
       return res.status(400).json({ success: false, message: err.message });
+    }
+    if (req.originalUrl?.includes("/recordings")) {
+      console.log("[UploadRecording] Incoming request:", {
+        method: req.method,
+        url: req.originalUrl,
+        contentType: req.headers["content-type"],
+        hasFile: Boolean(req.file),
+        fileName: req.file?.originalname || null,
+        fileSize: req.file?.size || 0,
+        bodyKeys: req.body ? Object.keys(req.body) : [],
+      });
     }
     next();
   });
