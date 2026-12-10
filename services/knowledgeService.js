@@ -43,14 +43,29 @@ const getQdrantConfig = (customApiKey = null, requireEmbeddings = true) => {
 };
 
 /**
+ * Validates that a Qdrant collection name does not reference another organization's collection.
+ */
+export const sanitizeOrgCollectionName = (collectionName, organizationId) => {
+  const orgId = organizationId ? organizationId.toString() : "default";
+  const trimmed = typeof collectionName === "string" ? collectionName.trim() : "";
+  if (!trimmed) return "";
+  const match = trimmed.match(/^org_([a-fA-F0-9]{24})_kb$/);
+  if (match && match[1].toLowerCase() !== orgId.toLowerCase()) {
+    console.warn(
+      `[KnowledgeService] Blocked cross-org qdrantCollection '${trimmed}' for org ${orgId}`,
+    );
+    return "";
+  }
+  return trimmed;
+};
+
+/**
  * Returns clean, safe collection name for an organization
  */
 export const getOrgCollectionName = (organization) => {
-  if (organization?.aiSettings?.qdrantCollection) {
-    return organization.aiSettings.qdrantCollection;
-  }
   const orgId = organization?._id ? organization._id.toString() : "default";
-  return `org_${orgId}_kb`;
+  const safe = sanitizeOrgCollectionName(organization?.aiSettings?.qdrantCollection, orgId);
+  return safe || `org_${orgId}_kb`;
 };
 
 /**

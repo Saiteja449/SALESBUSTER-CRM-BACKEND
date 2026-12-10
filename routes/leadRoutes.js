@@ -77,6 +77,14 @@ const excelMulter = multer({
 
 // Middleware wrappers to handle multer validation and limit errors cleanly (400 Bad Request)
 const handleRecordingUpload = (req, res, next) => {
+  const ct = req.headers["content-type"];
+  if (typeof ct === "string" && ct.toLowerCase().includes("multipart/form-data")) {
+    // Quote unquoted boundary values containing '=' (e.g. legacy Android boundary===SalesBusterBoundary...)
+    req.headers["content-type"] = ct.replace(
+      /boundary=([^";\s]*=[^";\s]*)/i,
+      'boundary="$1"'
+    );
+  }
   recordingMulter.single("recording")(req, res, (err) => {
     if (err) {
       console.error("[UploadRecording] Multer error:", {

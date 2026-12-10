@@ -708,7 +708,13 @@ Latest Message: ${incomingText}`;
 
       try {
         const results = await vs.similaritySearch(finalSearchQuery, 15);
-        const documents = results.map((r) => r.pageContent);
+        const orgIdStr = organization?._id?.toString();
+        const scopedResults = orgIdStr
+          ? results.filter(
+              (r) => !r.metadata?.organizationId || String(r.metadata.organizationId) === orgIdStr,
+            )
+          : results;
+        const documents = scopedResults.map((r) => r.pageContent);
 
         if (documents.length > 0 && process.env.VOYAGE_API_KEY) {
           try {
