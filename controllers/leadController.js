@@ -1588,8 +1588,9 @@ export const uploadRecordingForLead = async (req, res) => {
   try {
     const { LeadModel, CallRecordModel, AnalyticsModel } = getModels(req);
     const { id } = req.params;
+    const body = req.body || {};
 
-    const androidCall = isAndroidCallEvent(req.body.callEventId);
+    const androidCall = isAndroidCallEvent(body.callEventId);
     const unlinkedUpload = androidCall && id === "unlinked";
     let lead = null;
     if (id && mongoose.Types.ObjectId.isValid(id)) {
@@ -1597,8 +1598,8 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     // Fallback: If id is a temp ID (e.g. temp-...) or invalid, try finding by phone from req.body or filename
-    if (!unlinkedUpload && !lead && req.body?.phone) {
-      const cleanPhone = String(req.body.phone).replace(/\D/g, "");
+    if (!unlinkedUpload && !lead && body.phone) {
+      const cleanPhone = String(body.phone).replace(/\D/g, "");
       const phoneSuffix = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cleanPhone;
       if (phoneSuffix.length >= 7) {
         lead = await LeadModel.findOne({ phone: { $regex: phoneSuffix + "$" } }).sort({ createdAt: -1 });
@@ -1642,7 +1643,7 @@ export const uploadRecordingForLead = async (req, res) => {
       (host && !host.includes("localhost") ? "https" : req.protocol);
     const fileUrl = `${protocol}://${host}${basePath}${req.file.filename}`;
     const recordingName =
-      req.body.recordingName || req.file.originalname || `Recording_${Date.now()}`;
+      body.recordingName || req.file.originalname || `Recording_${Date.now()}`;
 
     const uploaderId = req.user?._id || req.user?.id || null;
     const uploaderName = req.user?.name || "Sales Representative";
@@ -1651,7 +1652,7 @@ export const uploadRecordingForLead = async (req, res) => {
       _id: new mongoose.Types.ObjectId(),
       name: recordingName,
       url: fileUrl,
-      duration: parseInt(req.body.duration) || 0,
+      duration: parseInt(body.duration) || 0,
       salespersonId: uploaderId,
       salespersonName: uploaderName,
       analysisStatus: ENABLE_AI_AUDIO_ANALYSIS ? "pending" : "paused",
@@ -1659,10 +1660,10 @@ export const uploadRecordingForLead = async (req, res) => {
     };
 
     const prevCallCount = lead?.callCount || 0;
-    const callTimestamp = req.body.callTimestamp
-      ? new Date(req.body.callTimestamp)
-      : req.body.startTimestamp
-      ? new Date(req.body.startTimestamp)
+    const callTimestamp = body.callTimestamp
+      ? new Date(body.callTimestamp)
+      : body.startTimestamp
+      ? new Date(body.startTimestamp)
       : new Date();
 
     // Atomically increment callCount, increment repCallCounts, update lastCallAt, and push recording
@@ -1672,11 +1673,11 @@ export const uploadRecordingForLead = async (req, res) => {
       androidResult = await recordAndroidCall({
         LeadModel, CallRecordModel, AnalyticsModel,
         organizationId: req.organization?._id || req.user?.organizationId,
-        callEventId: req.body.callEventId, leadId: lead?._id,
-        customerPhone: lead?.phone || req.body.phone, customerName: lead?.name,
+        callEventId: body.callEventId, leadId: lead?._id,
+        customerPhone: lead?.phone || body.phone, customerName: lead?.name,
         salespersonId: uploaderId, salespersonName: uploaderName,
-        callType: req.body.callType, callStatus: req.body.status,
-        duration: recordingObj.duration, calledAt: req.body.callTimestamp,
+        callType: body.callType, callStatus: body.status,
+        duration: recordingObj.duration, calledAt: body.callTimestamp,
         recordingObj,
       });
       updatedLead = androidResult.updatedLead;
@@ -1684,7 +1685,7 @@ export const uploadRecordingForLead = async (req, res) => {
       updatedLead = await recordLeadCallAtomic({
         LeadModel, leadId: lead._id,
         salespersonId: uploaderId, salespersonName: uploaderName,
-        callEventId: req.body.callEventId || req.body.eventId || null,
+        callEventId: body.callEventId || body.eventId || null,
         recordingObj, duration: recordingObj.duration, calledAt: callTimestamp,
       });
     }
