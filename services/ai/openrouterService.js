@@ -5,6 +5,7 @@ import { getMasterModels } from "../tenantManager.js";
 
 const ACTIVE_MODEL_CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_MAX_TOKENS = 4096;
+export const TARGET_INTELLIGENCE_MODEL_ID = "nvidia/nemotron-3.5-lightning:free";
 
 let _activeModelCache = null;
 let _activeModelCacheAt = 0;
@@ -239,9 +240,10 @@ export const createOpenRouterChatModel = async ({
   temperature = 0.2,
   maxTokens = DEFAULT_MAX_TOKENS,
   disableReasoning = true,
+  modelIdOverride = "",
 } = {}) => {
   const client = createOpenRouterClient();
-  const modelId = await getActiveChatModelId();
+  const modelId = String(modelIdOverride || "").trim() || await getActiveChatModelId();
   const effectiveMaxTokens = Math.max(Number(maxTokens) || DEFAULT_MAX_TOKENS, 2048);
 
   const sendChat = async (messages, extra = {}) => {
@@ -311,10 +313,12 @@ export const invokeOpenRouterJson = async ({
   schema = null,
   temperature = 0.1,
   maxTokens = DEFAULT_MAX_TOKENS,
+  modelIdOverride = "",
 }) => {
   const { client, modelId } = await createOpenRouterChatModel({
     temperature,
     maxTokens,
+    modelIdOverride,
   });
 
   const messages = [];

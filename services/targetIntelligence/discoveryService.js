@@ -6,6 +6,7 @@ import GeminiSearchProvider from "./providers/geminiProvider.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
 import { enrichCompanyWebsite } from "./enrichmentService.js";
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
+import { getOpenRouterApiKey } from "../ai/openrouterService.js";
 
 const tavilyProvider = new TavilySearchProvider();
 const osmProvider = new OsmSearchProvider();
@@ -85,8 +86,8 @@ export class DiscoveryService {
   /**
    * Interpret Prompt into structured ICP filters
    */
-  async interpretPrompt(promptText, apiKey) {
-    return await geminiProvider.interpretPrompt(promptText, apiKey);
+  async interpretPrompt(promptText, _apiKey, organizationId = null) {
+    return await geminiProvider.interpretPrompt(promptText, null, organizationId);
   }
 
   /**
@@ -96,7 +97,7 @@ export class DiscoveryService {
    * 3. Scrapes verified contact details (phones, emails, socials) via RapidAPI
    */
   async discoverBusinesses(filters, context = {}) {
-    const { apiKey, tavilyKey, organizationId, tenantModels = {} } = context;
+    const { tavilyKey, organizationId, tenantModels = {} } = context;
     const ResolvedModel = tenantModels.ResolvedProspect || tenantModels.ResolvedModel;
     const TargetCompanyModel = tenantModels.TargetCompany || tenantModels.TargetCompanyModel;
     const ProviderUsageModel = tenantModels.ProviderUsage || tenantModels.ProviderUsageModel;
@@ -281,14 +282,14 @@ export class DiscoveryService {
           usedProviders.push(val.provider || pKey);
 
           if (pKey === "tavily") {
-            // Extract structured claims from retrieved Tavily web results using Gemini with bounded retry
+            // Extract structured claims using the fixed OpenRouter Nemotron model.
             let extracted = [];
-            if (apiKey) {
+            if (getOpenRouterApiKey()) {
               const extractionStart = Date.now();
               try {
-                extracted = await geminiProvider.synthesizeWebResults(val.results, filters, apiKey);
+                extracted = await geminiProvider.synthesizeWebResults(val.results, { ...filters, organizationId });
               } catch (err) {
-                console.warn("[DiscoveryService] Gemini extraction error:", err.message);
+                console.warn("[DiscoveryService] OpenRouter Nemotron extraction error:", err.message);
               }
               timings.extractionMs = Date.now() - extractionStart;
             }
@@ -734,7 +735,8 @@ export class DiscoveryService {
               const enriched = await enrichCompanyWebsite(
                 company.website,
                 company.companyName,
-                apiKey
+                null,
+                { organizationId }
               );
               if (!enriched) return;
 

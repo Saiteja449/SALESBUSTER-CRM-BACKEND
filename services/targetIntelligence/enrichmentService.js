@@ -1,5 +1,5 @@
 import dns from "node:dns/promises";
-import { invokeOpenRouterJson, getOpenRouterApiKey } from "../ai/openrouterService.js";
+import { invokeOpenRouterJson, getOpenRouterApiKey, TARGET_INTELLIGENCE_MODEL_ID } from "../ai/openrouterService.js";
 import {
   deductAiWalletUsage,
   extractTokenUsage,
@@ -7,8 +7,6 @@ import {
 } from "../aiWalletService.js";
 import { verifyEmail, normalizeAndVerifyPhone, normalizeDomain } from "./verificationService.js";
 import rapidApiScraperProvider from "./providers/rapidApiScraperProvider.js";
-
-const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL;
 
 /**
  * SSRF Protection: Check if an IP address belongs to private/internal networks
@@ -210,7 +208,7 @@ function resolveUrl(base, relative) {
 /**
  * Secure Website Enrichment Service
  */
-export async function enrichCompanyWebsite(websiteUrl, companyName = "", apiKey = null) {
+export async function enrichCompanyWebsite(websiteUrl, companyName = "", apiKey = null, options = {}) {
   const result = {
     websiteUrl,
     companyName,
@@ -389,6 +387,7 @@ Return JSON:
         prompt,
         temperature: 0.1,
         maxTokens: 4096,
+        modelIdOverride: TARGET_INTELLIGENCE_MODEL_ID,
       });
       if (options?.organizationId) {
         const usage = extractTokenUsage(raw);
@@ -415,7 +414,7 @@ Return JSON:
         }
       }
     } catch (err) {
-      console.warn(`[enrichmentService] Gemini extraction error:`, err.message);
+      console.warn(`[enrichmentService] OpenRouter (Nemotron) extraction error:`, err.message);
     }
   }
 

@@ -29,7 +29,7 @@ export const createGeminiClient = () => {
  * Configured Gemini Model IDs
  */
 export const GEMINI_MODELS = {
-  LIVE_CAPTURE: "gemini-3.8-live",
+  LIVE_CAPTURE: "gemini-4-live",
   LIVE_TRANSCRIBE: "gemini-3.5-transcribe-live",
 };
 

@@ -31,7 +31,7 @@ test("1. getEffectiveModelPricing merges admin overrides with defaults", () => {
   const flashLite = effective.find((m) => m.modelId === "gemini-3.5-flash-lite");
   assert.equal(flashLite.inputRatePer1MInr, 12);
   assert.equal(flashLite.outputRatePer1MInr, 48);
-  assert.ok(effective.some((m) => m.modelId === "gemini-3.8-live"));
+  assert.ok(effective.some((m) => m.modelId === "gemini-4-live"));
 });
 
 test("2. calculateTokenCostInr computes exact rupees from token counts and model rates", () => {

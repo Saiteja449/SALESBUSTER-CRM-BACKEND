@@ -949,7 +949,7 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
         });
       }
 
-      // Real-time text subtitle from outputTranscription (native channel for gemini-3.8-live)
+      // Real-time text subtitle from outputTranscription (native channel for gemini-4-live)
       if (content.outputTranscription?.text) {
         if (this.currentTurnId) {
           this.telemetry.recordFirstProviderResponse(this.currentTurnId);
@@ -991,7 +991,7 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
             Math.max(100, estimateTokensFromText(this.currentTurnAssistantText || "") + this.audioChunksOutCount * 50);
           deductAiWalletUsage({
             organizationId: orgId,
-            model: "gemini-3.8-live",
+            model: "gemini-4-live",
             feature: "live_voice",
             inputTokens: inTok,
             outputTokens: outTok,

@@ -48,7 +48,7 @@ export const DEFAULT_AI_MODEL_PRICING = [
     isActive: true,
   },
   {
-    modelId: "gemini-3.8-live",
+    modelId: "gemini-4-live",
     displayName: "Gemini 3.8 Live Voice",
     provider: "google",
     inputRatePer1MInr: 80,

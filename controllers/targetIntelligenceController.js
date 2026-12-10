@@ -23,16 +23,6 @@ import {
 } from "../services/targetIntelligenceService.js";
 
 /**
- * Resolve active Gemini API key from organization settings or environment
- */
-export function resolveGeminiKey() {
-  if (process.env.GEMINI_API_KEY) {
-    return process.env.GEMINI_API_KEY.trim();
-  }
-  return null;
-}
-
-/**
  * Resolve active Tavily API key from organization settings or environment
  */
 export function resolveTavilyKey(req) {
@@ -71,8 +61,8 @@ export const getQuota = asyncHandler(async (req, res) => {
 // @route   POST /api/target-intelligence/interpret-prompt
 export const interpretPrompt = asyncHandler(async (req, res) => {
   const { prompt } = req.body;
-  const apiKey = resolveGeminiKey(req);
-  const parsed = await discoveryService.interpretPrompt(prompt.trim(), apiKey);
+  const { organizationId } = getTenantScope(req);
+  const parsed = await discoveryService.interpretPrompt(prompt.trim(), null, organizationId);
 
   return sendSuccess(res, {
     data: parsed || {
@@ -119,7 +109,6 @@ export const searchProspects = asyncHandler(async (req, res) => {
     });
   }
 
-  const apiKey = resolveGeminiKey(req);
   const tavilyKey = resolveTavilyKey(req);
 
   const filters = {
@@ -133,7 +122,6 @@ export const searchProspects = asyncHandler(async (req, res) => {
   };
 
   const discoveryResult = await discoveryService.discoverBusinesses(filters, {
-    apiKey,
     tavilyKey,
     organizationId,
     tenantModels,
@@ -284,10 +272,7 @@ export const enrichCompany = asyncHandler(async (req, res) => {
   }
 
   const tavilyKey = resolveTavilyKey(req);
-  const enriched = await enrichCompanyWebsite(company.website, {
-    companyName: company.companyName,
-    tavilyKey,
-  });
+  const enriched = await enrichCompanyWebsite(company.website, company.companyName, null, { organizationId });
 
   if (enriched) {
     if (enriched.description && (!company.description || company.description.length < 50)) {
@@ -488,14 +473,14 @@ export const deleteTargetList = asyncHandler(async (req, res) => {
 
 // @desc    Get Provider Status
 export const getProviderStatus = asyncHandler(async (req, res) => {
-  const apiKey = resolveGeminiKey(req);
+  const { getOpenRouterApiKey, TARGET_INTELLIGENCE_MODEL_ID } = await import("../services/ai/openrouterService.js");
   const tavilyKey = resolveTavilyKey(req);
 
   return sendSuccess(res, {
     data: {
-      gemini: {
-        configured: Boolean(apiKey),
-        model: process.env.GEMINI_MODEL,
+      openRouter: {
+        configured: Boolean(getOpenRouterApiKey()),
+        model: TARGET_INTELLIGENCE_MODEL_ID,
       },
       tavily: {
         configured: Boolean(tavilyKey),

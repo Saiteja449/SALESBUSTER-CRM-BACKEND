@@ -1,4 +1,4 @@
-import { invokeOpenRouterJson, getOpenRouterApiKey } from "../../ai/openrouterService.js";
+import { invokeOpenRouterJson, getOpenRouterApiKey, TARGET_INTELLIGENCE_MODEL_ID } from "../../ai/openrouterService.js";
 import BaseSearchProvider from "./baseProvider.js";
 import {
   deductAiWalletUsage,
@@ -6,11 +6,7 @@ import {
   estimateTokensFromText,
 } from "../../aiWalletService.js";
 
-const CONFIGURED_GEMINI_MODEL = process.env.GEMINI_MODEL;
-
-/**
- * Execute a Gemini call with bounded retries on transient errors
- */
+/** Execute OpenRouter calls with bounded retries on transient errors. */
 async function executeWithBoundedRetry(fn, maxRetries = 2) {
   let attempt = 0;
   while (true) {
@@ -32,7 +28,7 @@ async function executeWithBoundedRetry(fn, maxRetries = 2) {
 
 export class GeminiSearchProvider extends BaseSearchProvider {
   constructor() {
-    super("Google Gemini");
+    super("OpenRouter (Nemotron)");
   }
 
   /**
@@ -60,6 +56,7 @@ DO NOT include employee counts or social media links.`;
             prompt: instruction,
             temperature: 0.1,
             maxTokens: 4096,
+            modelIdOverride: TARGET_INTELLIGENCE_MODEL_ID,
           })
         );
         if (organizationId) {
@@ -79,7 +76,7 @@ DO NOT include employee counts or social media links.`;
           return parsed;
         }
       } catch (err) {
-        console.warn(`[GeminiSearchProvider] interpretPrompt error:`, err.message);
+          console.warn(`[TargetIntelligence] OpenRouter prompt interpretation error:`, err.message);
       }
     }
 
@@ -124,8 +121,8 @@ DO NOT include employee counts or social media links.`;
    * Every extracted prospect and claim retains source URL and timestamp.
    * Does NOT hallucinate or fill missing fields with generic defaults.
    */
-  async synthesizeWebResults(webResults, filters, apiKey) {
-    if (!Array.isArray(webResults) || webResults.length === 0 || !apiKey) {
+  async synthesizeWebResults(webResults, filters) {
+    if (!Array.isArray(webResults) || webResults.length === 0 || !getOpenRouterApiKey()) {
       return [];
     }
 
@@ -133,12 +130,6 @@ DO NOT include employee counts or social media links.`;
     const retrievedTimestamp = new Date().toISOString();
 
     try {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({
-        model: CONFIGURED_GEMINI_MODEL,
-        generationConfig: { responseMimeType: "application/json" },
-      });
-
       const citations = webResults.slice(0, 15).map((r) => ({
         title: r.title || "",
         url: r.url || "",
@@ -187,24 +178,28 @@ Return ONLY a valid JSON array of objects:
   }
 ]`;
 
-      const result = await executeWithBoundedRetry(() => model.generateContent(promptInstruction));
-      const text = result?.response?.text();
+      const { parsed, raw, rawText, modelId } = await executeWithBoundedRetry(() =>
+        invokeOpenRouterJson({
+          prompt: promptInstruction,
+          temperature: 0.1,
+          maxTokens: 4096,
+          modelIdOverride: TARGET_INTELLIGENCE_MODEL_ID,
+        })
+      );
       if (filters?.organizationId) {
-        const usage = extractTokenUsage(result);
+        const usage = extractTokenUsage(raw);
         const inTok = usage.inputTokens || estimateTokensFromText(promptInstruction);
-        const outTok = usage.outputTokens || estimateTokensFromText(text);
+        const outTok = usage.outputTokens || estimateTokensFromText(rawText);
         await deductAiWalletUsage({
           organizationId: filters.organizationId,
-          model: CONFIGURED_GEMINI_MODEL,
+          model: modelId,
           feature: "target_intelligence",
           inputTokens: inTok,
           outputTokens: outTok,
           totalTokens: usage.totalTokens || inTok + outTok,
         });
       }
-      if (text) {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed) && parsed.length > 0) {
           // Validate and stamp each extracted item with source provenance
           return parsed
             .filter((item) => item && typeof item.companyName === "string" && item.companyName.trim().length > 0)
@@ -240,10 +235,9 @@ Return ONLY a valid JSON array of objects:
                 retrievedAt: retrievedTimestamp,
               };
             });
-        }
       }
     } catch (err) {
-      console.warn(`[GeminiSearchProvider] synthesizeWebResults error:`, err.message);
+      console.warn(`[TargetIntelligence] OpenRouter synthesis error:`, err.message);
     }
 
     return [];
