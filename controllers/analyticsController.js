@@ -200,23 +200,40 @@ export const logCall = async (req, res) => {
       }
     }
 
-    // Save individual call record if CallRecordModel is available
+    // Save individual call record if CallRecordModel is available and call is linked to a lead or phone
     const { CallRecordModel } = getModels(req);
-    if (canQueryModel(CallRecordModel) && typeof CallRecordModel.create === "function") {
+    const resolvedLeadId =
+      updatedLead?._id || (leadId && mongoose.Types.ObjectId.isValid(leadId) ? leadId : null);
+    const resolvedPhone = String(phone || updatedLead?.phone || "").trim();
+    if (
+      (resolvedLeadId || (resolvedPhone && resolvedPhone.toLowerCase() !== "unknown")) &&
+      canQueryModel(CallRecordModel) &&
+      typeof CallRecordModel.findOneAndUpdate === "function"
+    ) {
       try {
-        const cleanCallEventId = callEventId || eventId || `evt_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-        const callTime = timestamp ? new Date(timestamp) : (calledAt ? new Date(calledAt) : new Date());
+        const cleanCallEventId =
+          callEventId ||
+          eventId ||
+          `evt_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+        const callTime = timestamp
+          ? new Date(timestamp)
+          : calledAt
+          ? new Date(calledAt)
+          : /^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))
+          ? new Date(`${date}T12:00:00.000+05:30`)
+          : new Date();
         const orgId = req.organization?._id || req.user?.organizationId;
         await CallRecordModel.findOneAndUpdate(
           { callEventId: cleanCallEventId },
           {
             $set: {
               organizationId: orgId,
-              leadId: updatedLead?._id || (leadId && mongoose.Types.ObjectId.isValid(leadId) ? leadId : null),
+              leadId: resolvedLeadId,
               salespersonId: salespersonId || null,
               salespersonName: salesperson || "Unassigned",
               customerName: updatedLead?.name || "",
-              customerPhone: phone || updatedLead?.phone || "Unknown",
+              customerPhone: resolvedPhone,
+              customerPhoneNormalized: normalizePhoneLast10(resolvedPhone),
               callType: callType || "outgoing",
               callStatus: status || "connected",
               duration: durationNum,
@@ -964,9 +981,22 @@ export const getSalespersonDailyLeadCalls = async (req, res) => {
       for (const cr of callRecords) {
         const crLeadId = cr.leadId ? String(cr.leadId) : null;
         const crPhoneNorm = cr.customerPhoneNormalized || normalizePhoneLast10(cr.customerPhone);
-        const groupKey = crLeadId || (crPhoneNorm ? `phone:${crPhoneNorm}` : `cr:${cr._id}`);
+        // Skip anonymous CallRecords created without a leadId or valid phone number (e.g. legacy logCall pings)
+        if (!crLeadId && (!crPhoneNorm || crPhoneNorm.length < 7)) {
+          continue;
+        }
 
-        const existingGroup = leadGroups.get(groupKey);
+        let existingGroup = crLeadId ? leadGroups.get(crLeadId) : null;
+        if (!existingGroup && crPhoneNorm) {
+          existingGroup = Array.from(leadGroups.values()).find(
+            (g) => normalizePhoneLast10(g.leadPhone) === crPhoneNorm
+          );
+        }
+        const groupKey =
+          existingGroup?.leadId ||
+          crLeadId ||
+          `phone:${crPhoneNorm}`;
+
         if (existingGroup) {
           const crMs = cr.calledAt ? new Date(cr.calledAt).getTime() : 0;
           const isDup = existingGroup.calls.some(

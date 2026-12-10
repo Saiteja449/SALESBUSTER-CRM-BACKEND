@@ -165,3 +165,53 @@ test("3. Aggregates per-lead calls & deduplicated recordings for the requested I
   assert.equal(shubham.recordings.length, 1);
   assert.equal(shubham.recordings[0]._id, String(rec1Id));
 });
+
+test("4. Ignores anonymous Unknown CallRecords with no leadId and no valid phone", async () => {
+  const repId = new mongoose.Types.ObjectId();
+  const req = {
+    params: { salesperson: repId.toString() },
+    query: { date: "2026-12-10" },
+    user: { role: "sales manager" },
+    tenantModels: {
+      User: {
+        findById: () => ({
+          select: () => ({
+            lean: async () => ({ _id: repId, name: "Madhu" }),
+          }),
+        }),
+      },
+      Lead: {
+        find: () => ({
+          select: () => ({
+            lean: async () => [],
+          }),
+        }),
+      },
+      CallRecord: {
+        find: () => ({
+          lean: async () => [
+            {
+              _id: new mongoose.Types.ObjectId(),
+              leadId: null,
+              salespersonId: repId,
+              salespersonName: "Madhu",
+              customerName: "",
+              customerPhone: "Unknown",
+              customerPhoneNormalized: "",
+              callType: "outgoing",
+              callStatus: "connected",
+              duration: 43,
+              calledAt: new Date("2026-12-10T06:13:19.474Z"),
+            },
+          ],
+        }),
+      },
+    },
+  };
+
+  const res = createMockRes();
+  await getSalespersonDailyLeadCalls(req, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.payload.totalLeads, 0);
+  assert.equal(res.payload.totalCalls, 0);
+});
