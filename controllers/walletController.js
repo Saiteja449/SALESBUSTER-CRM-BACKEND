@@ -44,7 +44,7 @@ export const getWalletSummary = async (req, res) => {
         aiWallet,
         subscriptionPlan: org.subscriptionPlan,
         dailyAiUsage: org.aiSettings?.dailyAiUsage || null,
-        modelPricing: modelPricing.filter((m) => m.isActive !== false),
+        modelPricing: modelPricing.filter((m) => m.isActive !== false).map(({ modelId, displayName, provider }) => ({ modelId, displayName, provider })),
       },
     });
   } catch (error) {
@@ -134,7 +134,13 @@ export const getWalletTransactions = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
-        transactions,
+        transactions: transactions.map(({ providerCostInr, grossMarginInr, metadata, ...tx }) => {
+          const safeMetadata = { ...(metadata || {}) };
+          delete safeMetadata.rateSnapshot;
+          delete safeMetadata.providerCostInr;
+          delete safeMetadata.clientChargeInr;
+          return { ...tx, metadata: safeMetadata };
+        }),
         aiWallet: {
           balanceInr: roundInr(Number(org?.aiWallet?.balanceInr) || 0, 2),
           rawBalanceInr: roundInr(Number(org?.aiWallet?.balanceInr) || 0, 6),

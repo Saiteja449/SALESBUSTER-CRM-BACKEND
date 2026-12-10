@@ -2265,6 +2265,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
     const plans = getEffectivePlanCatalog(settings);
     const aiModelPricing = getEffectiveModelPricing(settings);
     const activeChatModelId = settings?.activeChatModelId || "";
+    const aiClientMarkupMultiplier = Number(settings?.aiClientMarkupMultiplier) || 1.5;
 
     return res.status(200).json({
       success: true,
@@ -2276,6 +2277,7 @@ export const getAdminPricingSettingsHandler = async (req, res) => {
         plans,
         aiModelPricing,
         activeChatModelId,
+        aiClientMarkupMultiplier,
         updatedBy: settings?.updatedBy || "System",
         updatedAt: settings?.updatedAt || null,
       },
@@ -2298,6 +2300,7 @@ export const updatePricingSettingsHandler = async (req, res) => {
       extraRepMonthlyPriceQuarterly,
       aiModelPricing,
       activeChatModelId,
+      aiClientMarkupMultiplier,
     } = req.body;
     const { SystemSettings } = getMasterModels();
     if (!SystemSettings) {
@@ -2382,6 +2385,14 @@ export const updatePricingSettingsHandler = async (req, res) => {
       }
     }
 
+    if (aiClientMarkupMultiplier !== undefined) {
+      const markup = Number(aiClientMarkupMultiplier);
+      if (!Number.isFinite(markup) || markup < 1 || markup > 10) {
+        return res.status(400).json({ success: false, message: "AI client markup must be between 1x and 10x." });
+      }
+      settings.aiClientMarkupMultiplier = markup;
+    }
+
     settings.updatedBy = req.user?.name || req.user?.email || "Admin";
     await settings.save();
     invalidateModelPricingCache();
@@ -2398,6 +2409,7 @@ export const updatePricingSettingsHandler = async (req, res) => {
         plans: getEffectivePlanCatalog(settings),
         aiModelPricing: getEffectiveModelPricing(settings),
         activeChatModelId: settings.activeChatModelId || "",
+        aiClientMarkupMultiplier: Number(settings.aiClientMarkupMultiplier) || 1.5,
         updatedBy: settings.updatedBy,
         updatedAt: settings.updatedAt,
       },

@@ -31,6 +31,8 @@ const walletTransactionSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    providerCostInr: { type: Number, default: 0, min: 0 },
+    grossMarginInr: { type: Number, default: 0 },
     balanceBeforeInr: {
       type: Number,
       required: true,

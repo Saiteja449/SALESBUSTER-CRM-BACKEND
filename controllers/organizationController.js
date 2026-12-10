@@ -442,6 +442,20 @@ export const getOrganizationById = async (req, res) => {
       org.subscriptionEndDate && new Date() > new Date(org.subscriptionEndDate);
 
     const effectiveSeats = getEffectiveOrganizationSeats(org);
+    const { WalletTransaction } = getMasterModels();
+    let aiUsageSummary = { providerSpendInr: 0, clientChargeInr: 0, grossMarginInr: 0, requestCount: 0, recent: [] };
+    if (WalletTransaction) {
+      const usageFilter = { organizationId: org._id, category: "ai_usage", type: "debit" };
+      const [totals, recent] = await Promise.all([
+        WalletTransaction.aggregate([
+          { $match: usageFilter },
+          { $group: { _id: null, providerSpendInr: { $sum: "$providerCostInr" }, clientChargeInr: { $sum: "$amountInr" }, grossMarginInr: { $sum: "$grossMarginInr" }, requestCount: { $sum: 1 } } },
+        ]),
+        WalletTransaction.find(usageFilter).sort({ createdAt: -1 }).limit(20).select("model feature inputTokens outputTokens totalTokens amountInr providerCostInr grossMarginInr createdAt description").lean(),
+      ]);
+      aiUsageSummary = { ...aiUsageSummary, ...(totals[0] || {}), recent };
+      delete aiUsageSummary._id;
+    }
     res.status(200).json({
       success: true,
       data: {
@@ -451,6 +465,7 @@ export const getOrganizationById = async (req, res) => {
         seats: effectiveSeats,
         usedSeats,
         callRecordingSeats,
+        aiUsageSummary,
         remainingSeats: Math.max(0, effectiveSeats - usedSeats),
         isExpired: !!isExpired,
       },

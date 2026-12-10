@@ -308,6 +308,11 @@ const organizationSchema = new mongoose.Schema(
         default: 0,
         min: 0,
       },
+      totalProviderCostInr: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
       lastRechargedAt: {
         type: Date,
         default: null,

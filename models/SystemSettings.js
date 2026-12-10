@@ -73,6 +73,7 @@ const systemSettingsSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    aiClientMarkupMultiplier: { type: Number, default: 1.5, min: 1 },
     aiModelPricing: [
       {
         modelId: { type: String, required: true, trim: true },

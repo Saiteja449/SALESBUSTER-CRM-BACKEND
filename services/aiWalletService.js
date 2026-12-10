@@ -129,6 +129,7 @@ export const getEffectiveModelPricing = (sysSettings) => {
         inputRatePer1MInr: Math.max(0, Number(obj.inputRatePer1MInr) || 0),
         outputRatePer1MInr: Math.max(0, Number(obj.outputRatePer1MInr) || 0),
         perRequestFlatInr: Math.max(0, Number(obj.perRequestFlatInr) || 0),
+        clientMarkupMultiplier: Math.max(1, Number(sysSettings.aiClientMarkupMultiplier) || 1.5),
         isActive: obj.isActive !== false,
       });
     }
@@ -151,6 +152,7 @@ export const getEffectiveModelPricing = (sysSettings) => {
       inputRatePer1MInr: Math.max(0, Number(obj.inputRatePer1MInr) || 0),
       outputRatePer1MInr: Math.max(0, Number(obj.outputRatePer1MInr) || 0),
       perRequestFlatInr: Math.max(0, Number(obj.perRequestFlatInr) || 0),
+      clientMarkupMultiplier: Math.max(1, Number(sysSettings?.aiClientMarkupMultiplier) || 1.5),
       isActive: obj.isActive !== false,
     });
   }
@@ -188,6 +190,7 @@ export const calculateTokenCostInr = ({
   inputTokens = 0,
   outputTokens = 0,
   pricingList = DEFAULT_AI_MODEL_PRICING,
+  markupMultiplier = 1,
 } = {}) => {
   const key = normalizeModelId(model);
   const list = Array.isArray(pricingList) && pricingList.length > 0 ? pricingList : DEFAULT_AI_MODEL_PRICING;
@@ -202,6 +205,8 @@ export const calculateTokenCostInr = ({
   const outCost = (outTok / 1_000_000) * (Number(matched.outputRatePer1MInr) || 0);
   const flatCost = Number(matched.perRequestFlatInr) || 0;
   const totalCost = roundInr(inCost + outCost + flatCost, 6);
+  const appliedMarkupMultiplier = Math.max(1, Number(markupMultiplier) || 1);
+  const clientChargeInr = roundInr(totalCost * appliedMarkupMultiplier, 6);
 
   return {
     costInr: totalCost,
@@ -210,7 +215,9 @@ export const calculateTokenCostInr = ({
       inputRatePer1MInr: Number(matched.inputRatePer1MInr) || 0,
       outputRatePer1MInr: Number(matched.outputRatePer1MInr) || 0,
       perRequestFlatInr: flatCost,
+      clientMarkupMultiplier: appliedMarkupMultiplier,
     },
+    clientChargeInr,
   };
 };
 
@@ -440,11 +447,14 @@ export const deductAiWalletUsage = async ({
     const outTok = Math.max(0, Number(outputTokens) || 0);
     const totTok = Math.max(inTok + outTok, Number(totalTokens) || 0);
 
-    const { costInr, rateSnapshot } = calculateTokenCostInr({
+    const { costInr, clientChargeInr, rateSnapshot } = calculateTokenCostInr({
       model,
       inputTokens: inTok,
       outputTokens: outTok,
       pricingList,
+      markupMultiplier: ["bi_analyst", "whatsapp_ai"].includes(String(feature).toLowerCase())
+        ? (Number(pricingList.find((p) => normalizeModelId(p.modelId) === normalizeModelId(model))?.clientMarkupMultiplier) || 1.5)
+        : 1,
     });
 
     const { Organization, WalletTransaction } = getMasterModels();
@@ -454,14 +464,15 @@ export const deductAiWalletUsage = async ({
     if (!org) return null;
 
     const balanceBeforeInr = roundInr(Number(org.aiWallet?.balanceInr) || 0, 6);
-    const effectiveDeduction = roundInr(Math.min(balanceBeforeInr, costInr), 6);
+    const effectiveDeduction = roundInr(Math.min(balanceBeforeInr, clientChargeInr), 6);
 
     let updatedOrg = await Organization.findOneAndUpdate(
       { _id: organizationId },
       {
         $inc: {
           "aiWallet.balanceInr": -effectiveDeduction,
-          "aiWallet.totalDeductedInr": costInr,
+          "aiWallet.totalDeductedInr": clientChargeInr,
+          "aiWallet.totalProviderCostInr": costInr,
         },
         $set: {
           "aiWallet.lastDeductedAt": new Date(),
@@ -486,7 +497,9 @@ export const deductAiWalletUsage = async ({
         organizationId,
         type: "debit",
         category: "ai_usage",
-        amountInr: costInr,
+        amountInr: clientChargeInr,
+        providerCostInr: costInr,
+        grossMarginInr: roundInr(clientChargeInr - costInr, 6),
         balanceBeforeInr,
         balanceAfterInr,
         model: normalizeModelId(model) || "default",
@@ -500,12 +513,14 @@ export const deductAiWalletUsage = async ({
         metadata: {
           ...metadata,
           rateSnapshot,
+          providerCostInr: costInr,
+          clientChargeInr,
         },
       });
     }
 
     emitWalletSocketUpdate(organizationId, updatedOrg?.aiWallet);
-    return { costInr, transaction: tx, aiWallet: updatedOrg?.aiWallet };
+    return { costInr, clientChargeInr, transaction: tx, aiWallet: updatedOrg?.aiWallet };
   } catch (err) {
     console.error("[AI Wallet] Error deducting AI wallet usage:", err.message);
     return null;
