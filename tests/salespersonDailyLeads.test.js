@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { getSalespersonDailyLeadCalls } from "../controllers/analyticsController.js";
+import {
+  getSalespersonDailyLeadCalls,
+  getAnalyticsBySalesperson,
+} from "../controllers/analyticsController.js";
 
 const createMockRes = () => ({
   statusCode: 200,
@@ -214,4 +217,96 @@ test("4. Ignores anonymous Unknown CallRecords with no leadId and no valid phone
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.totalLeads, 0);
   assert.equal(res.payload.totalCalls, 0);
+});
+
+test("5. getAnalyticsBySalesperson matches daily-leads and excludes anonymous Unknown CallRecords", async () => {
+  const repId = new mongoose.Types.ObjectId();
+  const leadId = new mongoose.Types.ObjectId();
+  const todayIST = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const todayCallTime = new Date(`${todayIST}T10:30:00.000+05:30`);
+
+  const req = {
+    params: { salesperson: repId.toString() },
+    query: {},
+    user: { role: "sales manager" },
+    tenantModels: {
+      User: {
+        findById: () => ({
+          select: () => ({
+            lean: async () => ({ _id: repId, name: "Madhu" }),
+          }),
+        }),
+      },
+      Lead: {
+        find: () => ({
+          select: () => ({
+            lean: async () => [
+              {
+                _id: leadId,
+                name: "Shubham",
+                phone: "7799249999",
+                status: "Follow Up",
+                callHistory: [
+                  {
+                    _id: new mongoose.Types.ObjectId(),
+                    salespersonId: repId,
+                    salespersonName: "Madhu",
+                    callType: "outgoing",
+                    status: "connected",
+                    duration: 45,
+                    calledAt: todayCallTime,
+                  },
+                ],
+                recordings: [],
+              },
+            ],
+          }),
+        }),
+      },
+      CallRecord: {
+        find: () => ({
+          lean: async () => [
+            // Anonymous Unknown CallRecord (must be excluded)
+            {
+              _id: new mongoose.Types.ObjectId(),
+              leadId: null,
+              salespersonId: repId,
+              salespersonName: "Madhu",
+              customerPhone: "Unknown",
+              customerPhoneNormalized: "",
+              callType: "outgoing",
+              callStatus: "connected",
+              duration: 99,
+              calledAt: todayCallTime,
+            },
+            // Valid non-CRM phone CallRecord (must be included)
+            {
+              _id: new mongoose.Types.ObjectId(),
+              leadId: null,
+              salespersonId: repId,
+              salespersonName: "Madhu",
+              customerPhone: "9876543210",
+              customerPhoneNormalized: "9876543210",
+              callType: "outgoing",
+              callStatus: "not-connected",
+              duration: 0,
+              calledAt: todayCallTime,
+            },
+          ],
+        }),
+      },
+    },
+  };
+
+  const res = createMockRes();
+  await getAnalyticsBySalesperson(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.payload.success, true);
+  assert.equal(res.payload.data.length, 1);
+  assert.equal(res.payload.data[0].date, todayIST);
+  assert.equal(res.payload.data[0].totalCalls, 2);
+  assert.equal(res.payload.data[0].connected, 1);
+  assert.equal(res.payload.data[0].notConnected, 1);
+  assert.equal(res.payload.data[0].talkTime, 45);
 });
