@@ -18,6 +18,7 @@ const telecallerAnalyticsSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    appliedCallEventIds: { type: [String], default: undefined, select: false },
     totalCalls: { type: Number, default: 0 },
     talkTime: { type: Number, default: 0 }, // in seconds
     incoming: { type: Number, default: 0 },

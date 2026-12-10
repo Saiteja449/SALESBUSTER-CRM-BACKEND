@@ -13,6 +13,147 @@ const canQueryModel = (model) => {
   return true;
 };
 
+export const isAndroidCallEvent = (eventId) =>
+  typeof eventId === "string" && /^android:[a-f0-9-]{36}:\d+$/.test(eventId);
+
+export const getCallLeadKey = (organizationId, phone) => {
+  const number = String(phone || "").replace(/\D/g, "").slice(-10);
+  return number.length >= 7 ? `${organizationId || "tenant"}:${number}` : undefined;
+};
+
+export const createCallLead = async (LeadModel, data, organizationId) => {
+  const callLeadKey = getCallLeadKey(organizationId, data.phone);
+  if (!callLeadKey) return { lead: await LeadModel.create(data), created: true };
+  await LeadModel.init?.();
+  try {
+    return { lead: await LeadModel.create({ ...data, callLeadKey }), created: true };
+  } catch (error) {
+    if (error.code !== 11000 || !error.keyPattern?.callLeadKey) throw error;
+    const lead = await LeadModel.findOne({ callLeadKey });
+    if (!lead) throw error;
+    return { lead, created: false };
+  }
+};
+
+export const recordAndroidCall = async ({
+  CallRecordModel, LeadModel, AnalyticsModel, organizationId, callEventId,
+  leadId, salespersonId, salespersonName, customerPhone, customerName,
+  callType, callStatus, duration, calledAt, recordingObj, receivedSimNumber,
+}) => {
+  const scopedId = `${organizationId || "tenant"}:${callEventId}`;
+  const filter = { callEventId: scopedId };
+  const occurredAt = new Date(/^\d+$/.test(String(calledAt)) ? Number(calledAt) : calledAt);
+  const seconds = Math.max(0, Number.parseInt(duration, 10) || 0);
+  if (!isAndroidCallEvent(callEventId) || !salespersonId ||
+      calledAt == null || Number.isNaN(occurredAt.getTime()) ||
+      !["incoming", "outgoing", "missed"].includes(callType) ||
+      !["connected", "not-connected", "missed", "rejected"].includes(callStatus)) {
+    const error = new Error("A valid call ID, salesperson, timestamp, direction and status are required.");
+    error.status = 400;
+    throw error;
+  }
+
+  const ownsCall = (record) => {
+    if (String(record.salespersonId) === String(salespersonId)) return;
+    const error = new Error("This call belongs to a different salesperson.");
+    error.status = 409;
+    throw error;
+  };
+
+  const phone = String(customerPhone || "Unknown").trim() || "Unknown";
+  const initial = {
+    organizationId: organizationId || undefined,
+    leadId: leadId || null,
+    salespersonId,
+    salespersonName,
+    customerPhone: phone,
+    customerPhoneNormalized: phone.replace(/\D/g, "").slice(-10),
+    customerName: customerName || "",
+    calledAt: occurredAt,
+    callType,
+    callStatus,
+    duration: seconds,
+    receivedSimNumber: receivedSimNumber || "",
+  };
+
+  await CallRecordModel.init?.();
+  let call;
+  try {
+    call = await CallRecordModel.findOneAndUpdate(filter, { $setOnInsert: initial }, {
+      upsert: true, returnDocument: "after", runValidators: true,
+    });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    call = await CallRecordModel.findOne(filter);
+    if (!call) throw error;
+  }
+  ownsCall(call);
+
+  if (recordingObj) {
+    const accepted = await CallRecordModel.findOneAndUpdate({ ...filter, recordingId: null }, {
+      $set: {
+        recordingId: recordingObj._id,
+        recordingUrl: recordingObj.url,
+        recordingName: recordingObj.name,
+      },
+    }, { returnDocument: "after" });
+    call = accepted || await CallRecordModel.findOne(filter);
+  }
+
+  const attachment = call.recordingId && {
+    ...recordingObj,
+    _id: call.recordingId,
+    url: call.recordingUrl,
+    name: call.recordingName,
+    duration: call.duration,
+    salespersonId,
+    salespersonName,
+    analysisStatus: recordingObj?.analysisStatus || "paused",
+  };
+  const lead = await recordLeadCallAtomic({
+    LeadModel,
+    leadId: call.leadId || leadId,
+    phone: call.customerPhone,
+    salespersonId,
+    salespersonName,
+    callEventId: scopedId,
+    callType: call.callType,
+    status: call.callStatus,
+    duration: call.duration,
+    calledAt: call.calledAt,
+    recordingObj: attachment || null,
+  });
+
+  if (lead && !call.leadId) {
+    await CallRecordModel.updateOne({ ...filter, leadId: null }, { $set: {
+      leadId: lead._id,
+      customerName: lead.name || "",
+    } });
+  }
+  // Keep the existing daily reports current. The ID and the counters are
+  // written together so a timeout or concurrent retry cannot count twice.
+  const dailyKey = { salespersonId, date: getISTDateString(call.calledAt) };
+  await AnalyticsModel.init?.();
+  try {
+    await AnalyticsModel.updateOne(dailyKey, { $setOnInsert: { salesperson: salespersonName } }, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+  }
+  const increments = { totalCalls: 1, talkTime: call.duration };
+  increments[call.callType === "outgoing" ? "outgoing" : "incoming"] = 1;
+  const statusKey = call.callStatus === "not-connected" ? "notConnected" : call.callStatus;
+  increments[statusKey] = 1;
+  const analytics = await AnalyticsModel.findOneAndUpdate({
+    ...dailyKey, appliedCallEventIds: { $ne: scopedId },
+  }, {
+    $addToSet: { appliedCallEventIds: scopedId },
+    $inc: increments,
+    $max: { longestCall: call.duration },
+  }, { returnDocument: "after" });
+
+  return { callRecord: call, updatedLead: lead, updatedAnalytics: analytics || await AnalyticsModel.findOne(dailyKey) };
+};
+
 /**
  * Idempotently records a call event (including missed calls) across:
  * 1. CallRecord collection (independent single source of truth for all call events)

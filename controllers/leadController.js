@@ -22,7 +22,7 @@ import { decryptApiKey } from "../utils/encryption.js";
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import CallRecord from "../models/CallRecord.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
-import { recordCallEvent } from "../services/callEventService.js";
+import { createCallLead, isAndroidCallEvent, recordAndroidCall, recordCallEvent } from "../services/callEventService.js";
 import { getISTDateString } from "../ai/assistant/dateUtils.js";
 
 const syncRecordingCallToAnalytics = async ({
@@ -690,6 +690,7 @@ export const createLead = async (req, res) => {
     }
 
     const leadData = req.body || {};
+    delete leadData.callLeadKey;
 
     // Normalize service and services input
     const { service: normService, services: normServices } = normalizeServiceInput(
@@ -725,6 +726,7 @@ export const createLead = async (req, res) => {
       if (cleanDigits) orConditions.push({ phone: cleanDigits });
       if (normalizedPhone) orConditions.push({ phone: normalizedPhone });
       if (last10Digits.length >= 7) {
+        orConditions.push({ phoneNormalized: last10Digits });
         orConditions.push({ phone: new RegExp(last10Digits + "$") });
       }
       if (
@@ -858,7 +860,14 @@ export const createLead = async (req, res) => {
 
     // Save lead document
     console.log("[createLead] [Step 8] Saving new lead to database...");
-    const lead = await LeadModel.create(leadData);
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const saved = leadData.source === "Call"
+      ? await createCallLead(LeadModel, leadData, organizationId)
+      : { lead: await LeadModel.create(leadData), created: true };
+    const { lead } = saved;
+    if (!saved.created) {
+      return res.status(409).json({ success: false, message: "A lead already exists for this phone number." });
+    }
     console.log(`[createLead] [Step 8] Lead saved successfully. ID: ${lead._id}, Name: "${lead.name}", Status: "${lead.status}"`);
 
     // AI Audio analysis trigger
@@ -1577,16 +1586,18 @@ export const analyzeRecording = async (req, res) => {
  */
 export const uploadRecordingForLead = async (req, res) => {
   try {
-    const { LeadModel } = getModels(req);
+    const { LeadModel, CallRecordModel, AnalyticsModel } = getModels(req);
     const { id } = req.params;
 
+    const androidCall = isAndroidCallEvent(req.body.callEventId);
+    const unlinkedUpload = androidCall && id === "unlinked";
     let lead = null;
     if (id && mongoose.Types.ObjectId.isValid(id)) {
       lead = await LeadModel.findById(id);
     }
 
     // Fallback: If id is a temp ID (e.g. temp-...) or invalid, try finding by phone from req.body or filename
-    if (!lead && req.body?.phone) {
+    if (!unlinkedUpload && !lead && req.body?.phone) {
       const cleanPhone = String(req.body.phone).replace(/\D/g, "");
       const phoneSuffix = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cleanPhone;
       if (phoneSuffix.length >= 7) {
@@ -1594,7 +1605,7 @@ export const uploadRecordingForLead = async (req, res) => {
       }
     }
 
-    if (!lead && req.file?.originalname) {
+    if (!unlinkedUpload && !lead && req.file?.originalname) {
       const fileDigits = req.file.originalname.replace(/\D/g, "");
       if (fileDigits.length >= 10) {
         const potentialPhone = fileDigits.slice(-10);
@@ -1602,7 +1613,7 @@ export const uploadRecordingForLead = async (req, res) => {
       }
     }
 
-    if (!lead) {
+    if (!lead && !unlinkedUpload) {
       return res.status(404).json({
         success: false,
         message: "Lead not found",
@@ -1610,7 +1621,7 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     // If lead is unassigned and sales person uploads recording, auto-assign to them
-    if (req.user?.role === "sales person" && (!lead.assignedTo || lead.assignedTo === "Unassigned")) {
+    if (lead && req.user?.role === "sales person" && (!lead.assignedTo || lead.assignedTo === "Unassigned")) {
       lead.assignedTo = (req.user._id || req.user.id).toString();
       await lead.save();
     }
@@ -1647,7 +1658,7 @@ export const uploadRecordingForLead = async (req, res) => {
       uploadedAt: new Date(),
     };
 
-    const prevCallCount = lead.callCount || 0;
+    const prevCallCount = lead?.callCount || 0;
     const callTimestamp = req.body.callTimestamp
       ? new Date(req.body.callTimestamp)
       : req.body.startTimestamp
@@ -1655,22 +1666,34 @@ export const uploadRecordingForLead = async (req, res) => {
       : new Date();
 
     // Atomically increment callCount, increment repCallCounts, update lastCallAt, and push recording
-    const updatedLead = await recordLeadCallAtomic({
-      LeadModel,
-      leadId: lead._id,
-      salespersonId: uploaderId,
-      salespersonName: uploaderName,
-      callEventId: req.body.callEventId || req.body.eventId || null,
-      recordingObj,
-      duration: recordingObj.duration || 0,
-      calledAt: callTimestamp,
-    });
+    let androidResult;
+    let updatedLead;
+    if (androidCall) {
+      androidResult = await recordAndroidCall({
+        LeadModel, CallRecordModel, AnalyticsModel,
+        organizationId: req.organization?._id || req.user?.organizationId,
+        callEventId: req.body.callEventId, leadId: lead?._id,
+        customerPhone: lead?.phone || req.body.phone, customerName: lead?.name,
+        salespersonId: uploaderId, salespersonName: uploaderName,
+        callType: req.body.callType, callStatus: req.body.status,
+        duration: recordingObj.duration, calledAt: req.body.callTimestamp,
+        recordingObj,
+      });
+      updatedLead = androidResult.updatedLead;
+    } else {
+      updatedLead = await recordLeadCallAtomic({
+        LeadModel, leadId: lead._id,
+        salespersonId: uploaderId, salespersonName: uploaderName,
+        callEventId: req.body.callEventId || req.body.eventId || null,
+        recordingObj, duration: recordingObj.duration, calledAt: callTimestamp,
+      });
+    }
 
-    if (!updatedLead) {
+    if (!updatedLead && !androidCall) {
       return res.status(404).json({ success: false, message: "Lead not found" });
     }
 
-    if ((updatedLead.callCount || 0) > prevCallCount) {
+    if (!androidCall && (updatedLead.callCount || 0) > prevCallCount) {
       const { AnalyticsModel } = getModels(req);
       await syncRecordingCallToAnalytics({
         AnalyticsModel,
@@ -1681,14 +1704,22 @@ export const uploadRecordingForLead = async (req, res) => {
       });
     }
 
-    const newRecording =
-      (updatedLead.recordings && updatedLead.recordings.find(
-        (r) => r._id && r._id.toString() === recordingObj._id.toString()
-      )) ||
-      (updatedLead.recordings && updatedLead.recordings[updatedLead.recordings.length - 1]) ||
-      recordingObj;
+    const canonical = androidResult?.callRecord;
+    const savedUpload = updatedLead?.recordings?.find((r) => String(r._id) === String(recordingObj._id));
+    const newRecording = savedUpload || (canonical
+      ? updatedLead?.recordings?.find((r) => r.callEventId === canonical.callEventId) || {
+          _id: canonical.recordingId,
+          callEventId: canonical.callEventId,
+          name: canonical.recordingName,
+          url: canonical.recordingUrl,
+          duration: canonical.duration,
+        }
+      : updatedLead?.recordings?.at(-1) || recordingObj);
+    if (canonical && String(canonical.recordingId) !== String(recordingObj._id)) {
+      await fs.promises.unlink(req.file.path).catch(() => {});
+    }
 
-    if (ENABLE_AI_AUDIO_ANALYSIS && newRecording) {
+    if (ENABLE_AI_AUDIO_ANALYSIS && (androidCall ? savedUpload : newRecording)) {
       const orgApiKey = decryptApiKey(req.organization?.aiSettings?.geminiApiKey);
       const orgId = req.organization?._id || req.user?.organizationId;
       triggerAudioAnalysis(
@@ -1705,7 +1736,7 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     const io = getIO();
-    if (io) {
+    if (io && updatedLead) {
       const orgId = req.organization?._id || req.user?.organizationId;
       const payload = {
         leadId: updatedLead._id.toString(),
@@ -1733,7 +1764,7 @@ export const uploadRecordingForLead = async (req, res) => {
     });
   } catch (error) {
     console.error("[UploadRecording] Error:", error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 };
 
@@ -2062,7 +2093,8 @@ export const handleMissedCall = async (req, res) => {
       });
     }
 
-    if (!number || !String(number).trim()) {
+    const androidCall = isAndroidCallEvent(req.body.callEventId);
+    if (!androidCall && (!number || !String(number).trim())) {
       return res.status(400).json({
         success: false,
         message: "Received SIM phone number ('number') is required.",
@@ -2096,7 +2128,7 @@ export const handleMissedCall = async (req, res) => {
     }
 
     // Clean and normalize received SIM number
-    const cleanReceived = String(number).replace(/\D/g, "");
+    const cleanReceived = String(number || "").replace(/\D/g, "");
     const receivedLast10 =
       cleanReceived.length >= 10 ? cleanReceived.slice(-10) : cleanReceived;
 
@@ -2107,6 +2139,7 @@ export const handleMissedCall = async (req, res) => {
     if (cleanDigits && !cleanDigits.startsWith("+")) orConditions.push({ phone: `+${cleanDigits}` });
     if (normalizedPhone) orConditions.push({ phone: normalizedPhone });
     if (last10Digits.length >= 7) {
+      orConditions.push({ phoneNormalized: last10Digits });
       orConditions.push({ phone: new RegExp(last10Digits + "$") });
     }
 
@@ -2295,14 +2328,16 @@ export const handleMissedCall = async (req, res) => {
       }
 
       const missedNote = `[Missed Call] Received on ${missedTime.toLocaleDateString()} at ${timeFormatted}.`;
-      lead.notes = lead.notes ? `${missedNote}\n${lead.notes}` : missedNote;
+      if (!androidCall || !String(lead.notes || "").includes(missedNote)) {
+        lead.notes = lead.notes ? `${missedNote}\n${lead.notes}` : missedNote;
+      }
       await lead.save();
     } else {
       // New Lead: Create fresh lead directly into Missed Calls
       isNewLead = true;
       if (!callerName) callerName = `Caller ${last10Digits.slice(-4)}`;
 
-      lead = await LeadModel.create({
+      const savedLead = await createCallLead(LeadModel, {
         name: callerName,
         phone: rawPhone.startsWith("+") ? rawPhone : `+91${last10Digits}`,
         source: "Call",
@@ -2315,52 +2350,46 @@ export const handleMissedCall = async (req, res) => {
         assignedTo: assignedUserId || "Unassigned",
         joinedAt: missedTime,
         notes: `New lead created from missed call received on ${missedTime.toLocaleDateString()} at ${timeFormatted}.`,
-      });
+      }, orgId);
+      lead = savedLead.lead;
+      isNewLead = savedLead.created;
     }
 
-    // Upsert Followup record in Followup collection for reference
-    try {
-      await FollowupModel.create({
-        leadId: lead._id,
-        leadName: lead.name,
-        type: "Call",
-        date: todayStr,
-        time: followupTimeFormatted,
-        priority: "High",
-        notes: `Missed call received at ${timeFormatted}.`,
-        author: resolvedRepName || (isRepUser ? req.user?.name : "Mobile App") || "Mobile App",
-        done: false,
-      });
-    } catch (fErr) {
-      console.warn("[Missed Call] Note creating Followup entry:", fErr.message);
-    }
+    const callPayload = {
+      CallRecordModel, LeadModel, AnalyticsModel,
+      organizationId: orgId, callEventId: req.body.callEventId || req.body.eventId || null,
+      leadId: lead._id, salespersonId: assignedUserId, salespersonName: effectiveRepName,
+      customerName: callerName, customerPhone: rawPhone, callType: "missed",
+      callStatus: "missed", duration: durationSeconds, calledAt: missedTime,
+      source: req.body.source || "Call", receivedSimNumber: number,
+    };
+    const callEventResult = androidCall
+      ? await recordAndroidCall(callPayload)
+      : await recordCallEvent(callPayload);
+    if (callEventResult.updatedLead) lead = callEventResult.updatedLead;
 
-    // Record individual call event idempotently across CallRecord, Lead.callHistory, and TelecallerAnalytics
-    let callEventResult = null;
-    try {
-      callEventResult = await recordCallEvent({
-        CallRecordModel,
-        LeadModel,
-        AnalyticsModel,
-        organizationId: orgId,
-        callEventId: req.body.callEventId || req.body.eventId || null,
-        leadId: lead?._id,
-        salespersonId: assignedUserId,
-        salespersonName: effectiveRepName,
-        customerName: callerName,
-        customerPhone: rawPhone,
-        callType: "missed",
-        callStatus: "missed",
-        duration: durationSeconds || 0,
-        calledAt: missedTime,
-        source: req.body.source || "Call",
-        receivedSimNumber: number,
-      });
-      if (callEventResult?.updatedLead) {
-        lead = callEventResult.updatedLead;
+    const followup = {
+      leadId: lead._id, leadName: lead.name, type: "Call", date: todayStr,
+      time: followupTimeFormatted, priority: "High", notes: `Missed call received at ${timeFormatted}.`,
+      author: resolvedRepName || (isRepUser ? req.user?.name : "Mobile App") || "Mobile App", done: false,
+    };
+    let createdFollowup = true;
+    if (androidCall) {
+      const callFollowupKey = callEventResult.callRecord.callEventId;
+      try {
+        await FollowupModel.init?.();
+        const result = await FollowupModel.updateOne({ callFollowupKey }, { $setOnInsert: followup }, { upsert: true });
+        createdFollowup = result.upsertedCount === 1;
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        createdFollowup = false;
       }
-    } catch (callEvtErr) {
-      console.error("[Missed Call] Error recording call event:", callEvtErr);
+    } else {
+      try {
+        await FollowupModel.create(followup);
+      } catch (error) {
+        console.warn("[Missed Call] Note creating Followup entry:", error.message);
+      }
     }
 
     // Broadcast lead update via Socket.IO
@@ -2379,7 +2408,7 @@ export const handleMissedCall = async (req, res) => {
     let isSameNumberResult = null;
     let activeConnectedPhoneResult = "";
 
-    if (sendWhatsApp) {
+    if ((!androidCall || createdFollowup) && sendWhatsApp) {
       try {
         // Anti-spam guard: Check if an outgoing WhatsApp message was sent to this lead within the last 5 minutes
         const recentMessage = await MessageModel.findOne({
@@ -2594,7 +2623,7 @@ export const handleMissedCall = async (req, res) => {
     });
   } catch (error) {
     console.error("[Missed Call] Error processing missed call:", error);
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
       message: `Failed to process missed call: ${error.message}`,
     });

@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 const followupSchema = new mongoose.Schema(
   {
+    callFollowupKey: { type: String, unique: true, sparse: true, select: false },
     leadId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Lead",

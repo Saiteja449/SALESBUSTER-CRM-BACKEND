@@ -17,6 +17,12 @@ const leadSchema = new mongoose.Schema(
       index: true,
       default: "",
     },
+    callLeadKey: {
+      type: String,
+      unique: true,
+      sparse: true,
+      select: false,
+    },
     email: {
       type: String,
     },

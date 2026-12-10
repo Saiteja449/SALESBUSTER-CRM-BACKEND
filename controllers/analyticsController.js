@@ -1,3 +1,4 @@
+import { isAndroidCallEvent, recordAndroidCall } from "../services/callEventService.js";
 import mongoose from "mongoose";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
 import AILimit from "../models/AILimit.js";
@@ -111,6 +112,25 @@ export const logCall = async (req, res) => {
     }
 
     const { AnalyticsModel, LeadModel } = getModels(req);
+
+    if (isAndroidCallEvent(callEventId)) {
+      const linkedLead = leadId && mongoose.Types.ObjectId.isValid(leadId)
+        ? await LeadModel.findOne({ _id: leadId, phoneNormalized: normalizePhoneLast10(phone) })
+        : null;
+      const result = await recordAndroidCall({
+        CallRecordModel: getModels(req).CallRecordModel, LeadModel, AnalyticsModel,
+        organizationId: req.organization?._id || req.user?.organizationId,
+        callEventId, salespersonId: req.user?._id || req.user?.id,
+        salespersonName: req.user?.name, customerPhone: phone, leadId: linkedLead?._id,
+        callType, callStatus: status, duration, calledAt: timestamp ?? calledAt,
+      });
+      const lead = result.updatedLead;
+      const orgId = req.organization?._id || req.user?.organizationId;
+      if (lead && orgId) {
+        getIO()?.to(`org_${orgId}`).emit("lead_updated", { leadId: lead._id, lead });
+      }
+      return res.status(200).json({ success: true, data: result.updatedAnalytics, lead });
+    }
 
     // If leadId or phone is provided, atomically update lead call counters first
     let updatedLead = null;
@@ -629,8 +649,9 @@ export const getDashboardSummary = async (req, res) => {
 
       const matchingAnalytics = (todayAnalytics || []).filter(
         (a) =>
-          (a.salespersonId && String(a.salespersonId) === uId) ||
-          (a.salesperson && a.salesperson.trim().toLowerCase() === uName)
+          a.salespersonId
+            ? String(a.salespersonId) === uId
+            : a.salesperson && a.salesperson.trim().toLowerCase() === uName
       );
 
       const convPct = repAssigned > 0 ? Math.round((repWon / repAssigned) * 100) : 0;
@@ -789,8 +810,8 @@ const isWithinDayRange = (dt, dayStartMs, dayEndMs) => {
 
 const matchesRepIdentity = (entry, repIdSet, repNameLower) => {
   if (!entry) return false;
-  if (entry.salespersonId && repIdSet.has(String(entry.salespersonId).trim())) {
-    return true;
+  if (entry.salespersonId && repIdSet.size) {
+    return repIdSet.has(String(entry.salespersonId).trim());
   }
   if (
     repNameLower &&
@@ -807,7 +828,7 @@ const isSameRecordingEntry = (a, b) => {
   const aId = a._id || a.id || a.recordingId;
   const bId = b._id || b.id || b.recordingId;
   if (aId && bId && String(aId) === String(bId)) return true;
-  if (a.callEventId && b.callEventId && String(a.callEventId) === String(b.callEventId)) return true;
+  if (a.callEventId && b.callEventId) return String(a.callEventId) === String(b.callEventId);
 
   const aUrl = a.url || a.recordingUrl;
   const bUrl = b.url || b.recordingUrl;
@@ -869,7 +890,10 @@ const collectSalespersonLeadCallsInRange = async ({
   }
   if (repName) {
     const escaped = repName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    repOrClauses.push({ salespersonName: new RegExp(`^${escaped}$`, "i") });
+    repOrClauses.push({
+      salespersonName: new RegExp(`^${escaped}$`, "i"),
+      ...(repIdSet.size ? { salespersonId: null } : {}),
+    });
   }
 
   const leadGroups = new Map();
@@ -928,9 +952,11 @@ const collectSalespersonLeadCallsInRange = async ({
           matchesRepIdentity(ch, repIdSet, repNameLower)
       );
 
+      const callsById = new Map((lead.callHistory || []).filter(call => call.callEventId)
+        .map(call => [call.callEventId, call]));
       const rangeRecs = (lead.recordings || []).filter(
         (r) =>
-          isWithinDayRange(r.uploadedAt || r.createdAt, rangeStartMs, rangeEndMs) &&
+          isWithinDayRange(callsById.get(r.callEventId)?.calledAt || r.uploadedAt || r.createdAt, rangeStartMs, rangeEndMs) &&
           matchesRepIdentity(r, repIdSet, repNameLower)
       );
 
@@ -1026,24 +1052,28 @@ const collectSalespersonLeadCallsInRange = async ({
     for (const cr of callRecords) {
       const crLeadId = cr.leadId ? String(cr.leadId) : null;
       const crPhoneNorm = cr.customerPhoneNormalized || normalizePhoneLast10(cr.customerPhone);
-      if (!crLeadId && (!crPhoneNorm || crPhoneNorm.length < 7)) {
+      const knownPhone = crPhoneNorm && crPhoneNorm.length >= 7;
+      const androidCall = isAndroidCallEvent(String(cr.callEventId || "").split(":").slice(1).join(":"));
+      if (!crLeadId && !knownPhone && !androidCall) {
         continue;
       }
 
       let existingGroup = crLeadId ? leadGroups.get(crLeadId) : null;
-      if (!existingGroup && crPhoneNorm) {
+      if (!existingGroup && knownPhone) {
         existingGroup = Array.from(leadGroups.values()).find(
           (g) => normalizePhoneLast10(g.leadPhone) === crPhoneNorm
         );
       }
-      const groupKey = existingGroup?.leadId || crLeadId || `phone:${crPhoneNorm}`;
+      const groupKey = existingGroup?.leadId || crLeadId ||
+        (knownPhone ? `phone:${crPhoneNorm}` : `call:${cr.callEventId}`);
 
       if (existingGroup) {
         const crMs = cr.calledAt ? new Date(cr.calledAt).getTime() : 0;
         const isDup = existingGroup.calls.some(
           (c) =>
-            (cr.callEventId && c.callEventId && String(c.callEventId) === String(cr.callEventId)) ||
-            (crMs && c.calledAt && Math.abs(new Date(c.calledAt).getTime() - crMs) <= 5000)
+            cr.callEventId && c.callEventId
+              ? String(c.callEventId) === String(cr.callEventId)
+              : (crMs && c.calledAt && Math.abs(new Date(c.calledAt).getTime() - crMs) <= 5000)
         );
         if (isDup) continue;
       }
