@@ -8,6 +8,11 @@ import {
   syncTelephonyCalls,
 } from "../services/telephony/telephonyService.js";
 import { analyzeCallRecording } from "../services/telephony/callAiAnalysisService.js";
+import {
+  fetchSarvamDeployments,
+  triggerSarvamOutboundCall,
+  handleSarvamWebhook,
+} from "../services/telephony/sarvamVoiceAgentService.js";
 
 function maskSecret(val = "") {
   const s = String(val || "").trim();
@@ -1380,6 +1385,144 @@ export const statusWebhook = async (req, res) => {
       headers: req.headers || {},
     });
     return res.status(result?.status || 200).json({ success: result?.status !== 401, event: "call_report", data: result });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const getSarvamConfig = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const sarvam = cfg?.sarvam || {};
+    return res.status(200).json({
+      success: true,
+      data: {
+        enabled: Boolean(sarvam.enabled),
+        hasApiKey: Boolean(sarvam.apiKey),
+        apiKeyMasked: sarvam.apiKey ? maskSecret(sarvam.apiKey) : "",
+        orgId: sarvam.orgId || "",
+        workspaceId: sarvam.workspaceId || "",
+        appId: sarvam.appId || "",
+        appVersion: Number(sarvam.appVersion) || 1,
+        connectionId: sarvam.connectionId || "",
+        agentPhoneNumber: sarvam.agentPhoneNumber || "",
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const upsertSarvamConfig = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const tenantDbName = req.organization?.tenantDbName || "";
+    const { TelephonyConfig } = getMasterModels();
+    const existing = await TelephonyConfig.findOne({ organizationId }).lean();
+    const body = req.body || {};
+
+    const nextSarvam = {
+      enabled: body.enabled !== undefined ? Boolean(body.enabled) : Boolean(existing?.sarvam?.enabled),
+      apiKey:
+        body.apiKey && !String(body.apiKey).includes("••••")
+          ? String(body.apiKey).trim()
+          : existing?.sarvam?.apiKey || "",
+      orgId: body.orgId !== undefined ? String(body.orgId).trim() : existing?.sarvam?.orgId || "",
+      workspaceId:
+        body.workspaceId !== undefined
+          ? String(body.workspaceId).trim()
+          : existing?.sarvam?.workspaceId || "",
+      appId: body.appId !== undefined ? String(body.appId).trim() : existing?.sarvam?.appId || "",
+      appVersion:
+        body.appVersion !== undefined ? Number(body.appVersion) || 1 : existing?.sarvam?.appVersion || 1,
+      connectionId:
+        body.connectionId !== undefined
+          ? String(body.connectionId).trim()
+          : existing?.sarvam?.connectionId || "",
+      agentPhoneNumber:
+        body.agentPhoneNumber !== undefined
+          ? String(body.agentPhoneNumber).trim()
+          : existing?.sarvam?.agentPhoneNumber || "",
+    };
+
+    if (existing) {
+      await TelephonyConfig.updateOne({ organizationId }, { $set: { sarvam: nextSarvam } });
+    } else {
+      await TelephonyConfig.create({
+        organizationId,
+        tenantDbName: tenantDbName || `tenant_${organizationId}`,
+        virtualNumber: nextSarvam.agentPhoneNumber || "0000000000",
+        enabled: false,
+        sarvam: nextSarvam,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        enabled: nextSarvam.enabled,
+        hasApiKey: Boolean(nextSarvam.apiKey),
+        apiKeyMasked: nextSarvam.apiKey ? maskSecret(nextSarvam.apiKey) : "",
+        orgId: nextSarvam.orgId,
+        workspaceId: nextSarvam.workspaceId,
+        appId: nextSarvam.appId,
+        appVersion: nextSarvam.appVersion,
+        connectionId: nextSarvam.connectionId,
+        agentPhoneNumber: nextSarvam.agentPhoneNumber,
+      },
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to save Sarvam config" });
+  }
+};
+
+export const listSarvamDeployments = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const sarvam = cfg?.sarvam || {};
+    const apiKey = req.query.apiKey && !String(req.query.apiKey).includes("••••")
+      ? String(req.query.apiKey).trim()
+      : sarvam.apiKey;
+    const orgId = String(req.query.orgId || sarvam.orgId || "").trim();
+    const workspaceId = String(req.query.workspaceId || sarvam.workspaceId || "").trim();
+
+    const deployments = await fetchSarvamDeployments({ apiKey, orgId, workspaceId });
+    return res.status(200).json({ success: true, data: deployments });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to fetch Sarvam deployments" });
+  }
+};
+
+export const launchSarvamOutbound = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { leadId = null, customerPhone = "", customerName = "" } = req.body || {};
+    const baseWebhookUrl = `${req.protocol}://${req.get("host")}`;
+    const webhookUrl = `${baseWebhookUrl.replace(/\/$/, "")}/api/telephony/webhooks/sarvam/status`;
+
+    const result = await triggerSarvamOutboundCall({
+      organizationId,
+      tenantModels: req.tenantModels,
+      user: req.user,
+      leadId,
+      customerPhone,
+      customerName,
+      webhookUrl,
+    });
+    return res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Sarvam outbound call failed" });
+  }
+};
+
+export const sarvamStatusWebhook = async (req, res) => {
+  try {
+    const result = await handleSarvamWebhook(req.body || {});
+    return res.status(200).json({ success: true, data: result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

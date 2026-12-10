@@ -1,0 +1,297 @@
+import { getMasterModels, getTenantModels } from "../tenantManager.js";
+import { findLeadByPhone } from "./telephonyService.js";
+
+const SARVAM_APP_AUTHORING_BASE = "https://apps.sarvam.ai/api/app-authoring";
+const SARVAM_OUTBOUNDS_BASE = "https://apps.sarvam.ai/api/outbounds";
+
+function normalizeSarvamPhone(phone = "") {
+  const raw = String(phone || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("+")) return raw;
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
+  if (digits.length >= 11) return `+${digits}`;
+  return raw;
+}
+
+function mapSarvamOutcome(outcome = "") {
+  const s = String(outcome || "").toLowerCase().trim();
+  if (["connected", "completed", "answered", "success"].includes(s)) return "connected";
+  if (["no_answer", "no-answer", "busy", "missed", "unanswered"].includes(s)) return "missed";
+  if (["failed", "error", "cancelled", "rejected"].includes(s)) return "not-connected";
+  return "missed";
+}
+
+function formatSarvamTranscript(transcript) {
+  if (!transcript) return "";
+  if (typeof transcript === "string") return transcript;
+  if (Array.isArray(transcript)) {
+    return transcript
+      .map((t) => {
+        const speaker = t.role || t.speaker || t.sender || "Turn";
+        const text = t.text || t.content || t.message || "";
+        return text ? `${speaker}: ${text}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+export async function fetchSarvamDeployments({ apiKey, orgId, workspaceId }) {
+  const key = String(apiKey || "").trim();
+  const oid = String(orgId || "").trim();
+  const wid = String(workspaceId || "").trim();
+  if (!key || !oid || !wid) {
+    throw new Error("Sarvam API Key, Org ID, and Workspace ID are required.");
+  }
+
+  const url = `${SARVAM_APP_AUTHORING_BASE}/v1/orgs/${encodeURIComponent(oid)}/workspaces/${encodeURIComponent(wid)}/deployments`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      "X-API-Key": key,
+      Accept: "application/json",
+    },
+  });
+
+  const rawText = await res.text().catch(() => "");
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { rawText };
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam API error (${res.status})`
+    );
+  }
+
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.deployments)
+    ? data.deployments
+    : Array.isArray(data?.items)
+    ? data.items
+    : Array.isArray(data?.data)
+    ? data.data
+    : [];
+
+  return list;
+}
+
+export async function triggerSarvamOutboundCall({
+  organizationId,
+  tenantModels,
+  user,
+  leadId = null,
+  customerPhone = "",
+  customerName = "",
+  webhookUrl = "",
+}) {
+  const { TelephonyConfig } = getMasterModels();
+  const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+  const sarvam = cfg?.sarvam || {};
+
+  if (!sarvam.enabled) {
+    throw new Error("Sarvam AI Voice Agent is not enabled for this organization.");
+  }
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !sarvam.appId) {
+    throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
+  }
+  if (!sarvam.connectionId || !sarvam.agentPhoneNumber) {
+    throw new Error("Sarvam Connection ID and Agent Phone Number are required.");
+  }
+
+  const { Lead, CallRecord } = tenantModels;
+  let lead = null;
+  if (leadId) {
+    lead = await Lead.findById(leadId).lean();
+  } else if (customerPhone) {
+    lead = await findLeadByPhone(Lead, customerPhone);
+  }
+
+  const targetPhone = normalizeSarvamPhone(customerPhone || lead?.phone || "");
+  if (!targetPhone || targetPhone.replace(/\D/g, "").length < 10) {
+    throw new Error("Please enter a valid customer phone number.");
+  }
+
+  const url = `${SARVAM_OUTBOUNDS_BASE}/v1/orgs/${encodeURIComponent(
+    sarvam.orgId
+  )}/workspaces/${encodeURIComponent(sarvam.workspaceId)}/outbounds`;
+
+  const body = {
+    app_config: {
+      app_id: String(sarvam.appId).trim(),
+      app_version: Number(sarvam.appVersion) || 1,
+      connection_config: {
+        connection_id: String(sarvam.connectionId).trim(),
+        agent_phone_number: normalizeSarvamPhone(sarvam.agentPhoneNumber),
+      },
+    },
+    user_config: {
+      user_phone_number: targetPhone,
+    },
+    webhook_config: webhookUrl
+      ? {
+          url: webhookUrl,
+          metadata: {
+            orgId: String(organizationId),
+            leadId: lead?._id ? String(lead._id) : "",
+            customerName: customerName || lead?.name || "",
+          },
+        }
+      : null,
+  };
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "X-API-Key": String(sarvam.apiKey).trim(),
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text().catch(() => "");
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { rawText };
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam outbound API error (${res.status})`
+    );
+  }
+
+  const attemptId = String(
+    data?.attempt_id || data?.id || data?.call_id || `sarvam_${Date.now()}`
+  ).trim();
+
+  if (CallRecord) {
+    await CallRecord.findOneAndUpdate(
+      { callEventId: attemptId },
+      {
+        $setOnInsert: {
+          callEventId: attemptId,
+          providerCallId: attemptId,
+          provider: "sarvam",
+          virtualNumber: sarvam.agentPhoneNumber,
+          organizationId,
+          leadId: lead?._id || null,
+          salespersonId: user?._id || user?.id || null,
+          salespersonName: "Sarvam AI Agent",
+          customerName: customerName || lead?.name || "",
+          customerPhone: targetPhone,
+          callType: "outgoing",
+          callStatus: "connected",
+          calledAt: new Date(),
+          source: "SarvamVoiceAgent",
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+  }
+
+  return {
+    attemptId,
+    raw: data,
+  };
+}
+
+export async function handleSarvamWebhook(payload = {}) {
+  const attemptId = String(
+    payload?.attempt_id || payload?.call_id || payload?.id || ""
+  ).trim();
+  const meta = payload?.webhook_config?.metadata || payload?.metadata || {};
+  let orgId = meta?.orgId || "";
+
+  const { TelephonyConfig, Organization } = getMasterModels();
+  let cfg = null;
+  if (orgId) {
+    cfg = await TelephonyConfig.findOne({ organizationId: orgId }).lean();
+  } else if (payload?.app_id || payload?.app_config?.app_id) {
+    const appId = String(payload?.app_id || payload?.app_config?.app_id).trim();
+    cfg = await TelephonyConfig.findOne({ "sarvam.appId": appId }).lean();
+    orgId = cfg?.organizationId ? String(cfg.organizationId) : "";
+  }
+
+  if (!orgId) {
+    return { processed: false, reason: "Organization could not be resolved for Sarvam webhook." };
+  }
+
+  const org = await Organization.findById(orgId).lean();
+  if (!org?.tenantDbName) {
+    return { processed: false, reason: "Tenant database not found." };
+  }
+
+  const tenantModels = await getTenantModels(org.tenantDbName);
+  const { CallRecord, Lead } = tenantModels;
+
+  const callStatus = mapSarvamOutcome(payload?.outcome || payload?.status);
+  const durationSeconds = Number(payload?.duration_seconds || payload?.duration || 0) || 0;
+  const transcriptText = formatSarvamTranscript(payload?.transcript);
+  const variablesSummary =
+    payload?.variables && typeof payload.variables === "object"
+      ? Object.entries(payload.variables)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(" | ")
+      : "";
+
+  const customerPhone =
+    payload?.user_config?.user_phone_number ||
+    payload?.user_phone_number ||
+    payload?.customer_phone ||
+    "";
+
+  let lead = null;
+  if (meta?.leadId) {
+    lead = await Lead.findById(meta.leadId).lean().catch(() => null);
+  } else if (customerPhone) {
+    lead = await findLeadByPhone(Lead, customerPhone);
+  }
+
+  const updateSet = {
+    provider: "sarvam",
+    source: "SarvamVoiceAgent",
+    callStatus,
+    durationSeconds,
+    talkDurationSeconds: durationSeconds,
+    salespersonName: "Sarvam AI Agent",
+  };
+  if (transcriptText) updateSet.notes = transcriptText;
+  if (variablesSummary || transcriptText) {
+    updateSet.aiSummary = variablesSummary || transcriptText.slice(0, 400);
+    updateSet.aiAnalyzedAt = new Date();
+  }
+  if (payload?.recording_url) updateSet.recordingUrl = String(payload.recording_url);
+  if (lead?._id) updateSet.leadId = lead._id;
+  if (meta?.customerName || lead?.name) updateSet.customerName = meta.customerName || lead.name;
+
+  if (attemptId && CallRecord) {
+    await CallRecord.findOneAndUpdate(
+      { callEventId: attemptId },
+      {
+        $set: updateSet,
+        $setOnInsert: {
+          callEventId: attemptId,
+          providerCallId: attemptId,
+          organizationId: orgId,
+          customerPhone: customerPhone || "Unknown",
+          callType: "outgoing",
+          calledAt: new Date(),
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+  }
+
+  return { processed: true, attemptId, callStatus };
+}

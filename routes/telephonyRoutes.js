@@ -37,6 +37,10 @@ import {
   getExecutiveCallPerformance,
   streamCallRecording,
   syncCallerDeskDirectory,
+  getSarvamConfig,
+  upsertSarvamConfig,
+  listSarvamDeployments,
+  launchSarvamOutbound,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -80,5 +84,11 @@ router.get("/notifications", getCallerDeskNotifications);
 router.put("/notifications", updateCallerDeskNotifications);
 router.get("/admin/orgs", adminListTelephonyOrgs);
 router.put("/admin/assign/:orgId", adminAssignVirtualNumber);
+
+// Sarvam AI Voice Agents
+router.get("/sarvam/config", getSarvamConfig);
+router.put("/sarvam/config", upsertSarvamConfig);
+router.get("/sarvam/deployments", listSarvamDeployments);
+router.post("/sarvam/outbound", launchSarvamOutbound);
 
 export default router;

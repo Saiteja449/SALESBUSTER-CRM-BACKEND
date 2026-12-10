@@ -88,6 +88,16 @@ const telephonyConfigSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    sarvam: {
+      enabled: { type: Boolean, default: false },
+      apiKey: { type: String, trim: true, default: "" },
+      orgId: { type: String, trim: true, default: "" },
+      workspaceId: { type: String, trim: true, default: "" },
+      appId: { type: String, trim: true, default: "" },
+      appVersion: { type: Number, default: 1 },
+      connectionId: { type: String, trim: true, default: "" },
+      agentPhoneNumber: { type: String, trim: true, default: "" },
+    },
   },
   { timestamps: true }
 );
