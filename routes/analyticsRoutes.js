@@ -2,6 +2,7 @@ import express from "express";
 import {
   logCall,
   getAnalyticsBySalesperson,
+  getSalespersonDailyLeadCalls,
   getTodayAnalyticsForAll,
   getDashboardSummary,
   getAILimits,
@@ -20,6 +21,7 @@ router.get("/dashboard", getDashboardSummary);
 router.get("/today", getTodayAnalyticsForAll);
 router.get("/ai-limits", getAILimits);
 router.post("/ai-limits/refresh", refreshAILimits);
+router.get("/:salesperson/daily-leads", getSalespersonDailyLeadCalls);
 router.get("/:salesperson", getAnalyticsBySalesperson);
 
 export default router;

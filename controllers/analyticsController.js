@@ -684,3 +684,358 @@ export const refreshAILimits = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+const normalizePhoneLast10 = (phone) => {
+  const digits = String(phone || "").replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
+const isWithinDayRange = (dt, dayStartMs, dayEndMs) => {
+  if (!dt) return false;
+  const ms = new Date(dt).getTime();
+  return !Number.isNaN(ms) && ms >= dayStartMs && ms <= dayEndMs;
+};
+
+const matchesRepIdentity = (entry, repIdSet, repNameLower) => {
+  if (!entry) return false;
+  if (entry.salespersonId && repIdSet.has(String(entry.salespersonId).trim())) {
+    return true;
+  }
+  if (
+    repNameLower &&
+    entry.salespersonName &&
+    String(entry.salespersonName).trim().toLowerCase() === repNameLower
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const isSameRecordingEntry = (a, b) => {
+  if (!a || !b) return false;
+  const aId = a._id || a.id || a.recordingId;
+  const bId = b._id || b.id || b.recordingId;
+  if (aId && bId && String(aId) === String(bId)) return true;
+  if (a.callEventId && b.callEventId && String(a.callEventId) === String(b.callEventId)) return true;
+
+  const aUrl = a.url || a.recordingUrl;
+  const bUrl = b.url || b.recordingUrl;
+  if (aUrl && bUrl && (aUrl === bUrl || aUrl.includes(bUrl) || bUrl.includes(aUrl))) return true;
+
+  const aName = a.name || a.recordingName;
+  const bName = b.name || b.recordingName;
+  if (aName && bName && aName === bName) {
+    if (!a.salespersonId || !b.salespersonId || String(a.salespersonId) === String(b.salespersonId)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// Gets per-lead call counts and recordings for a salesperson on a specific IST date (YYYY-MM-DD)
+export const getSalespersonDailyLeadCalls = async (req, res) => {
+  try {
+    const { salesperson, id, salespersonId } = req.params;
+    const target = id || salespersonId || salesperson;
+    const date = String(req.query.date || "").trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid date query parameter (YYYY-MM-DD) is required.",
+      });
+    }
+
+    // Role check: sales reps can only view their own daily lead calls
+    if (req.user?.role === "sales person") {
+      const repId = (req.user._id || req.user.id).toString();
+      const repName = req.user.name ? req.user.name.toLowerCase() : "";
+      const targetStr = String(target).toLowerCase();
+
+      const isOwn =
+        targetStr === repId.toLowerCase() ||
+        (repName && targetStr === repName);
+
+      if (!isOwn) {
+        return res.status(403).json({
+          success: false,
+          message: "Access forbidden: You can only view your own analytics",
+        });
+      }
+    }
+
+    const dayStart = new Date(`${date}T00:00:00.000+05:30`);
+    const dayEnd = new Date(`${date}T23:59:59.999+05:30`);
+    const dayStartMs = dayStart.getTime();
+    const dayEndMs = dayEnd.getTime();
+
+    const { LeadModel, UserModel, CallRecordModel } = getModels(req);
+
+    // Resolve both ID and name for the salesperson so we match all stored shapes
+    const repIdSet = new Set();
+    let repName = "";
+    const targetStr = String(target || "").trim();
+    if (mongoose.Types.ObjectId.isValid(targetStr)) {
+      repIdSet.add(targetStr);
+      if (canQueryModel(UserModel) && typeof UserModel.findById === "function") {
+        const userDoc = await UserModel.findById(targetStr).select("_id name").lean();
+        if (userDoc?.name) repName = userDoc.name.trim();
+      }
+    } else if (targetStr) {
+      repName = targetStr;
+      if (canQueryModel(UserModel) && typeof UserModel.findOne === "function") {
+        const escaped = targetStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const userDoc = await UserModel.findOne({
+          name: new RegExp(`^${escaped}$`, "i"),
+        })
+          .select("_id name")
+          .lean();
+        if (userDoc?._id) repIdSet.add(String(userDoc._id));
+        if (userDoc?.name) repName = userDoc.name.trim();
+      }
+    }
+
+    const repNameLower = repName ? repName.toLowerCase() : "";
+
+    const repOrClauses = [];
+    for (const rid of repIdSet) {
+      repOrClauses.push({ salespersonId: rid });
+      if (mongoose.Types.ObjectId.isValid(rid)) {
+        repOrClauses.push({ salespersonId: new mongoose.Types.ObjectId(rid) });
+      }
+    }
+    if (repName) {
+      const escaped = repName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      repOrClauses.push({ salespersonName: new RegExp(`^${escaped}$`, "i") });
+    }
+
+    const leadGroups = new Map();
+
+    const getOrCreateGroup = ({ key, leadId, leadName, leadPhone, leadStatus }) => {
+      if (!leadGroups.has(key)) {
+        leadGroups.set(key, {
+          leadId: leadId ? String(leadId) : null,
+          leadName: leadName || leadPhone || "Unknown Lead",
+          leadPhone: leadPhone || "",
+          leadStatus: leadStatus || "New",
+          callsCount: 0,
+          connectedCount: 0,
+          missedCount: 0,
+          totalDuration: 0,
+          lastCalledAt: null,
+          calls: [],
+          recordings: [],
+        });
+      }
+      return leadGroups.get(key);
+    };
+
+    const appendCallToGroup = (group, call) => {
+      group.calls.push(call);
+      group.callsCount += 1;
+      const isConnected = call.status === "connected" || (call.duration || 0) > 0;
+      const isMissed = call.status === "missed" || call.callType === "missed";
+      if (isConnected) group.connectedCount += 1;
+      else if (isMissed) group.missedCount += 1;
+      group.totalDuration += Number(call.duration) || 0;
+      if (
+        call.calledAt &&
+        (!group.lastCalledAt || new Date(call.calledAt) > new Date(group.lastCalledAt))
+      ) {
+        group.lastCalledAt = call.calledAt;
+      }
+    };
+
+    // 1. Query Lead.callHistory & Lead.recordings for this date
+    if (canQueryModel(LeadModel) && typeof LeadModel.find === "function") {
+      const leads = await LeadModel.find({
+        $or: [
+          { "callHistory.calledAt": { $gte: dayStart, $lte: dayEnd } },
+          { "recordings.uploadedAt": { $gte: dayStart, $lte: dayEnd } },
+        ],
+      })
+        .select("_id name phone phoneNormalized status callHistory recordings")
+        .lean();
+
+      for (const lead of leads) {
+        const dayCalls = (lead.callHistory || []).filter(
+          (ch) =>
+            isWithinDayRange(ch.calledAt, dayStartMs, dayEndMs) &&
+            matchesRepIdentity(ch, repIdSet, repNameLower)
+        );
+
+        const dayRecs = (lead.recordings || []).filter(
+          (r) =>
+            isWithinDayRange(r.uploadedAt || r.createdAt, dayStartMs, dayEndMs) &&
+            matchesRepIdentity(r, repIdSet, repNameLower)
+        );
+
+        if (dayCalls.length === 0 && dayRecs.length === 0) continue;
+
+        const group = getOrCreateGroup({
+          key: String(lead._id),
+          leadId: lead._id,
+          leadName: lead.name,
+          leadPhone: lead.phone,
+          leadStatus: lead.status,
+        });
+
+        // Collect deduplicated recordings for this date
+        for (const rec of dayRecs) {
+          if (!group.recordings.some((existing) => isSameRecordingEntry(existing, rec))) {
+            group.recordings.push({
+              _id: rec._id ? String(rec._id) : null,
+              callEventId: rec.callEventId || null,
+              name: rec.name || "Call Recording",
+              url: rec.url || null,
+              duration: Number(rec.duration) || 0,
+              salespersonId: rec.salespersonId ? String(rec.salespersonId) : null,
+              salespersonName: rec.salespersonName || repName || "Sales Representative",
+              uploadedAt: rec.uploadedAt || rec.createdAt || null,
+              analysisStatus: rec.analysisStatus || null,
+            });
+          }
+        }
+
+        // Also include any recording attached directly on a dayCall if missing from lead.recordings
+        for (const ch of dayCalls) {
+          if (ch.recordingUrl || ch.recordingId) {
+            const existingRec = group.recordings.find((r) => isSameRecordingEntry(r, ch));
+            if (!existingRec) {
+              group.recordings.push({
+                _id: ch.recordingId ? String(ch.recordingId) : null,
+                callEventId: ch.callEventId || null,
+                name: ch.recordingName || "Call Recording",
+                url: ch.recordingUrl || null,
+                duration: Number(ch.duration) || 0,
+                salespersonId: ch.salespersonId ? String(ch.salespersonId) : null,
+                salespersonName: ch.salespersonName || repName || "Sales Representative",
+                uploadedAt: ch.calledAt || null,
+                analysisStatus: null,
+              });
+            }
+          }
+
+          const linkedRec = group.recordings.find((r) => isSameRecordingEntry(r, ch)) || null;
+          appendCallToGroup(group, {
+            _id: ch._id ? String(ch._id) : null,
+            callEventId: ch.callEventId || null,
+            callType: ch.callType || "outgoing",
+            status: ch.status || (ch.duration > 0 ? "connected" : "not-connected"),
+            duration: Number(ch.duration) || 0,
+            calledAt: ch.calledAt || null,
+            recordingUrl: linkedRec?.url || ch.recordingUrl || null,
+            recordingName: linkedRec?.name || ch.recordingName || null,
+            recordingId: linkedRec?._id || (ch.recordingId ? String(ch.recordingId) : null),
+          });
+        }
+
+        // If any standalone recording on this date wasn't linked to a callHistory entry, add it as a call
+        for (const rec of group.recordings) {
+          const alreadyInCalls = group.calls.some((c) => isSameRecordingEntry(rec, c));
+          if (!alreadyInCalls) {
+            appendCallToGroup(group, {
+              _id: rec._id,
+              callEventId: rec.callEventId || null,
+              callType: "outgoing",
+              status: "connected",
+              duration: rec.duration || 0,
+              calledAt: rec.uploadedAt || null,
+              recordingUrl: rec.url || null,
+              recordingName: rec.name || null,
+              recordingId: rec._id || null,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Merge any unlinked CallRecord entries for this rep & date
+    if (
+      repOrClauses.length > 0 &&
+      canQueryModel(CallRecordModel) &&
+      typeof CallRecordModel.find === "function"
+    ) {
+      const callRecords = await CallRecordModel.find({
+        calledAt: { $gte: dayStart, $lte: dayEnd },
+        $or: repOrClauses,
+      }).lean();
+
+      for (const cr of callRecords) {
+        const crLeadId = cr.leadId ? String(cr.leadId) : null;
+        const crPhoneNorm = cr.customerPhoneNormalized || normalizePhoneLast10(cr.customerPhone);
+        const groupKey = crLeadId || (crPhoneNorm ? `phone:${crPhoneNorm}` : `cr:${cr._id}`);
+
+        const existingGroup = leadGroups.get(groupKey);
+        if (existingGroup) {
+          const crMs = cr.calledAt ? new Date(cr.calledAt).getTime() : 0;
+          const isDup = existingGroup.calls.some(
+            (c) =>
+              (cr.callEventId && c.callEventId && String(c.callEventId) === String(cr.callEventId)) ||
+              (crMs && c.calledAt && Math.abs(new Date(c.calledAt).getTime() - crMs) <= 5000)
+          );
+          if (isDup) continue;
+        }
+
+        const group = getOrCreateGroup({
+          key: groupKey,
+          leadId: crLeadId,
+          leadName: cr.customerName || cr.customerPhone || "Unknown Caller",
+          leadPhone: cr.customerPhone || "",
+          leadStatus: cr.callStatus === "missed" ? "Missed Call" : "New",
+        });
+
+        if (cr.recordingUrl && !group.recordings.some((r) => isSameRecordingEntry(r, cr))) {
+          group.recordings.push({
+            _id: cr.recordingId ? String(cr.recordingId) : null,
+            callEventId: cr.callEventId || null,
+            name: cr.recordingName || "Call Recording",
+            url: cr.recordingUrl,
+            duration: Number(cr.duration) || 0,
+            salespersonId: cr.salespersonId ? String(cr.salespersonId) : null,
+            salespersonName: cr.salespersonName || repName || "Sales Representative",
+            uploadedAt: cr.calledAt || null,
+            analysisStatus: null,
+          });
+        }
+
+        appendCallToGroup(group, {
+          _id: cr._id ? String(cr._id) : null,
+          callEventId: cr.callEventId || null,
+          callType: cr.callType || "outgoing",
+          status: cr.callStatus || "connected",
+          duration: Number(cr.duration) || 0,
+          calledAt: cr.calledAt || null,
+          recordingUrl: cr.recordingUrl || null,
+          recordingName: cr.recordingName || null,
+          recordingId: cr.recordingId ? String(cr.recordingId) : null,
+        });
+      }
+    }
+
+    const result = Array.from(leadGroups.values())
+      .map((g) => ({
+        ...g,
+        calls: g.calls.sort((a, b) => new Date(b.calledAt || 0) - new Date(a.calledAt || 0)),
+        recordings: g.recordings.sort(
+          (a, b) => new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0)
+        ),
+      }))
+      .sort((a, b) => new Date(b.lastCalledAt || 0) - new Date(a.lastCalledAt || 0));
+
+    const totalCalls = result.reduce((sum, item) => sum + item.callsCount, 0);
+    const totalRecordings = result.reduce((sum, item) => sum + item.recordings.length, 0);
+
+    res.status(200).json({
+      success: true,
+      date,
+      totalLeads: result.length,
+      totalCalls,
+      totalRecordings,
+      data: result,
+    });
+  } catch (error) {
+    console.error("[getSalespersonDailyLeadCalls] Error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

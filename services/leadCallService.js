@@ -138,11 +138,8 @@ export const recordLeadCallAtomic = async ({
       if (cleanCallEventId && !recordingObj.callEventId) {
         recordingObj.callEventId = cleanCallEventId;
       }
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = recordingObj.url || null;
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = recordingObj.name || null;
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = recordingObj._id || null;
 
-      const alreadyHasRecording = (lead.recordings || []).some(
+      const existingRecording = (lead.recordings || []).find(
         (r) =>
           (recordingObj._id && r._id && String(r._id) === String(recordingObj._id)) ||
           (recordingObj.url && r.url === recordingObj.url) ||
@@ -150,7 +147,21 @@ export const recordLeadCallAtomic = async ({
           (cleanCallEventId && r.callEventId && String(r.callEventId) === cleanCallEventId)
       );
 
-      if (!alreadyHasRecording) {
+      if (existingRecording) {
+        const matchedEntry = history[matchedCallIndex];
+        if (existingRecording.url && matchedEntry.recordingUrl !== existingRecording.url) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = existingRecording.url;
+        }
+        if (existingRecording.name && matchedEntry.recordingName !== existingRecording.name) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = existingRecording.name;
+        }
+        if (existingRecording._id && String(matchedEntry.recordingId || "") !== String(existingRecording._id)) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = existingRecording._id;
+        }
+      } else {
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = recordingObj.url || null;
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = recordingObj.name || null;
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = recordingObj._id || null;
         updateOps.$push = { recordings: recordingObj };
       }
     }
@@ -285,14 +296,26 @@ export const recordLeadCallAtomic = async ({
       const mergeSet = {};
       const mergeUpdate = { $set: mergeSet };
       if (recordingObj) {
-        mergeSet[`callHistory.${duplicateIndex}.recordingUrl`] = recordingObj.url || null;
-        mergeSet[`callHistory.${duplicateIndex}.recordingName`] = recordingObj.name || null;
-        mergeSet[`callHistory.${duplicateIndex}.recordingId`] = recordingObj._id || null;
-        const hasRecording = (latestLead.recordings || []).some(
-          (item) => item.callEventId === cleanCallEventId ||
-            (recordingObj.url && item.url === recordingObj.url)
+        const existingRecording = (latestLead.recordings || []).find(
+          (item) =>
+            (cleanCallEventId && item.callEventId === cleanCallEventId) ||
+            (recordingObj.url && item.url === recordingObj.url) ||
+            (recordingObj.name && item.name === recordingObj.name)
         );
-        if (!hasRecording) {
+        if (existingRecording) {
+          if (existingRecording.url && duplicate.recordingUrl !== existingRecording.url) {
+            mergeSet[`callHistory.${duplicateIndex}.recordingUrl`] = existingRecording.url;
+          }
+          if (existingRecording.name && duplicate.recordingName !== existingRecording.name) {
+            mergeSet[`callHistory.${duplicateIndex}.recordingName`] = existingRecording.name;
+          }
+          if (existingRecording._id && String(duplicate.recordingId || "") !== String(existingRecording._id)) {
+            mergeSet[`callHistory.${duplicateIndex}.recordingId`] = existingRecording._id;
+          }
+        } else {
+          mergeSet[`callHistory.${duplicateIndex}.recordingUrl`] = recordingObj.url || null;
+          mergeSet[`callHistory.${duplicateIndex}.recordingName`] = recordingObj.name || null;
+          mergeSet[`callHistory.${duplicateIndex}.recordingId`] = recordingObj._id || null;
           recordingObj.callEventId = cleanCallEventId;
           mergeUpdate.$push = { recordings: recordingObj };
         }
