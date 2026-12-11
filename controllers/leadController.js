@@ -465,6 +465,23 @@ export const getPaginatedLeads = async (req, res) => {
           q.status = { $regex: new RegExp("^not attended$", "i") };
         } else if (tab === "NotResponding") {
           q.status = { $regex: new RegExp("^not responding$", "i") };
+        } else if (tab === "PriceIssue") {
+          q.status = { $regex: new RegExp("^price issue$", "i") };
+        } else if (tab === "NotInterested") {
+          q.status = { $regex: new RegExp("^not interested$", "i") };
+        } else if (tab === "FutureLeads") {
+          q.status = { $regex: new RegExp("^future leads$", "i") };
+        } else if (tab === "DND") {
+          q.status = { $regex: new RegExp("^dnd$", "i") };
+        } else if (tab === "Others") {
+          q.status = {
+            $in: [
+              new RegExp("^price issue$", "i"),
+              new RegExp("^not interested$", "i"),
+              new RegExp("^future leads$", "i"),
+              new RegExp("^dnd$", "i"),
+            ],
+          };
         } else if (tab === "MissedCalls") {
           q.status = { $regex: new RegExp("^missed call$", "i") };
         }
@@ -601,6 +618,53 @@ export const getPaginatedLeads = async (req, res) => {
             },
             { $count: "count" },
           ],
+          PriceIssue: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^price issue$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          NotInterested: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^not interested$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          FutureLeads: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^future leads$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          DND: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^dnd$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          Others: [
+            {
+              $match: {
+                status: {
+                  $in: [
+                    new RegExp("^price issue$", "i"),
+                    new RegExp("^not interested$", "i"),
+                    new RegExp("^future leads$", "i"),
+                    new RegExp("^dnd$", "i"),
+                  ],
+                },
+              },
+            },
+            { $count: "count" },
+          ],
           MissedCalls: [
             {
               $match: {
@@ -625,6 +689,11 @@ export const getPaginatedLeads = async (req, res) => {
       NotAttended: leadResults.NotAttended?.[0]?.count || 0,
       NotResponding: leadResults.NotResponding?.[0]?.count || 0,
       Lost: leadResults.Lost?.[0]?.count || 0,
+      PriceIssue: leadResults.PriceIssue?.[0]?.count || 0,
+      NotInterested: leadResults.NotInterested?.[0]?.count || 0,
+      FutureLeads: leadResults.FutureLeads?.[0]?.count || 0,
+      DND: leadResults.DND?.[0]?.count || 0,
+      Others: leadResults.Others?.[0]?.count || 0,
       MissedCalls: leadResults.MissedCalls?.[0]?.count || 0,
     };
 
@@ -1392,6 +1461,12 @@ export const updateStatusByWebhook = async (req, res) => {
       "notresponding": "Not Responding",
       "price issue": "Price Issue",
       "price_issue": "Price Issue",
+      "future leads": "Future Leads",
+      "future_leads": "Future Leads",
+      "futureleads": "Future Leads",
+      "dnd": "DND",
+      "do not disturb": "DND",
+      "do_not_disturb": "DND",
       "converted": "Converted",
     };
 
@@ -1402,7 +1477,7 @@ export const updateStatusByWebhook = async (req, res) => {
       return res.status(400).json({
         success: false,
         message:
-          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Not Responding", "Price Issue", "Converted".',
+          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Not Responding", "Price Issue", "Future Leads", "DND", "Converted".',
       });
     }
 

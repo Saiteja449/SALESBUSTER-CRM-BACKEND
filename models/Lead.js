@@ -77,6 +77,8 @@ const leadSchema = new mongoose.Schema(
         "Not Attended",
         "Not Responding",
         "Price Issue",
+        "Future Leads",
+        "DND",
         "Converted",
       ],
       default: "New",

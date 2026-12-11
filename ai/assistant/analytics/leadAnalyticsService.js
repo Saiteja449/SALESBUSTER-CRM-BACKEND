@@ -154,7 +154,7 @@ export const searchLeadsAdvanced = async ({
     const sTrim = status.trim();
     if (sTrim.toLowerCase() === "lost") {
       queryConditions.push({
-        status: { $in: ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "Lost", "lost"] },
+        status: { $in: ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "DND", "Lost", "lost"] },
       });
     } else {
       queryConditions.push({ status: new RegExp(`^${escapeRegex(sTrim)}$`, "i") });

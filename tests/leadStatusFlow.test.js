@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 import Lead from "../models/Lead.js";
 import { expireNewLeadsToNotAttendedForTenant } from "../services/leadStatusScheduler.js";
 
-test("Lead model accepts 'Not Attended' and 'Not Responding' statuses", () => {
+test("Lead model accepts 'Not Attended', 'Not Responding', 'Future Leads', and 'DND' statuses", () => {
   const enumValues = Lead.schema.path("status").enumValues;
   assert.ok(enumValues.includes("Not Attended"));
   assert.ok(enumValues.includes("Not Responding"));
+  assert.ok(enumValues.includes("Future Leads"));
+  assert.ok(enumValues.includes("DND"));
 
-  const doc = new Lead({ phone: "+919876543210", status: "Not Responding" });
-  const err = doc.validateSync();
-  assert.equal(err, undefined);
+  for (const st of ["Not Responding", "Future Leads", "DND"]) {
+    const doc = new Lead({ phone: "+919876543210", status: st });
+    const err = doc.validateSync();
+    assert.equal(err, undefined);
+  }
 });
 
 test("expireNewLeadsToNotAttendedForTenant moves 24h+ New leads to Not Attended and skips Old Leads", async () => {
