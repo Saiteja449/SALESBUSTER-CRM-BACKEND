@@ -18,6 +18,33 @@ const generateToken = (payload) => {
   });
 };
 
+export const getAccessSummary = async (req, res) => {
+  const org = req.organization;
+  if (!org) {
+    return res.status(200).json({ success: true, organization: null });
+  }
+  return res.status(200).json({
+    success: true,
+    organization: {
+      addons: org.addons || {},
+      addonEntitlements: Array.isArray(org.addonEntitlements)
+        ? org.addonEntitlements.map((entitlement) => ({
+            addonId: entitlement.addonId,
+            startsAt: entitlement.startsAt,
+            expiresAt: entitlement.expiresAt,
+          }))
+        : [],
+      hasWhatsAppCampaignsAddon: Boolean(org.hasWhatsAppCampaignsAddon),
+      hasInstagramAddon: Boolean(org.hasInstagramAddon),
+      isTrial: Boolean(org.isTrial),
+      trialEndsAt: org.trialEndsAt,
+      subscriptionEndDate: org.subscriptionEndDate,
+      isExpired: org.isExpired,
+      accountType: org.accountType,
+    },
+  });
+};
+
 export const login = async (req, res) => {
   const { email, password } = req.body;
 
@@ -140,6 +167,18 @@ export const login = async (req, res) => {
           isTrial: Boolean(org.isTrial),
           trialStartDate: org.trialStartDate,
           trialEndsAt: org.trialEndsAt,
+          // Mobile clients use dated grants to hide add-on features as soon as
+          // their entitlement expires. The backend still enforces access on APIs.
+          addons: org.addons || {},
+          addonEntitlements: Array.isArray(org.addonEntitlements)
+            ? org.addonEntitlements.map((entitlement) => ({
+                addonId: entitlement.addonId,
+                startsAt: entitlement.startsAt,
+                expiresAt: entitlement.expiresAt,
+              }))
+            : [],
+          hasWhatsAppCampaignsAddon: Boolean(org.hasWhatsAppCampaignsAddon),
+          hasInstagramAddon: Boolean(org.hasInstagramAddon),
           status: org.status,
           isExpired,
           isOrgOwner: !!user.isOrgOwner,

@@ -5,6 +5,7 @@ import {
   guestRegister,
   forgotPassword,
   resetPassword,
+  getAccessSummary,
 } from '../controllers/authController.js';
 import {
   sendOtp,
@@ -19,6 +20,7 @@ const router = express.Router();
 // Existing Auth routes (Preserved strictly for Website and other apps)
 router.post('/login', login);
 router.post('/logout', protect, logout);
+router.get('/access-summary', protect, getAccessSummary);
 router.post('/forgot-password', forgotPassword);
 router.post('/reset-password', resetPassword);
 router.post('/guest-register', guestRegister);
