@@ -19,6 +19,15 @@ export const instagramAccountSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    facebookPageName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    subscribedFields: {
+      type: [String],
+      default: [],
+    },
     pageAccessTokenEncrypted: {
       type: String,
       required: true,

@@ -6,6 +6,7 @@ import { isOrganizationSubscriptionActive } from "../services/addonEntitlementSe
 import { assertCanConnectChannel } from "../services/channelConnectionService.js";
 import {
   sendInstagramMessage,
+  replyToInstagramComment,
   handleIncomingInstagramComment,
   handleIncomingInstagramMessage,
   syncRecentInstagramComments,
@@ -246,8 +247,8 @@ export const onboardInstagramAccount = async (req, res) => {
       });
     }
 
-    // If multiple Instagram accounts are found and user hasn't selected one yet, prompt selection
-    if (pagesWithIg.length > 1 && !targetInstagramId) {
+    // Always prompt Page & Instagram account selection unless targetInstagramId is already chosen
+    if (pagesWithIg.length >= 1 && !targetInstagramId) {
       return res.status(200).json({
         success: true,
         requiresSelection: true,
@@ -268,6 +269,7 @@ export const onboardInstagramAccount = async (req, res) => {
       : pagesWithIg[0];
 
     const pageId = pageWithIg.id;
+    const pageName = pageWithIg.name || "";
     const pageToken = pageWithIg.access_token;
     const igAccount = pageWithIg.instagram_business_account;
     const igId = igAccount.id;
@@ -278,14 +280,18 @@ export const onboardInstagramAccount = async (req, res) => {
     const encryptedPageToken = encryptApiKey(pageToken);
 
     // 2. Subscribe Page and Instagram Account to Webhooks
+    let subscribedPageFields = [];
     try {
-      const pageSubUrl = `${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=feed,messages,messaging_postbacks,conversations`;
+      const requestedFields = ["feed", "messages", "messaging_postbacks", "conversations"];
+      const pageSubUrl = `${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=${requestedFields.join(",")}`;
       const pageRes = await fetch(pageSubUrl, {
         method: "POST",
         headers: { Authorization: `Bearer ${pageToken}` },
       });
       let pageSubData = await pageRes.json();
-      if (pageSubData?.error) {
+      if (pageSubData?.success) {
+        subscribedPageFields = requestedFields;
+      } else if (pageSubData?.error) {
         // Fallback to feed if pages_messaging is not yet granted on the page token
         try {
           const fallbackPageRes = await fetch(
@@ -296,7 +302,10 @@ export const onboardInstagramAccount = async (req, res) => {
             }
           );
           const fallbackPageData = await fallbackPageRes.json();
-          if (fallbackPageData?.success) pageSubData = fallbackPageData;
+          if (fallbackPageData?.success) {
+            pageSubData = fallbackPageData;
+            subscribedPageFields = ["feed"];
+          }
         } catch (_) {}
       }
       console.log("[InstagramOnboard] Page subscribed_apps response:", pageSubData);
@@ -335,6 +344,8 @@ export const onboardInstagramAccount = async (req, res) => {
           organizationId,
           instagramBusinessId: igId,
           facebookPageId: pageId,
+          facebookPageName: pageName,
+          subscribedFields: subscribedPageFields,
           pageAccessTokenEncrypted: encryptedPageToken,
           username,
           name,
@@ -359,6 +370,8 @@ export const onboardInstagramAccount = async (req, res) => {
               organizationId,
               instagramBusinessId: igId,
               facebookPageId: pageId,
+              facebookPageName: pageName,
+              subscribedFields: subscribedPageFields,
               pageAccessTokenEncrypted: encryptedPageToken,
               username,
               name,
@@ -384,6 +397,9 @@ export const onboardInstagramAccount = async (req, res) => {
         username: account.username,
         name: account.name,
         profilePictureUrl: account.profilePictureUrl,
+        facebookPageId: account.facebookPageId,
+        facebookPageName: account.facebookPageName || pageName,
+        subscribedFields: account.subscribedFields || subscribedPageFields,
         status: account.status,
       },
     });
@@ -426,19 +442,30 @@ export const resubscribeInstagramWebhooks = async (req, res) => {
     }
 
     const pageId = account.facebookPageId;
+    const pageName = account.facebookPageName || "";
     const igId = account.instagramBusinessId;
+
+    const allowedPageFields = ["feed", "messages", "messaging_postbacks", "conversations"];
+    const requestedFields =
+      Array.isArray(req.body?.subscribedFields) && req.body.subscribedFields.length > 0
+        ? req.body.subscribedFields.filter((f) => allowedPageFields.includes(f))
+        : allowedPageFields;
+    const effectiveFields = requestedFields.length > 0 ? requestedFields : ["feed"];
 
     let pageSubData = null;
     let igSubData = null;
+    let savedPageFields = account.subscribedFields || [];
 
     if (pageId) {
-      const pageSubUrl = `${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=feed,messages,messaging_postbacks,conversations`;
+      const pageSubUrl = `${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=${effectiveFields.join(",")}`;
       const pageRes = await fetch(pageSubUrl, {
         method: "POST",
         headers: { Authorization: `Bearer ${pageToken}` },
       });
       pageSubData = await pageRes.json();
-      if (pageSubData?.error) {
+      if (pageSubData?.success) {
+        savedPageFields = effectiveFields;
+      } else if (pageSubData?.error) {
         // Fallback to feed if pages_messaging is not yet granted on the page token
         try {
           const fallbackPageRes = await fetch(
@@ -449,7 +476,10 @@ export const resubscribeInstagramWebhooks = async (req, res) => {
             }
           );
           const fallbackPageData = await fallbackPageRes.json();
-          if (fallbackPageData?.success) pageSubData = fallbackPageData;
+          if (fallbackPageData?.success) {
+            pageSubData = fallbackPageData;
+            savedPageFields = ["feed"];
+          }
         } catch (_) {}
       }
     }
@@ -475,12 +505,16 @@ export const resubscribeInstagramWebhooks = async (req, res) => {
 
     console.log("[InstagramSubscribe] Meta response:", { pageSubData, igSubData });
 
+    account.subscribedFields = savedPageFields;
     account.lastActivityAt = new Date();
     await account.save();
 
     return res.status(200).json({
       success: true,
       message: "Webhook subscriptions refreshed successfully with Meta.",
+      facebookPageId: pageId,
+      facebookPageName: pageName,
+      subscribedFields: savedPageFields,
       pageResult: pageSubData,
       igResult: igSubData,
     });
@@ -574,6 +608,9 @@ export const getInstagramStatus = async (req, res) => {
         username: account.username,
         name: account.name,
         profilePictureUrl: account.profilePictureUrl,
+        facebookPageId: account.facebookPageId || "",
+        facebookPageName: account.facebookPageName || "",
+        subscribedFields: account.subscribedFields || [],
         connectedAt: account.connectedAt,
         settings: account.settings,
       },
@@ -1299,6 +1336,198 @@ export const sendInstagramAgentMessage = async (req, res) => {
     return res.status(200).json({ success: true, message: unifiedMsg || igMsg });
   } catch (err) {
     console.error("[sendInstagramAgentMessage] Error:", err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * Fetches Facebook Page posts & engagement metrics + Instagram media for the connected Page
+ * GET /api/instagram/page-posts
+ */
+export const getPagePostsAndEngagement = async (req, res) => {
+  const organizationId = req.user?.organizationId || req.organization?._id;
+  const tenantModels = req.tenantModels || getTenantModels(req.organization?.tenantDbName);
+
+  try {
+    const account = await tenantModels.InstagramAccount.findOne({
+      organizationId,
+      status: "connected",
+    });
+
+    if (!account || !account.pageAccessTokenEncrypted) {
+      return res.status(400).json({
+        success: false,
+        message: "No connected Facebook Page / Instagram account found.",
+      });
+    }
+
+    const pageToken = decryptApiKey(account.pageAccessTokenEncrypted);
+    if (!pageToken) {
+      return res.status(400).json({
+        success: false,
+        message: "Page access token is missing or could not be decrypted.",
+      });
+    }
+
+    const pageId = account.facebookPageId;
+    const igId = account.instagramBusinessId;
+    let pageInfo = { id: pageId, name: account.facebookPageName || "" };
+    let pagePosts = [];
+    let igMedia = [];
+    let pageError = null;
+
+    if (pageId) {
+      try {
+        const pageMetaUrl = `${getGraphApiBaseUrl()}/${pageId}?fields=id,name,fan_count,followers_count,picture{url}`;
+        const pageMetaRes = await fetch(pageMetaUrl, {
+          headers: { Authorization: `Bearer ${pageToken}` },
+        });
+        const pageMetaData = await pageMetaRes.json();
+        if (pageMetaRes.ok && pageMetaData?.id) {
+          pageInfo = {
+            id: pageMetaData.id,
+            name: pageMetaData.name || account.facebookPageName || "",
+            followersCount: pageMetaData.followers_count ?? pageMetaData.fan_count ?? null,
+            pictureUrl: pageMetaData.picture?.data?.url || "",
+          };
+          if (pageMetaData.name && pageMetaData.name !== account.facebookPageName) {
+            account.facebookPageName = pageMetaData.name;
+            await account.save().catch(() => {});
+          }
+        }
+
+        const postsUrl = `${getGraphApiBaseUrl()}/${pageId}/posts?fields=id,message,created_time,full_picture,permalink_url,shares,likes.summary(true),comments.summary(true)&limit=10`;
+        const postsRes = await fetch(postsUrl, {
+          headers: { Authorization: `Bearer ${pageToken}` },
+        });
+        const postsData = await postsRes.json();
+        if (postsRes.ok && Array.isArray(postsData.data)) {
+          pagePosts = postsData.data.map((p) => ({
+            id: p.id,
+            message: p.message || "(Media / Post without text)",
+            createdTime: p.created_time,
+            pictureUrl: p.full_picture || "",
+            permalinkUrl: p.permalink_url || "",
+            likesCount: p.likes?.summary?.total_count ?? 0,
+            commentsCount: p.comments?.summary?.total_count ?? 0,
+            sharesCount: p.shares?.count ?? 0,
+          }));
+        } else if (postsData?.error) {
+          pageError = postsData.error.message;
+        }
+      } catch (err) {
+        pageError = err.message;
+      }
+    }
+
+    if (igId) {
+      try {
+        const mediaUrl = `${getGraphApiBaseUrl()}/${igId}/media?fields=id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,like_count,comments_count,timestamp&limit=10`;
+        const mediaRes = await fetch(mediaUrl, {
+          headers: { Authorization: `Bearer ${pageToken}` },
+        });
+        const mediaData = await mediaRes.json();
+        if (mediaRes.ok && Array.isArray(mediaData.data)) {
+          igMedia = mediaData.data.map((m) => ({
+            id: m.id,
+            caption: m.caption || "(No caption)",
+            mediaType: m.media_type,
+            mediaProductType: m.media_product_type,
+            mediaUrl: m.thumbnail_url || m.media_url || "",
+            permalink: m.permalink || "",
+            likesCount: m.like_count ?? 0,
+            commentsCount: m.comments_count ?? 0,
+            timestamp: m.timestamp,
+          }));
+        }
+      } catch (_) {}
+    }
+
+    return res.status(200).json({
+      success: true,
+      page: pageInfo,
+      igAccount: {
+        id: igId,
+        username: account.username,
+      },
+      pagePosts,
+      igMedia,
+      pageError,
+    });
+  } catch (err) {
+    console.error("[getPagePostsAndEngagement] Error:", err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * Sends a manual public reply to an Instagram comment from the Unified Inbox
+ * POST /api/instagram/comment/reply
+ */
+export const replyToInstagramCommentHandler = async (req, res) => {
+  const { commentId, text, contactId, leadId } = req.body;
+  const organizationId = req.user?.organizationId || req.organization?._id;
+  const tenantModels = req.tenantModels || getTenantModels(req.organization?.tenantDbName);
+
+  if (!commentId || !text?.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: "commentId and reply text are required.",
+    });
+  }
+
+  try {
+    const account = await tenantModels.InstagramAccount.findOne({
+      organizationId,
+      status: "connected",
+    });
+    if (!account) {
+      return res.status(400).json({ success: false, message: "No connected Instagram account found." });
+    }
+
+    const replyRes = await replyToInstagramComment({
+      pageAccessToken: account.pageAccessTokenEncrypted,
+      commentId,
+      text: text.trim(),
+    });
+
+    const mid = replyRes?.id || `ig_comment_reply_${Date.now()}`;
+    let contact = null;
+    if (contactId && mongoose.isValidObjectId(contactId)) {
+      contact = await tenantModels.InstagramContact.findById(contactId).catch(() => null);
+    }
+
+    const igMsg = await tenantModels.InstagramMessage.create({
+      organizationId,
+      accountId: account._id,
+      contactId: contact?._id || null,
+      igsid: contact?.igsid || `comment_${commentId}`,
+      mid,
+      direction: "outgoing",
+      senderType: "agent",
+      text: `[Public Comment Reply]: ${text.trim()}`,
+      triggerSource: "comment_to_dm",
+    });
+
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`org_${organizationId}`).emit("instagram_new_message", {
+        contact,
+        message: igMsg,
+      });
+      const resolvedLeadId = leadId || contact?.leadId;
+      if (resolvedLeadId) {
+        io.to(String(resolvedLeadId)).emit("new_message", igMsg);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: igMsg,
+      metaReplyId: replyRes?.id || null,
+    });
+  } catch (err) {
+    console.error("[replyToInstagramCommentHandler] Error:", err);
     return res.status(500).json({ success: false, message: err.message });
   }
 };
