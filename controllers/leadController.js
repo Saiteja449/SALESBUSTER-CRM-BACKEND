@@ -463,6 +463,8 @@ export const getPaginatedLeads = async (req, res) => {
           };
         } else if (tab === "NotAttended") {
           q.status = { $regex: new RegExp("^not attended$", "i") };
+        } else if (tab === "NotResponding") {
+          q.status = { $regex: new RegExp("^not responding$", "i") };
         } else if (tab === "MissedCalls") {
           q.status = { $regex: new RegExp("^missed call$", "i") };
         }
@@ -578,6 +580,14 @@ export const getPaginatedLeads = async (req, res) => {
             },
             { $count: "count" },
           ],
+          NotResponding: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^not responding$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
           Lost: [
             {
               $match: {
@@ -613,6 +623,7 @@ export const getPaginatedLeads = async (req, res) => {
       UpcomingFollowup: leadResults.UpcomingFollowup?.[0]?.count || 0,
       Converted: leadResults.Converted?.[0]?.count || 0,
       NotAttended: leadResults.NotAttended?.[0]?.count || 0,
+      NotResponding: leadResults.NotResponding?.[0]?.count || 0,
       Lost: leadResults.Lost?.[0]?.count || 0,
       MissedCalls: leadResults.MissedCalls?.[0]?.count || 0,
     };
@@ -1126,6 +1137,9 @@ export const updateLead = async (req, res) => {
     }
 
     const previousStatus = lead.status;
+    if (lead.isOldLead && updateData.isOldLead !== true) {
+      updateData.isOldLead = false;
+    }
     console.log("[updateLead] [Step 6] Applying update fields to lead model:", updateData);
     lead.set(updateData);
     await lead.save();
@@ -1373,6 +1387,9 @@ export const updateStatusByWebhook = async (req, res) => {
       "not_interested": "Not Interested",
       "not attended": "Not Attended",
       "not_attended": "Not Attended",
+      "not responding": "Not Responding",
+      "not_responding": "Not Responding",
+      "notresponding": "Not Responding",
       "price issue": "Price Issue",
       "price_issue": "Price Issue",
       "converted": "Converted",
@@ -1385,7 +1402,7 @@ export const updateStatusByWebhook = async (req, res) => {
       return res.status(400).json({
         success: false,
         message:
-          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Price Issue", "Converted".',
+          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Not Responding", "Price Issue", "Converted".',
       });
     }
 
@@ -1447,6 +1464,9 @@ export const updateStatusByWebhook = async (req, res) => {
     // 6. STRICT UPDATE GUARD: Only the status field is updated!
     // Explicitly do not modify name, phone, email, assignedTo, notes, dealValue, etc.
     lead.status = targetStatus;
+    if (lead.isOldLead) {
+      lead.isOldLead = false;
+    }
     await lead.save();
 
     // 7. Notification and Real-time Socket Dispatch

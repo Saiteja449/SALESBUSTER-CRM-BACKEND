@@ -43,6 +43,7 @@ import {
 } from "./whatsapp/whatsappService.js";
 import { resumeInterruptedCampaigns } from "./services/whatsappCampaignWorker.js";
 import { startCampaignScheduler } from "./services/whatsappCampaignScheduler.js";
+import { startLeadStatusScheduler } from "./services/leadStatusScheduler.js";
 
 dotenv.config();
 
@@ -151,6 +152,9 @@ const startServer = async () => {
 
     // Start background scheduler for scheduled & recurring campaigns
     startCampaignScheduler();
+
+    // Start background scheduler to move 24h+ New leads to Not Attended
+    startLeadStatusScheduler();
   });
 };
 

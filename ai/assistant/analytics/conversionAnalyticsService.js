@@ -120,7 +120,7 @@ export const getConversionAnalytics = async ({
               lostLeads: {
                 $sum: {
                   $cond: [
-                    { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Lost", "lost"]] },
+                    { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "Lost", "lost"]] },
                     1,
                     0,
                   ],
@@ -149,7 +149,7 @@ export const getConversionAnalytics = async ({
               lostLeads: {
                 $sum: {
                   $cond: [
-                    { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Lost", "lost"]] },
+                    { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "Lost", "lost"]] },
                     1,
                     0,
                   ],
