@@ -15,6 +15,7 @@ import {
   ingestDocumentForOrg,
   deleteDocumentForOrg,
   listDocumentsForOrg,
+  sanitizeOrgCollectionName,
 } from "../services/knowledgeService.js";
 import { sendTenantWelcomeEmail } from "../helpers/emailHelper.js";
 import { getIO } from "../socket/socket.js";
@@ -1274,8 +1275,16 @@ export const updateMyAISettings = async (req, res) => {
       org.aiSettings.qualificationFields = qualificationFields;
       org.markModified("aiSettings");
     }
-    if (qdrantCollection !== undefined)
-      org.aiSettings.qdrantCollection = qdrantCollection.trim();
+    if (qdrantCollection !== undefined) {
+      const safeCollection = sanitizeOrgCollectionName(qdrantCollection, org._id);
+      if (typeof qdrantCollection === "string" && qdrantCollection.trim() && !safeCollection) {
+        return res.status(400).json({
+          success: false,
+          message: "qdrantCollection cannot reference another organization's knowledge base.",
+        });
+      }
+      org.aiSettings.qdrantCollection = safeCollection;
+    }
     if (dailyQuotaLimit !== undefined) {
       // Daily quota is fixed at 500 for organizations
       checkAndResetDailyAiUsage(org);
@@ -1589,8 +1598,16 @@ export const updateOrgAISettings = async (req, res) => {
       org.aiSettings.qualificationFields = qualificationFields;
       org.markModified("aiSettings");
     }
-    if (qdrantCollection !== undefined)
-      org.aiSettings.qdrantCollection = qdrantCollection.trim();
+    if (qdrantCollection !== undefined) {
+      const safeCollection = sanitizeOrgCollectionName(qdrantCollection, org._id);
+      if (typeof qdrantCollection === "string" && qdrantCollection.trim() && !safeCollection) {
+        return res.status(400).json({
+          success: false,
+          message: "qdrantCollection cannot reference another organization's knowledge base.",
+        });
+      }
+      org.aiSettings.qdrantCollection = safeCollection;
+    }
     if (dailyQuotaLimit !== undefined) {
       const parsedLimit = parseInt(dailyQuotaLimit, 10);
       if (!isNaN(parsedLimit) && parsedLimit > 0) {

@@ -24,8 +24,53 @@ import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTe
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import CallRecord from "../models/CallRecord.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
-import { recordCallEvent } from "../services/callEventService.js";
 import { TRIAL_LIMITS } from "../middleware/trialLimitMiddleware.js";
+import { createCallLead, isAndroidCallEvent, recordAndroidCall, recordCallEvent } from "../services/callEventService.js";
+import { getISTDateString } from "../ai/assistant/dateUtils.js";
+
+const syncRecordingCallToAnalytics = async ({
+  AnalyticsModel,
+  salespersonId,
+  salespersonName,
+  duration = 0,
+  calledAt = new Date(),
+}) => {
+  if (!AnalyticsModel || typeof AnalyticsModel.findOneAndUpdate !== "function") return;
+  const repIdStr = salespersonId ? String(salespersonId).trim() : null;
+  const repNameStr = salespersonName ? String(salespersonName).trim() : "Sales Representative";
+  if (!repIdStr && !repNameStr) return;
+
+  try {
+    const dateStr = getISTDateString(calledAt ? new Date(calledAt) : new Date());
+    const durationNum = parseInt(duration, 10) || 0;
+    const queryFilter = repIdStr
+      ? { salespersonId: repIdStr, date: dateStr }
+      : { salesperson: repNameStr, date: dateStr };
+
+    const update = {
+      $inc: {
+        totalCalls: 1,
+        outgoing: 1,
+        connected: 1,
+        talkTime: durationNum,
+      },
+      $max: { longestCall: durationNum },
+      ...(repIdStr ? { $setOnInsert: { salesperson: repNameStr } } : {}),
+    };
+
+    try {
+      await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true, upsert: true });
+    } catch (upsertErr) {
+      if (upsertErr?.code === 11000) {
+        await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true });
+      } else {
+        throw upsertErr;
+      }
+    }
+  } catch (err) {
+    console.warn("[leadController] Failed to sync recording call to TelecallerAnalytics:", err.message);
+  }
+};
 
 
 // Feature toggle for AI Call Analysis & Transcription
@@ -419,6 +464,25 @@ export const getPaginatedLeads = async (req, res) => {
           };
         } else if (tab === "NotAttended") {
           q.status = { $regex: new RegExp("^not attended$", "i") };
+        } else if (tab === "NotResponding") {
+          q.status = { $regex: new RegExp("^not responding$", "i") };
+        } else if (tab === "PriceIssue") {
+          q.status = { $regex: new RegExp("^price issue$", "i") };
+        } else if (tab === "NotInterested") {
+          q.status = { $regex: new RegExp("^not interested$", "i") };
+        } else if (tab === "FutureLeads") {
+          q.status = { $regex: new RegExp("^future leads$", "i") };
+        } else if (tab === "DND") {
+          q.status = { $regex: new RegExp("^dnd$", "i") };
+        } else if (tab === "Others") {
+          q.status = {
+            $in: [
+              new RegExp("^price issue$", "i"),
+              new RegExp("^not interested$", "i"),
+              new RegExp("^future leads$", "i"),
+              new RegExp("^dnd$", "i"),
+            ],
+          };
         } else if (tab === "MissedCalls") {
           q.status = { $regex: new RegExp("^missed call$", "i") };
         }
@@ -534,6 +598,14 @@ export const getPaginatedLeads = async (req, res) => {
             },
             { $count: "count" },
           ],
+          NotResponding: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^not responding$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
           Lost: [
             {
               $match: {
@@ -541,6 +613,53 @@ export const getPaginatedLeads = async (req, res) => {
                   $in: [
                     new RegExp("^price issue$", "i"),
                     new RegExp("^not interested$", "i"),
+                  ],
+                },
+              },
+            },
+            { $count: "count" },
+          ],
+          PriceIssue: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^price issue$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          NotInterested: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^not interested$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          FutureLeads: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^future leads$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          DND: [
+            {
+              $match: {
+                status: { $regex: new RegExp("^dnd$", "i") },
+              },
+            },
+            { $count: "count" },
+          ],
+          Others: [
+            {
+              $match: {
+                status: {
+                  $in: [
+                    new RegExp("^price issue$", "i"),
+                    new RegExp("^not interested$", "i"),
+                    new RegExp("^future leads$", "i"),
+                    new RegExp("^dnd$", "i"),
                   ],
                 },
               },
@@ -569,7 +688,13 @@ export const getPaginatedLeads = async (req, res) => {
       UpcomingFollowup: leadResults.UpcomingFollowup?.[0]?.count || 0,
       Converted: leadResults.Converted?.[0]?.count || 0,
       NotAttended: leadResults.NotAttended?.[0]?.count || 0,
+      NotResponding: leadResults.NotResponding?.[0]?.count || 0,
       Lost: leadResults.Lost?.[0]?.count || 0,
+      PriceIssue: leadResults.PriceIssue?.[0]?.count || 0,
+      NotInterested: leadResults.NotInterested?.[0]?.count || 0,
+      FutureLeads: leadResults.FutureLeads?.[0]?.count || 0,
+      DND: leadResults.DND?.[0]?.count || 0,
+      Others: leadResults.Others?.[0]?.count || 0,
       MissedCalls: leadResults.MissedCalls?.[0]?.count || 0,
     };
 
@@ -647,6 +772,7 @@ export const createLead = async (req, res) => {
 
     const leadData = req.body || {};
     delete leadData.recordings;
+    delete leadData.callLeadKey;
 
     // Normalize service and services input
     const { service: normService, services: normServices } = normalizeServiceInput(
@@ -682,6 +808,7 @@ export const createLead = async (req, res) => {
       if (cleanDigits) orConditions.push({ phone: cleanDigits });
       if (normalizedPhone) orConditions.push({ phone: normalizedPhone });
       if (last10Digits.length >= 7) {
+        orConditions.push({ phoneNormalized: last10Digits });
         orConditions.push({ phone: new RegExp(last10Digits + "$") });
       }
       if (
@@ -815,7 +942,14 @@ export const createLead = async (req, res) => {
 
     // Save lead document
     console.log("[createLead] [Step 8] Saving new lead to database...");
-    const lead = await LeadModel.create(leadData);
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const saved = leadData.source === "Call"
+      ? await createCallLead(LeadModel, leadData, organizationId)
+      : { lead: await LeadModel.create(leadData), created: true };
+    const { lead } = saved;
+    if (!saved.created) {
+      return res.status(409).json({ success: false, message: "A lead already exists for this phone number." });
+    }
     console.log(`[createLead] [Step 8] Lead saved successfully. ID: ${lead._id}, Name: "${lead.name}", Status: "${lead.status}"`);
 
     // AI Audio analysis trigger
@@ -1077,6 +1211,9 @@ export const updateLead = async (req, res) => {
     }
 
     const previousStatus = lead.status;
+    if (lead.isOldLead && updateData.isOldLead !== true) {
+      updateData.isOldLead = false;
+    }
     console.log("[updateLead] [Step 6] Applying update fields to lead model:", updateData);
     lead.set(updateData);
     await lead.save();
@@ -1085,6 +1222,13 @@ export const updateLead = async (req, res) => {
     let finalLead = lead;
     let newRecording = null;
     if (recordingObj) {
+      const prevCallCount = lead.callCount || 0;
+      const callTimestamp = req.body.callTimestamp
+        ? new Date(req.body.callTimestamp)
+        : req.body.startTimestamp
+        ? new Date(req.body.startTimestamp)
+        : new Date();
+
       // Atomically add recording, increment callCount, increment repCallCounts, update lastCallAt
       const atomicallyUpdatedLead = await recordLeadCallAtomic({
         LeadModel,
@@ -1094,11 +1238,21 @@ export const updateLead = async (req, res) => {
         callEventId: req.body.callEventId || req.body.eventId || null,
         recordingObj,
         duration: recordingObj.duration || 0,
-        calledAt: req.body.callTimestamp ? new Date(req.body.callTimestamp) : (req.body.startTimestamp ? new Date(req.body.startTimestamp) : new Date()),
+        calledAt: callTimestamp,
       });
 
       if (atomicallyUpdatedLead) {
         finalLead = atomicallyUpdatedLead;
+        if ((finalLead.callCount || 0) > prevCallCount) {
+          const { AnalyticsModel } = getModels(req);
+          await syncRecordingCallToAnalytics({
+            AnalyticsModel,
+            salespersonId: uploaderId,
+            salespersonName: uploaderName,
+            duration: recordingObj.duration || 0,
+            calledAt: callTimestamp,
+          });
+        }
         newRecording =
           (finalLead.recordings && finalLead.recordings.find(
             (r) => r._id && r._id.toString() === recordingObj._id.toString()
@@ -1307,8 +1461,17 @@ export const updateStatusByWebhook = async (req, res) => {
       "not_interested": "Not Interested",
       "not attended": "Not Attended",
       "not_attended": "Not Attended",
+      "not responding": "Not Responding",
+      "not_responding": "Not Responding",
+      "notresponding": "Not Responding",
       "price issue": "Price Issue",
       "price_issue": "Price Issue",
+      "future leads": "Future Leads",
+      "future_leads": "Future Leads",
+      "futureleads": "Future Leads",
+      "dnd": "DND",
+      "do not disturb": "DND",
+      "do_not_disturb": "DND",
       "converted": "Converted",
     };
 
@@ -1319,7 +1482,7 @@ export const updateStatusByWebhook = async (req, res) => {
       return res.status(400).json({
         success: false,
         message:
-          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Price Issue", "Converted".',
+          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Not Responding", "Price Issue", "Future Leads", "DND", "Converted".',
       });
     }
 
@@ -1381,6 +1544,9 @@ export const updateStatusByWebhook = async (req, res) => {
     // 6. STRICT UPDATE GUARD: Only the status field is updated!
     // Explicitly do not modify name, phone, email, assignedTo, notes, dealValue, etc.
     lead.status = targetStatus;
+    if (lead.isOldLead) {
+      lead.isOldLead = false;
+    }
     await lead.save();
 
     // 7. Notification and Real-time Socket Dispatch
@@ -1514,24 +1680,38 @@ export const analyzeRecording = async (req, res) => {
  */
 export const uploadRecordingForLead = async (req, res) => {
   try {
-    const { LeadModel } = getModels(req);
+    const { LeadModel, CallRecordModel, AnalyticsModel } = getModels(req);
     const { id } = req.params;
+    const body = req.body || {};
 
+    const androidCall = isAndroidCallEvent(body.callEventId);
+    const unlinkedUpload = androidCall && id === "unlinked";
+    console.log("[UploadRecording] Handler start:", {
+      leadParamId: id,
+      userId: req.user?._id || req.user?.id || null,
+      orgId: req.organization?._id || req.user?.organizationId || null,
+      hasFile: Boolean(req.file),
+      file: req.file ? { name: req.file.originalname, mimetype: req.file.mimetype, size: req.file.size } : null,
+      callEventId: body.callEventId || null,
+      phone: body.phone || null,
+      androidCall,
+      unlinkedUpload,
+    });
     let lead = null;
     if (id && mongoose.Types.ObjectId.isValid(id)) {
       lead = await LeadModel.findById(id);
     }
 
     // Fallback: If id is a temp ID (e.g. temp-...) or invalid, try finding by phone from req.body or filename
-    if (!lead && req.body?.phone) {
-      const cleanPhone = String(req.body.phone).replace(/\D/g, "");
+    if (!unlinkedUpload && !lead && body.phone) {
+      const cleanPhone = String(body.phone).replace(/\D/g, "");
       const phoneSuffix = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cleanPhone;
       if (phoneSuffix.length >= 7) {
         lead = await LeadModel.findOne({ phone: { $regex: phoneSuffix + "$" } }).sort({ createdAt: -1 });
       }
     }
 
-    if (!lead && req.file?.originalname) {
+    if (!unlinkedUpload && !lead && req.file?.originalname) {
       const fileDigits = req.file.originalname.replace(/\D/g, "");
       if (fileDigits.length >= 10) {
         const potentialPhone = fileDigits.slice(-10);
@@ -1539,7 +1719,8 @@ export const uploadRecordingForLead = async (req, res) => {
       }
     }
 
-    if (!lead) {
+    if (!lead && !unlinkedUpload) {
+      console.warn("[UploadRecording] Lead not found:", { leadParamId: id, phone: body.phone || null });
       return res.status(404).json({
         success: false,
         message: "Lead not found",
@@ -1547,12 +1728,13 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     // If lead is unassigned and sales person uploads recording, auto-assign to them
-    if (req.user?.role === "sales person" && (!lead.assignedTo || lead.assignedTo === "Unassigned")) {
+    if (lead && req.user?.role === "sales person" && (!lead.assignedTo || lead.assignedTo === "Unassigned")) {
       lead.assignedTo = (req.user._id || req.user.id).toString();
       await lead.save();
     }
 
     if (!req.file) {
+      console.warn("[UploadRecording] Missing req.file:", { leadParamId: id, contentType: req.headers["content-type"] });
       return res.status(400).json({
         success: false,
         message: "No audio file provided. Please attach a recording file.",
@@ -1568,7 +1750,7 @@ export const uploadRecordingForLead = async (req, res) => {
       (host && !host.includes("localhost") ? "https" : req.protocol);
     const fileUrl = `${protocol}://${host}${basePath}${req.file.filename}`;
     const recordingName =
-      req.body.recordingName || req.file.originalname || `Recording_${Date.now()}`;
+      body.recordingName || req.file.originalname || `Recording_${Date.now()}`;
 
     const uploaderId = req.user?._id || req.user?.id || null;
     const uploaderName = req.user?.name || "Sales Representative";
@@ -1577,37 +1759,85 @@ export const uploadRecordingForLead = async (req, res) => {
       _id: new mongoose.Types.ObjectId(),
       name: recordingName,
       url: fileUrl,
-      duration: parseInt(req.body.duration) || 0,
+      duration: parseInt(body.duration) || 0,
       salespersonId: uploaderId,
       salespersonName: uploaderName,
       analysisStatus: ENABLE_AI_AUDIO_ANALYSIS ? "pending" : "paused",
       uploadedAt: new Date(),
     };
 
-    // Atomically increment callCount, increment repCallCounts, update lastCallAt, and push recording
-    const updatedLead = await recordLeadCallAtomic({
-      LeadModel,
-      leadId: lead._id,
-      salespersonId: uploaderId,
-      salespersonName: uploaderName,
-      callEventId: req.body.callEventId || req.body.eventId || null,
-      recordingObj,
-      duration: recordingObj.duration || 0,
-      calledAt: req.body.callTimestamp ? new Date(req.body.callTimestamp) : (req.body.startTimestamp ? new Date(req.body.startTimestamp) : new Date()),
-    });
+    const prevCallCount = lead?.callCount || 0;
+    const callTimestamp = body.callTimestamp
+      ? new Date(body.callTimestamp)
+      : body.startTimestamp
+      ? new Date(body.startTimestamp)
+      : new Date();
 
-    if (!updatedLead) {
+    // Atomically increment callCount, increment repCallCounts, update lastCallAt, and push recording
+    let androidResult;
+    let updatedLead;
+    if (androidCall) {
+      androidResult = await recordAndroidCall({
+        LeadModel, CallRecordModel, AnalyticsModel,
+        organizationId: req.organization?._id || req.user?.organizationId,
+        callEventId: body.callEventId, leadId: lead?._id,
+        customerPhone: lead?.phone || body.phone, customerName: lead?.name,
+        salespersonId: uploaderId, salespersonName: uploaderName,
+        callType: body.callType, callStatus: body.status,
+        duration: recordingObj.duration, calledAt: body.callTimestamp,
+        recordingObj,
+      });
+      updatedLead = androidResult.updatedLead;
+    } else {
+      updatedLead = await recordLeadCallAtomic({
+        LeadModel, leadId: lead._id,
+        salespersonId: uploaderId, salespersonName: uploaderName,
+        callEventId: body.callEventId || body.eventId || null,
+        recordingObj, duration: recordingObj.duration, calledAt: callTimestamp,
+      });
+    }
+
+    if (!updatedLead && !androidCall) {
+      console.warn("[UploadRecording] recordLeadCallAtomic returned null:", { leadParamId: id });
       return res.status(404).json({ success: false, message: "Lead not found" });
     }
 
-    const newRecording =
-      (updatedLead.recordings && updatedLead.recordings.find(
-        (r) => r._id && r._id.toString() === recordingObj._id.toString()
-      )) ||
-      (updatedLead.recordings && updatedLead.recordings[updatedLead.recordings.length - 1]) ||
-      recordingObj;
+    console.log("[UploadRecording] Stored result:", {
+      leadParamId: id,
+      androidCall,
+      updatedLeadId: updatedLead?._id || null,
+      recordingsCount: updatedLead?.recordings?.length ?? null,
+      callRecordId: androidResult?.callRecord?._id || null,
+      callRecordRecordingId: androidResult?.callRecord?.recordingId || null,
+    });
 
-    if (ENABLE_AI_AUDIO_ANALYSIS && newRecording) {
+    if (!androidCall && (updatedLead.callCount || 0) > prevCallCount) {
+      const { AnalyticsModel } = getModels(req);
+      await syncRecordingCallToAnalytics({
+        AnalyticsModel,
+        salespersonId: uploaderId,
+        salespersonName: uploaderName,
+        duration: recordingObj.duration || 0,
+        calledAt: callTimestamp,
+      });
+    }
+
+    const canonical = androidResult?.callRecord;
+    const savedUpload = updatedLead?.recordings?.find((r) => String(r._id) === String(recordingObj._id));
+    const newRecording = savedUpload || (canonical
+      ? updatedLead?.recordings?.find((r) => r.callEventId === canonical.callEventId) || {
+          _id: canonical.recordingId,
+          callEventId: canonical.callEventId,
+          name: canonical.recordingName,
+          url: canonical.recordingUrl,
+          duration: canonical.duration,
+        }
+      : updatedLead?.recordings?.at(-1) || recordingObj);
+    if (canonical && String(canonical.recordingId) !== String(recordingObj._id)) {
+      await fs.promises.unlink(req.file.path).catch(() => {});
+    }
+
+    if (ENABLE_AI_AUDIO_ANALYSIS && (androidCall ? savedUpload : newRecording)) {
       const orgApiKey = decryptApiKey(req.organization?.aiSettings?.geminiApiKey);
       const orgId = req.organization?._id || req.user?.organizationId;
       triggerAudioAnalysis(
@@ -1624,7 +1854,7 @@ export const uploadRecordingForLead = async (req, res) => {
     }
 
     const io = getIO();
-    if (io) {
+    if (io && updatedLead) {
       const orgId = req.organization?._id || req.user?.organizationId;
       const payload = {
         leadId: updatedLead._id.toString(),
@@ -1652,7 +1882,7 @@ export const uploadRecordingForLead = async (req, res) => {
     });
   } catch (error) {
     console.error("[UploadRecording] Error:", error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 };
 
@@ -1990,7 +2220,8 @@ export const handleMissedCall = async (req, res) => {
       });
     }
 
-    if (!number || !String(number).trim()) {
+    const androidCall = isAndroidCallEvent(req.body.callEventId);
+    if (!androidCall && (!number || !String(number).trim())) {
       return res.status(400).json({
         success: false,
         message: "Received SIM phone number ('number') is required.",
@@ -2023,7 +2254,7 @@ export const handleMissedCall = async (req, res) => {
     }
 
     // Clean and normalize received SIM number
-    const cleanReceived = String(number).replace(/\D/g, "");
+    const cleanReceived = String(number || "").replace(/\D/g, "");
     const receivedLast10 =
       cleanReceived.length >= 10 ? cleanReceived.slice(-10) : cleanReceived;
 
@@ -2034,6 +2265,7 @@ export const handleMissedCall = async (req, res) => {
     if (cleanDigits && !cleanDigits.startsWith("+")) orConditions.push({ phone: `+${cleanDigits}` });
     if (normalizedPhone) orConditions.push({ phone: normalizedPhone });
     if (last10Digits.length >= 7) {
+      orConditions.push({ phoneNormalized: last10Digits });
       orConditions.push({ phone: new RegExp(last10Digits + "$") });
     }
 
@@ -2196,14 +2428,16 @@ export const handleMissedCall = async (req, res) => {
       }
 
       const missedNote = `[Missed Call] Received on ${missedTime.toLocaleDateString()} at ${timeFormatted}.`;
-      lead.notes = lead.notes ? `${missedNote}\n${lead.notes}` : missedNote;
+      if (!androidCall || !String(lead.notes || "").includes(missedNote)) {
+        lead.notes = lead.notes ? `${missedNote}\n${lead.notes}` : missedNote;
+      }
       await lead.save();
     } else {
       // New Lead: Create fresh lead directly into Missed Calls
       isNewLead = true;
       if (!callerName) callerName = `Caller ${last10Digits.slice(-4)}`;
 
-      lead = await LeadModel.create({
+      const savedLead = await createCallLead(LeadModel, {
         name: callerName,
         phone: rawPhone.startsWith("+") ? rawPhone : `+91${last10Digits}`,
         source: "Call",
@@ -2216,52 +2450,46 @@ export const handleMissedCall = async (req, res) => {
         assignedTo: assignedUserId || "Unassigned",
         joinedAt: missedTime,
         notes: `New lead created from missed call received on ${missedTime.toLocaleDateString()} at ${timeFormatted}.`,
-      });
+      }, orgId);
+      lead = savedLead.lead;
+      isNewLead = savedLead.created;
     }
 
-    // Upsert Followup record in Followup collection for reference
-    try {
-      await FollowupModel.create({
-        leadId: lead._id,
-        leadName: lead.name,
-        type: "Call",
-        date: todayStr,
-        time: followupTimeFormatted,
-        priority: "High",
-        notes: `Missed call received at ${timeFormatted}.`,
-        author: resolvedRepName || (isRepUser ? req.user?.name : "Mobile App") || "Mobile App",
-        done: false,
-      });
-    } catch (fErr) {
-      console.warn("[Missed Call] Note creating Followup entry:", fErr.message);
-    }
+    const callPayload = {
+      CallRecordModel, LeadModel, AnalyticsModel,
+      organizationId: orgId, callEventId: req.body.callEventId || req.body.eventId || null,
+      leadId: lead._id, salespersonId: assignedUserId, salespersonName: effectiveRepName,
+      customerName: callerName, customerPhone: rawPhone, callType: "missed",
+      callStatus: "missed", duration: durationSeconds, calledAt: missedTime,
+      source: req.body.source || "Call", receivedSimNumber: number,
+    };
+    const callEventResult = androidCall
+      ? await recordAndroidCall(callPayload)
+      : await recordCallEvent(callPayload);
+    if (callEventResult.updatedLead) lead = callEventResult.updatedLead;
 
-    // Record individual call event idempotently across CallRecord, Lead.callHistory, and TelecallerAnalytics
-    let callEventResult = null;
-    try {
-      callEventResult = await recordCallEvent({
-        CallRecordModel,
-        LeadModel,
-        AnalyticsModel,
-        organizationId: orgId,
-        callEventId: req.body.callEventId || req.body.eventId || null,
-        leadId: lead?._id,
-        salespersonId: assignedUserId,
-        salespersonName: effectiveRepName,
-        customerName: callerName,
-        customerPhone: rawPhone,
-        callType: "missed",
-        callStatus: "missed",
-        duration: durationSeconds || 0,
-        calledAt: missedTime,
-        source: req.body.source || "Call",
-        receivedSimNumber: number,
-      });
-      if (callEventResult?.updatedLead) {
-        lead = callEventResult.updatedLead;
+    const followup = {
+      leadId: lead._id, leadName: lead.name, type: "Call", date: todayStr,
+      time: followupTimeFormatted, priority: "High", notes: `Missed call received at ${timeFormatted}.`,
+      author: resolvedRepName || (isRepUser ? req.user?.name : "Mobile App") || "Mobile App", done: false,
+    };
+    let createdFollowup = true;
+    if (androidCall) {
+      const callFollowupKey = callEventResult.callRecord.callEventId;
+      try {
+        await FollowupModel.init?.();
+        const result = await FollowupModel.updateOne({ callFollowupKey }, { $setOnInsert: followup }, { upsert: true });
+        createdFollowup = result.upsertedCount === 1;
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        createdFollowup = false;
       }
-    } catch (callEvtErr) {
-      console.error("[Missed Call] Error recording call event:", callEvtErr);
+    } else {
+      try {
+        await FollowupModel.create(followup);
+      } catch (error) {
+        console.warn("[Missed Call] Note creating Followup entry:", error.message);
+      }
     }
 
     // Broadcast lead update via Socket.IO
@@ -2278,7 +2506,7 @@ export const handleMissedCall = async (req, res) => {
     let whatsappError = null;
     let dispatchedMessageText = "";
 
-    if (sendWhatsApp) {
+    if ((!androidCall || createdFollowup) && sendWhatsApp) {
       try {
         const recentMessage = await MessageModel.findOne({
           leadId: lead._id,
@@ -2380,7 +2608,7 @@ export const handleMissedCall = async (req, res) => {
     });
   } catch (error) {
     console.error("[Missed Call] Error processing missed call:", error);
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
       message: `Failed to process missed call: ${error.message}`,
     });

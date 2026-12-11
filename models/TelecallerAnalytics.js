@@ -18,6 +18,7 @@ const telecallerAnalyticsSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    appliedCallEventIds: { type: [String], default: undefined, select: false },
     totalCalls: { type: Number, default: 0 },
     talkTime: { type: Number, default: 0 }, // in seconds
     incoming: { type: Number, default: 0 },
@@ -31,8 +32,15 @@ const telecallerAnalyticsSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Create compound index for querying salesperson by date efficiently
-telecallerAnalyticsSchema.index({ salespersonId: 1, date: 1 });
+// Create compound indexes for querying salesperson by date efficiently
+// Enforce uniqueness per (salespersonId, date) to prevent concurrent upsert race duplicates
+telecallerAnalyticsSchema.index(
+  { salespersonId: 1, date: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { salespersonId: { $type: 'objectId' } },
+  }
+);
 telecallerAnalyticsSchema.index({ salesperson: 1, date: 1 });
 
 const TelecallerAnalytics = mongoose.model('TelecallerAnalytics', telecallerAnalyticsSchema);

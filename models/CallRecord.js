@@ -99,6 +99,10 @@ callRecordSchema.index({ recordingUrl: 1 }, { partialFilterExpression: { recordi
 callRecordSchema.index({ callStatus: 1, calledAt: -1 });
 callRecordSchema.index({ callType: 1, calledAt: -1 });
 callRecordSchema.index({ callEventId: 1 }, { unique: true, sparse: true });
+callRecordSchema.index(
+  { organizationId: 1, callEventId: 1 },
+  { unique: true, partialFilterExpression: { callEventId: { $type: "string" } } },
+);
 
 const normalizePhone = function () {
   if (this.customerPhone) {

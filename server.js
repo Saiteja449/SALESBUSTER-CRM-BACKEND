@@ -47,7 +47,6 @@ import walletRoutes from "./routes/walletRoutes.js";
 import apiActivityLogger from "./middleware/apiActivityLogger.js";
 import { recordApiActivityLog } from "./services/telemetryService.js";
 
-// Socket & WhatsApp Cloud Imports
 import { initSocket, getIO } from "./socket/socket.js";
 import {
   startBackgroundWorkers,
@@ -58,6 +57,7 @@ import {
   getWebhookSecurityDiagnostics,
   logStartupDiagnostics,
 } from "./utils/securityDiagnostics.js";
+import { startLeadStatusScheduler } from "./services/leadStatusScheduler.js";
 export { getWebhookSecurityDiagnostics, logStartupDiagnostics };
 
 dotenv.config();
@@ -235,6 +235,9 @@ const startServer = async () => {
 
     // Start all periodic background workers and scheduled tasks
     startBackgroundWorkers(getIO());
+
+    // Start background scheduler to move 24h+ New leads to Not Attended
+    startLeadStatusScheduler();
   });
 };
 

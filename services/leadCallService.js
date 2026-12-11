@@ -44,6 +44,11 @@ export const recordLeadCallAtomic = async ({
     throw new Error("LeadModel is required for recordLeadCallAtomic");
   }
 
+  const retry = () => recordLeadCallAtomic({
+    LeadModel, leadId, phone, salespersonId, salespersonName, callEventId,
+    recordingObj, callType, status, duration, calledAt,
+  });
+
   const now = new Date();
   const repIdStr = salespersonId ? String(salespersonId).trim() : null;
   const repNameStr = salespersonName ? String(salespersonName).trim() : "Sales Representative";
@@ -112,7 +117,7 @@ export const recordLeadCallAtomic = async ({
   // EXACT same recording file (by name, URL, or _id) is already attached to
   // prevent duplicate recordings on network retries.
   // ---------------------------------------------------------------------------
-  if (matchedCallIndex === -1 && recordingObj) {
+  if (matchedCallIndex === -1 && recordingObj && !cleanCallEventId) {
     matchedCallIndex = history.findIndex((entry) => {
       const matchUrl = recordingObj.url && entry.recordingUrl && entry.recordingUrl === recordingObj.url;
       const matchName = recordingObj.name && entry.recordingName && entry.recordingName === recordingObj.name;
@@ -138,19 +143,31 @@ export const recordLeadCallAtomic = async ({
       if (cleanCallEventId && !recordingObj.callEventId) {
         recordingObj.callEventId = cleanCallEventId;
       }
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = recordingObj.url || null;
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = recordingObj.name || null;
-      updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = recordingObj._id || null;
 
-      const alreadyHasRecording = (lead.recordings || []).some(
+      const existingRecording = (lead.recordings || []).find(
         (r) =>
           (recordingObj._id && r._id && String(r._id) === String(recordingObj._id)) ||
-          (recordingObj.url && r.url === recordingObj.url) ||
-          (recordingObj.name && r.name === recordingObj.name) ||
-          (cleanCallEventId && r.callEventId && String(r.callEventId) === cleanCallEventId)
+          (cleanCallEventId
+            ? String(r.callEventId || "") === cleanCallEventId
+            : (recordingObj.url && r.url === recordingObj.url) ||
+              (recordingObj.name && r.name === recordingObj.name))
       );
 
-      if (!alreadyHasRecording) {
+      if (existingRecording) {
+        const matchedEntry = history[matchedCallIndex];
+        if (existingRecording.url && matchedEntry.recordingUrl !== existingRecording.url) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = existingRecording.url;
+        }
+        if (existingRecording.name && matchedEntry.recordingName !== existingRecording.name) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = existingRecording.name;
+        }
+        if (existingRecording._id && String(matchedEntry.recordingId || "") !== String(existingRecording._id)) {
+          updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = existingRecording._id;
+        }
+      } else {
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingUrl`] = recordingObj.url || null;
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingName`] = recordingObj.name || null;
+        updateOps.$set[`callHistory.${matchedCallIndex}.recordingId`] = recordingObj._id || null;
         updateOps.$push = { recordings: recordingObj };
       }
     }
@@ -163,7 +180,13 @@ export const recordLeadCallAtomic = async ({
     let updatedLead = null;
     if (Object.keys(updateOps.$set).length > 0 || updateOps.$push) {
       updatedLead = await LeadModel.findOneAndUpdate(
-        { _id: lead._id },
+        {
+          _id: lead._id,
+          ...(updateOps.$push && {
+            [`callHistory.${matchedCallIndex}.recordingId`]: history[matchedCallIndex].recordingId || null,
+            [`callHistory.${matchedCallIndex}.recordingUrl`]: history[matchedCallIndex].recordingUrl || null,
+          }),
+        },
         updateOps,
         { new: true, returnDocument: "after" }
       );
@@ -171,7 +194,7 @@ export const recordLeadCallAtomic = async ({
       updatedLead = lead;
     }
 
-    return updatedLead;
+    return updatedLead || retry();
   }
 
   // ---------------------------------------------------------------------------
@@ -200,9 +223,10 @@ export const recordLeadCallAtomic = async ({
   };
 
   const existingRepIndex = (lead.repCallCounts || []).findIndex((rep) => {
-    if (repIdStr && rep.salespersonId && String(rep.salespersonId) === repIdStr) {
-      return true;
+    if (repIdStr && rep.salespersonId) {
+      return String(rep.salespersonId) === repIdStr;
     }
+    if (repIdStr) return false;
     if (repNameStr && rep.salespersonName && rep.salespersonName.toLowerCase() === repNameStr.toLowerCase()) {
       return true;
     }
@@ -258,12 +282,11 @@ export const recordLeadCallAtomic = async ({
       },
     };
 
-    const insertFilter = cleanCallEventId
-      ? {
-          _id: lead._id,
-          callHistory: { $not: { $elemMatch: { callEventId: cleanCallEventId } } },
-        }
-      : { _id: lead._id };
+    const insertFilter = { _id: lead._id };
+    if (cleanCallEventId) {
+      insertFilter.callHistory = { $not: { $elemMatch: { callEventId: cleanCallEventId } } };
+      insertFilter[`repCallCounts.${(lead.repCallCounts || []).length}`] = { $exists: false };
+    }
     updatedLead = await LeadModel.findOneAndUpdate(
       insertFilter,
       pushOps,
@@ -271,46 +294,6 @@ export const recordLeadCallAtomic = async ({
     );
   }
 
-  // A concurrent request may have inserted the same event after our initial read.
-  // The conditional insert above makes exactly one request increment the counters;
-  // reload the winner and attach any recording data without incrementing again.
-  if (!updatedLead && cleanCallEventId) {
-    const latestLead = await LeadModel.findOne({ _id: lead._id });
-    const latestHistory = latestLead?.callHistory || [];
-    const duplicateIndex = latestHistory.findIndex(
-      (entry) => entry.callEventId && String(entry.callEventId).trim() === cleanCallEventId
-    );
-    if (duplicateIndex >= 0) {
-      const duplicate = latestHistory[duplicateIndex];
-      const mergeSet = {};
-      const mergeUpdate = { $set: mergeSet };
-      if (recordingObj) {
-        mergeSet[`callHistory.${duplicateIndex}.recordingUrl`] = recordingObj.url || null;
-        mergeSet[`callHistory.${duplicateIndex}.recordingName`] = recordingObj.name || null;
-        mergeSet[`callHistory.${duplicateIndex}.recordingId`] = recordingObj._id || null;
-        const hasRecording = (latestLead.recordings || []).some(
-          (item) => item.callEventId === cleanCallEventId ||
-            (recordingObj.url && item.url === recordingObj.url)
-        );
-        if (!hasRecording) {
-          recordingObj.callEventId = cleanCallEventId;
-          mergeUpdate.$push = { recordings: recordingObj };
-        }
-      }
-      if (callDuration > 0 && !duplicate.duration) {
-        mergeSet[`callHistory.${duplicateIndex}.duration`] = callDuration;
-        mergeSet[`callHistory.${duplicateIndex}.status`] = "connected";
-      }
-      if (Object.keys(mergeSet).length > 0 || mergeUpdate.$push) {
-        return await LeadModel.findOneAndUpdate(
-          { _id: lead._id, [`callHistory.${duplicateIndex}.callEventId`]: cleanCallEventId },
-          mergeUpdate,
-          { new: true, returnDocument: "after" }
-        );
-      }
-      return latestLead;
-    }
-  }
-
+  if (!updatedLead && cleanCallEventId) return retry();
   return updatedLead;
 };

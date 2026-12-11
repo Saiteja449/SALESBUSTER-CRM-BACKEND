@@ -655,3 +655,173 @@ test("10. Without stable ID, separate calls are kept and never merged by broad t
   assert.equal(mockLeadModel.doc.callHistory[0].duration, 20);
   assert.equal(mockLeadModel.doc.callHistory[1].duration, 40);
 });
+
+test("11. Retried recording upload with new URL/_id preserves canonical recording link in callHistory", async () => {
+  const repId = new mongoose.Types.ObjectId();
+  const leadId = new mongoose.Types.ObjectId();
+  const originalRecId = new mongoose.Types.ObjectId();
+  const retryRecId = new mongoose.Types.ObjectId();
+
+  const mockLeadModel = createMockLeadModel({
+    _id: leadId,
+    name: "Shubham",
+    phone: "7799249999",
+    status: "New",
+    callCount: 0,
+    repCallCounts: [],
+    callHistory: [],
+    recordings: [],
+    lastCallAt: null,
+  });
+
+  // First upload succeeds
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: null,
+    recordingObj: {
+      _id: originalRecId,
+      name: "7799249999_7799249999__20261210114011.mp3",
+      url: "https://api.salesbuster.ai/uploads/1796883076914-7799249999_7799249999__20261210114011.mp3",
+      duration: 0,
+    },
+    calledAt: new Date("2026-12-10T06:11:16.929Z"),
+  });
+
+  // Retry upload arrives later with new Multer timestamp URL and new _id, same file name
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: null,
+    recordingObj: {
+      _id: retryRecId,
+      name: "7799249999_7799249999__20261210114011.mp3",
+      url: "https://api.salesbuster.ai/uploads/1796883181842-7799249999_7799249999__20261210114011.mp3",
+      duration: 0,
+    },
+    calledAt: new Date("2026-12-10T06:13:01.842Z"),
+  });
+
+  assert.equal(mockLeadModel.doc.callCount, 1);
+  assert.equal(mockLeadModel.doc.callHistory.length, 1);
+  assert.equal(mockLeadModel.doc.recordings.length, 1);
+  assert.equal(
+    mockLeadModel.doc.callHistory[0].recordingUrl,
+    "https://api.salesbuster.ai/uploads/1796883076914-7799249999_7799249999__20261210114011.mp3",
+    "callHistory must keep the canonical recordingUrl from recordings[0]"
+  );
+  assert.equal(
+    String(mockLeadModel.doc.callHistory[0].recordingId),
+    String(originalRecId),
+    "callHistory must keep the canonical recordingId from recordings[0]"
+  );
+});
+
+test("12. log-call then recording upload with matching callEventId merges without double-counting", async () => {
+  const repId = new mongoose.Types.ObjectId();
+  const leadId = new mongoose.Types.ObjectId();
+  const recId = new mongoose.Types.ObjectId();
+
+  const mockLeadModel = createMockLeadModel({
+    _id: leadId,
+    name: "Shubham",
+    phone: "7799249999",
+    status: "New",
+    callCount: 0,
+    repCallCounts: [],
+    callHistory: [],
+    recordings: [],
+    lastCallAt: null,
+  });
+
+  // Step 1: /analytics/log-call logs the call with callEventId
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: "evt_shared_123",
+    duration: 42,
+    calledAt: new Date("2026-12-10T07:00:00.000Z"),
+  });
+
+  // Step 2: Mobile recording upload arrives later with the SAME callEventId
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: "evt_shared_123",
+    recordingObj: {
+      _id: recId,
+      name: "7799249999__20261210123000.mp3",
+      url: "https://api.salesbuster.ai/uploads/7799249999__20261210123000.mp3",
+      duration: 42,
+    },
+    calledAt: new Date("2026-12-10T07:00:45.000Z"),
+  });
+
+  assert.equal(mockLeadModel.doc.callCount, 1, "Call must not be double-counted");
+  assert.equal(mockLeadModel.doc.repCallCounts[0].count, 1);
+  assert.equal(mockLeadModel.doc.callHistory.length, 1);
+  assert.equal(mockLeadModel.doc.recordings.length, 1);
+  assert.equal(
+    mockLeadModel.doc.callHistory[0].recordingUrl,
+    "https://api.salesbuster.ai/uploads/7799249999__20261210123000.mp3"
+  );
+});
+
+test("13. Recording upload then log-call with matching callEventId attaches duration without double-counting", async () => {
+  const repId = new mongoose.Types.ObjectId();
+  const leadId = new mongoose.Types.ObjectId();
+  const recId = new mongoose.Types.ObjectId();
+
+  const mockLeadModel = createMockLeadModel({
+    _id: leadId,
+    name: "Shubham",
+    phone: "7799249999",
+    status: "New",
+    callCount: 0,
+    repCallCounts: [],
+    callHistory: [],
+    recordings: [],
+    lastCallAt: null,
+  });
+
+  // Step 1: Mobile recording upload arrives first with callEventId and duration: 0
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: "rep_7799249999_1796886300",
+    recordingObj: {
+      _id: recId,
+      name: "7799249999__20261210123500.mp3",
+      url: "https://api.salesbuster.ai/uploads/7799249999__20261210123500.mp3",
+      duration: 0,
+    },
+    calledAt: new Date("2026-12-10T07:05:30.000Z"),
+  });
+
+  // Step 2: /analytics/log-call arrives later with the SAME callEventId and duration: 55
+  await recordLeadCallAtomic({
+    LeadModel: mockLeadModel,
+    leadId,
+    salespersonId: repId,
+    salespersonName: "Madhu",
+    callEventId: "rep_7799249999_1796886300",
+    duration: 55,
+    calledAt: new Date("2026-12-10T07:05:00.000Z"),
+  });
+
+  assert.equal(mockLeadModel.doc.callCount, 1, "Call must not be double-counted");
+  assert.equal(mockLeadModel.doc.repCallCounts[0].count, 1);
+  assert.equal(mockLeadModel.doc.callHistory.length, 1);
+  assert.equal(mockLeadModel.doc.callHistory[0].duration, 55);
+  assert.equal(mockLeadModel.doc.callHistory[0].callEventId, "rep_7799249999_1796886300");
+});

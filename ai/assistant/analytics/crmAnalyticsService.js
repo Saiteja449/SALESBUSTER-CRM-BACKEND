@@ -119,7 +119,7 @@ export const getCRMOverview = async ({
                         {
                           $in: [
                             "$status",
-                            ["Not Interested", "Price Issue", "Not Attended", "Lost", "lost"],
+                            ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "DND", "Lost", "lost"],
                           ],
                         },
                         1,
@@ -521,7 +521,7 @@ export const getSalespersonAnalytics = async ({
         lostLeads: {
           $sum: {
             $cond: [
-              { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Lost", "lost"]] },
+              { $in: ["$status", ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "DND", "Lost", "lost"]] },
               1,
               0,
             ],
