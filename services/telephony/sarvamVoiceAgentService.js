@@ -3,6 +3,7 @@ import { findLeadByPhone } from "./telephonyService.js";
 
 const SARVAM_APP_AUTHORING_BASE = "https://apps.sarvam.ai/api/app-authoring";
 const SARVAM_OUTBOUNDS_BASE = "https://apps.sarvam.ai/api/outbounds";
+const SARVAM_ANALYTICS_BASE = "https://apps.sarvam.ai/api/analytics";
 
 function normalizeSarvamPhone(phone = "") {
   const raw = String(phone || "").trim();
@@ -294,4 +295,183 @@ export async function handleSarvamWebhook(payload = {}) {
   }
 
   return { processed: true, attemptId, callStatus };
+}
+
+export async function syncSarvamInteractions({
+  organizationId,
+  tenantModels,
+  startDate = "",
+  endDate = "",
+}) {
+  const { TelephonyConfig } = getMasterModels();
+  const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+  const sarvam = cfg?.sarvam || {};
+
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !sarvam.appId) {
+    throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
+  }
+
+  const end = endDate ? new Date(`${endDate}T23:59:59+05:30`) : new Date();
+  const start = startDate
+    ? new Date(`${startDate}T00:00:00+05:30`)
+    : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+  const base = `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
+    sarvam.orgId
+  )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(sarvam.appId)}`;
+
+  const params = new URLSearchParams({
+    start_datetime: start.toISOString(),
+    end_datetime: end.toISOString(),
+  });
+
+  const res = await fetch(`${base}/interactions?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      "X-API-Key": String(sarvam.apiKey).trim(),
+      Accept: "application/json",
+    },
+  });
+
+  const rawText = await res.text().catch(() => "");
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { rawText };
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam Analytics API error (${res.status})`
+    );
+  }
+
+  const interactions = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.interactions)
+    ? data.interactions
+    : Array.isArray(data?.items)
+    ? data.items
+    : Array.isArray(data?.data)
+    ? data.data
+    : [];
+
+  const { CallRecord } = tenantModels;
+  let synced = 0;
+
+  for (const item of interactions.slice(0, 50)) {
+    const interactionId = String(item?.interaction_id || item?.id || "").trim();
+    if (!interactionId || !CallRecord) continue;
+
+    let transcriptText = formatSarvamTranscript(item?.transcript || item?.messages);
+    if (!transcriptText) {
+      try {
+        const tRes = await fetch(`${base}/transcripts/${encodeURIComponent(interactionId)}`, {
+          method: "GET",
+          headers: {
+            "X-API-Key": String(sarvam.apiKey).trim(),
+            Accept: "application/json",
+          },
+        });
+        if (tRes.ok) {
+          const tData = await tRes.json().catch(() => ({}));
+          transcriptText = formatSarvamTranscript(tData?.messages || tData?.transcript);
+        }
+      } catch {
+        // Ignore transcript fetch error for individual item
+      }
+    }
+
+    const durationSeconds = Math.round(Number(item?.duration_in_seconds || item?.duration || 0) || 0);
+    const variablesSummary =
+      item?.variables && typeof item.variables === "object"
+        ? Object.entries(item.variables)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(" | ")
+        : "";
+    const customerPhone = String(
+      item?.user_contact_masked || item?.user_phone_number || item?.user_identifier || "Unknown"
+    ).trim();
+    const calledAtRaw = item?.start_datetime || item?.created_at || item?.timestamp;
+    const calledAt = calledAtRaw && !Number.isNaN(new Date(calledAtRaw).getTime())
+      ? new Date(calledAtRaw)
+      : new Date();
+
+    const dirRaw = String(item?.direction || item?.call_type || "").toLowerCase();
+    const callType = dirRaw.includes("in") ? "incoming" : "outgoing";
+
+    const updateSet = {
+      provider: "sarvam",
+      source: "SarvamVoiceAgent",
+      callStatus: durationSeconds > 0 ? "connected" : "missed",
+      durationSeconds,
+      talkDurationSeconds: durationSeconds,
+      salespersonName: "Sarvam AI Agent",
+      recordingUrl: `sarvam://${interactionId}`,
+    };
+    if (transcriptText) updateSet.notes = transcriptText;
+    if (variablesSummary || transcriptText) {
+      updateSet.aiSummary = variablesSummary || transcriptText.slice(0, 400);
+      updateSet.aiAnalyzedAt = new Date();
+    }
+
+    await CallRecord.findOneAndUpdate(
+      { callEventId: interactionId },
+      {
+        $set: updateSet,
+        $setOnInsert: {
+          callEventId: interactionId,
+          providerCallId: interactionId,
+          organizationId,
+          customerPhone,
+          customerName: item?.user_identifier || "",
+          callType,
+          calledAt,
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+    synced += 1;
+  }
+
+  return { fetched: interactions.length, synced };
+}
+
+export async function fetchSarvamRecording({ organizationId, interactionId }) {
+  const { TelephonyConfig } = getMasterModels();
+  const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+  const sarvam = cfg?.sarvam || {};
+
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !sarvam.appId) {
+    throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
+  }
+
+  const cleanId = String(interactionId || "").replace(/^sarvam:\/\//, "").trim();
+  if (!cleanId) {
+    throw new Error("interactionId is required.");
+  }
+
+  const url = `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
+    sarvam.orgId
+  )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(
+    sarvam.appId
+  )}/recordings/${encodeURIComponent(cleanId)}`;
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      "X-API-Key": String(sarvam.apiKey).trim(),
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Sarvam recording not available (${res.status})`);
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  return {
+    buffer: Buffer.from(arrayBuffer),
+    contentType: res.headers.get("content-type") || "audio/wav",
+  };
 }

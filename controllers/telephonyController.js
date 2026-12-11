@@ -12,6 +12,8 @@ import {
   fetchSarvamDeployments,
   triggerSarvamOutboundCall,
   handleSarvamWebhook,
+  syncSarvamInteractions,
+  fetchSarvamRecording,
 } from "../services/telephony/sarvamVoiceAgentService.js";
 
 function maskSecret(val = "") {
@@ -1525,5 +1527,34 @@ export const sarvamStatusWebhook = async (req, res) => {
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const syncSarvamCalls = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { startDate = "", endDate = "" } = req.body || {};
+    const result = await syncSarvamInteractions({
+      organizationId,
+      tenantModels: req.tenantModels,
+      startDate,
+      endDate,
+    });
+    return res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to sync Sarvam calls" });
+  }
+};
+
+export const streamSarvamRecording = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const interactionId = String(req.query.interactionId || "").trim();
+    const { buffer, contentType } = await fetchSarvamRecording({ organizationId, interactionId });
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Content-Length", buffer.length);
+    return res.status(200).send(buffer);
+  } catch (err) {
+    return res.status(404).json({ success: false, message: err.message || "Recording not found" });
   }
 };
