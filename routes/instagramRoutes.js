@@ -7,6 +7,7 @@ import {
   disconnectInstagramAccount,
   resubscribeInstagramWebhooks,
   syncInstagramCommentsHandler,
+  getFacebookPageEngagement,
   getAutomationRules,
   createAutomationRule,
   updateAutomationRule,
@@ -30,6 +31,7 @@ router.get("/status", protect, requireCrmAccount, getInstagramStatus);
 router.post("/disconnect", protect, requireCrmAccount, disconnectInstagramAccount);
 router.post("/subscribe-webhooks", protect, requireCrmAccount, resubscribeInstagramWebhooks);
 router.post("/sync-comments", protect, requireCrmAccount, syncInstagramCommentsHandler);
+router.get("/page-engagement", protect, requireCrmAccount, getFacebookPageEngagement);
 
 // Protected Automation Rules CRUD
 router.get("/rules", protect, requireCrmAccount, getAutomationRules);

@@ -1289,3 +1289,93 @@ export const sendInstagramAgentMessage = async (req, res) => {
     return res.status(500).json({ success: false, message: err.message });
   }
 };
+
+/**
+ * GET /api/instagram/page-engagement
+ * Demonstrates pages_read_engagement & pages_manage_metadata by fetching
+ * connected Facebook Page identity, recent Page posts/engagement, and subscribed webhook apps.
+ */
+export const getFacebookPageEngagement = async (req, res) => {
+  const organizationId = req.user?.organizationId || req.organization?._id;
+  const tenantModels = req.tenantModels || getTenantModels(req.organization?.tenantDbName);
+
+  try {
+    let account = null;
+    if (tenantModels?.InstagramAccount) {
+      account = await tenantModels.InstagramAccount.findOne({ organizationId, status: "connected" });
+    }
+    if (!account) {
+      const { InstagramAccount: MasterInstagramAccount } = getMasterModels();
+      if (MasterInstagramAccount) {
+        account = await MasterInstagramAccount.findOne({ organizationId, status: "connected" });
+      }
+    }
+
+    if (!account || !account.facebookPageId || !account.pageAccessTokenEncrypted) {
+      return res.status(400).json({
+        success: false,
+        message: "No connected Facebook Page found. Connect your Meta / Instagram account first.",
+      });
+    }
+
+    const pageToken = decryptApiKey(account.pageAccessTokenEncrypted);
+    if (!pageToken) {
+      return res.status(400).json({
+        success: false,
+        message: "Page access token could not be decrypted. Please reconnect your Meta account.",
+      });
+    }
+
+    const base = getGraphApiBaseUrl();
+    const pageId = encodeURIComponent(account.facebookPageId);
+    const tokenParam = encodeURIComponent(pageToken);
+
+    const [pageRes, postsRes, subsRes] = await Promise.all([
+      fetch(`${base}/${pageId}?fields=id,name,picture{url},followers_count,fan_count&access_token=${tokenParam}`),
+      fetch(
+        `${base}/${pageId}/posts?fields=id,message,story,created_time,permalink_url,full_picture,likes.summary(true),comments.summary(true)&limit=6&access_token=${tokenParam}`
+      ),
+      fetch(`${base}/${pageId}/subscribed_apps?access_token=${tokenParam}`),
+    ]);
+
+    const [pageJson, postsJson, subsJson] = await Promise.all([
+      pageRes.json().catch(() => ({})),
+      postsRes.json().catch(() => ({})),
+      subsRes.json().catch(() => ({})),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      page: pageJson?.id
+        ? {
+            id: pageJson.id,
+            name: pageJson.name || account.facebookPageName || "Connected Facebook Page",
+            pictureUrl: pageJson?.picture?.data?.url || "",
+            followersCount: pageJson.followers_count ?? pageJson.fan_count ?? null,
+          }
+        : {
+            id: account.facebookPageId,
+            name: account.facebookPageName || "Connected Facebook Page",
+            pictureUrl: "",
+            followersCount: null,
+          },
+      posts: Array.isArray(postsJson?.data)
+        ? postsJson.data.map((p) => ({
+            id: p.id,
+            message: p.message || p.story || "(Media post)",
+            createdTime: p.created_time || null,
+            permalinkUrl: p.permalink_url || "",
+            fullPicture: p.full_picture || "",
+            likesCount: p?.likes?.summary?.total_count ?? 0,
+            commentsCount: p?.comments?.summary?.total_count ?? 0,
+          }))
+        : [],
+      postsError: postsJson?.error?.message || null,
+      subscribedApps: Array.isArray(subsJson?.data) ? subsJson.data : [],
+      subsError: subsJson?.error?.message || null,
+    });
+  } catch (err) {
+    console.error("[getFacebookPageEngagement] Error:", err);
+    return res.status(500).json({ success: false, message: err.message || "Failed to fetch Page engagement" });
+  }
+};
