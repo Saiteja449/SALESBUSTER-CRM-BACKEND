@@ -147,6 +147,8 @@ export const checkSubscriptionActive = (req, res, next) => {
 
   // 2. Bypass public authentication routes, static chat, webhooks, website leads, and health checks
   const path = req.path || req.originalUrl || "";
+  const normalizedPath = String(path).split("?")[0].replace(/\/+$/, "");
+  const isUsersListRead = req.method === "GET" && normalizedPath === "/api/users";
   if (
     path.startsWith("/api/auth/login") ||
     path.startsWith("/api/auth/forgot-password") ||
@@ -182,7 +184,7 @@ export const checkSubscriptionActive = (req, res, next) => {
 
     if (req.organization.accountType !== "guest" && req.organization.subscriptionEndDate) {
       const isExpired = new Date() > new Date(req.organization.subscriptionEndDate);
-      if (isExpired) {
+      if (isExpired && !isUsersListRead) {
         return res.status(403).json({
           success: false,
           subscriptionExpired: true,
