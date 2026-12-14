@@ -437,6 +437,10 @@ export const connectWhatsApp = async (param1, param2, param3) => {
             sessions[sessionId].sock = null;
           }
 
+          // A 500 from Baileys is DisconnectReason.badSession. Reusing these
+          // credentials causes a permanent reconnect loop and prevents QR pairing.
+          const isBadSession = statusCode === DisconnectReason.badSession;
+
           // Check if connection was closed because QR code expired (408 or "QR refs attempts ended")
           const isQrExpired =
             statusCode === 408 &&
@@ -450,8 +454,21 @@ export const connectWhatsApp = async (param1, param2, param3) => {
             statusCode === 401 ||
             statusCode === 403;
 
-          // Update status to disconnected
-          updateSessionStatus(sessionId, "disconnected");
+          // Update status to disconnected and clear stale QR state before recovery.
+          await updateSessionStatus(sessionId, "disconnected");
+
+          if (isBadSession) {
+            try {
+              const models = await getModelsForSession(sessionId);
+              const AuthModel = models?.WhatsAppAuthState || (await import("../models/WhatsAppAuthState.js")).default;
+              await AuthModel.deleteMany({ sessionId });
+              console.warn(`[WhatsApp] Cleared rejected auth state for ${sessionId}; retrying with a fresh QR session.`);
+              scheduleReconnect(sessionId, RECONNECT_DELAY_MS);
+            } catch (authErr) {
+              console.error(`[WhatsApp] Could not clear rejected auth state for ${sessionId}; stopping reconnect to avoid a loop:`, authErr);
+            }
+            return;
+          }
 
           // Guard against QR generation loops:
           // If the session was waiting for a QR scan or the QR expired, DO NOT auto-reconnect.
@@ -2960,11 +2977,12 @@ export const startWhatsAppWatchdog = () => {
               const current = sessions[sId];
               const isLive = current?.sock && current?.status === "connected";
               const isConnecting = current?.status === "connecting";
+              const isWaitingForQrScan = current?.status === "qr";
               const hasPendingReconnect = reconnectTimers.has(sId);
 
               // Only auto-reconnect if socket is not live, not actively connecting,
               // and does not already have a pending reconnect timer scheduled by the close handler
-              if (!isLive && !isConnecting && !hasPendingReconnect) {
+              if (!isLive && !isConnecting && !isWaitingForQrScan && !hasPendingReconnect) {
                 console.log(
                   `[WhatsApp Watchdog] Session ${sId} ("${org.name}") has saved credentials but is currently ${current?.status || "unloaded"}. Auto-reconnecting...`
                 );
@@ -2992,8 +3010,9 @@ export const startWhatsAppWatchdog = () => {
               const current = sessions[sId];
               const isLive = current?.sock && current?.status === "connected";
               const isConnecting = current?.status === "connecting";
+              const isWaitingForQrScan = current?.status === "qr";
               const hasPendingReconnect = reconnectTimers.has(sId);
-              if (!isLive && !isConnecting && !hasPendingReconnect) {
+              if (!isLive && !isConnecting && !isWaitingForQrScan && !hasPendingReconnect) {
                 console.log(
                   `[WhatsApp Watchdog] Rep session ${sId} ("${org.name}") is ${current?.status || "unloaded"}. Auto-reconnecting...`
                 );
