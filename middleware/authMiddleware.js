@@ -141,7 +141,8 @@ export const protect = async (req, res, next) => {
           if (req.organization.accountType !== "guest" && req.organization.subscriptionEndDate) {
             const isExpired = new Date() > new Date(req.organization.subscriptionEndDate);
             const billingPath = String(req.originalUrl || "").split("?")[0];
-            const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(billingPath) || /\/organizations\/my-org$/.test(billingPath);
+            const normalizedPath = billingPath.replace(/\/+$/, "");
+            const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(normalizedPath) || /\/organizations\/my-org$/.test(normalizedPath) || (req.method === "GET" && /\/api\/users$/.test(normalizedPath));
             if (isExpired && !canManageRenewal) {
               return res.status(403).json({
                 success: false,
