@@ -45,6 +45,7 @@ import cashfreeRoutes from "./routes/cashfreeRoutes.js";
 import developerRoutes from "./routes/developerRoutes.js";
 import walletRoutes from "./routes/walletRoutes.js";
 import apiActivityLogger from "./middleware/apiActivityLogger.js";
+import { whatsappWebhookDiagnostics, WHATSAPP_DIAGNOSTICS_VERSION } from "./middleware/whatsappWebhookDiagnostics.js";
 import { recordApiActivityLog } from "./services/telemetryService.js";
 
 import { initSocket, getIO } from "./socket/socket.js";
@@ -70,6 +71,9 @@ dns.lookup("smtp.gmail.com", { all: true }, (err, addresses) => {
 });
 
 const app = express();
+console.log("[WhatsAppMessage]", JSON.stringify({ time: new Date().toISOString(), stage: "diagnostics_enabled", diagnosticsVersion: WHATSAPP_DIAGNOSTICS_VERSION, pid: process.pid }));
+// Log arrival before CORS, body parsing, tenant lookup or subscription checks.
+app.use(whatsappWebhookDiagnostics);
 app.set("trust proxy", 1);
 const server = http.createServer(app);
 
