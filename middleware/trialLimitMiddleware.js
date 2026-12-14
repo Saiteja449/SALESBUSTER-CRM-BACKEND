@@ -3,6 +3,7 @@ export const TRIAL_LIMITS = {
   maxSeats: 2,
   maxLeads: 50,
   maxAiMessagesPerDay: 20,
+  walletCreditInr: 50,
 };
 
 /**

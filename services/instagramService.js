@@ -4,6 +4,7 @@ import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
+import { isOrganizationSubscriptionActive } from "./addonEntitlementService.js";
 
 const emitInstagramRealtime = (io, organizationId, contact, message, leadId = null) => {
   const activeIo = io || getIO();
@@ -1417,6 +1418,9 @@ export const syncRecentInstagramComments = async (organizationId, io = null) => 
     const { Organization } = getMasterModels();
     const org = await Organization.findById(organizationId).lean();
     if (!org || !org.tenantDbName) return { synced: 0, error: "Organization not found" };
+    if (!isOrganizationSubscriptionActive(org)) {
+      return { synced: 0, error: "Organization subscription is inactive or expired" };
+    }
 
     const tenantModels = getTenantModels(org.tenantDbName);
     const { InstagramAccount, InstagramMessage } = tenantModels;

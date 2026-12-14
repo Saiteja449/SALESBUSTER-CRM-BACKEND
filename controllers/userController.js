@@ -61,6 +61,10 @@ export const getUsers = async (req, res) => {
             subscriptionPlan: req.organization.subscriptionPlan,
             subscriptionStartDate: req.organization.subscriptionStartDate,
             subscriptionEndDate: req.organization.subscriptionEndDate,
+            isTrial: Boolean(req.organization.isTrial),
+            trialStartDate: req.organization.trialStartDate,
+            trialEndsAt: req.organization.trialEndsAt,
+            trialConverted: Boolean(req.organization.trialConverted),
             status: req.organization.status,
           }
         : null,

@@ -584,7 +584,7 @@ export const renewSubscription = async (req, res) => {
     // Otherwise extend from current subscriptionEndDate
     const now = new Date();
     const baseDate =
-      org.subscriptionEndDate && new Date(org.subscriptionEndDate) > now
+      !org.isTrial && org.subscriptionEndDate && new Date(org.subscriptionEndDate) > now
         ? new Date(org.subscriptionEndDate)
         : now;
 
@@ -593,6 +593,10 @@ export const renewSubscription = async (req, res) => {
     org.subscriptionPlan = targetPlan;
     org.subscriptionStartDate = baseDate;
     org.subscriptionEndDate = newEndDate;
+    if (org.isTrial) {
+      org.isTrial = false;
+      org.trialConverted = true;
+    }
     org.status = "active";
     if (amountPaid != null) {
       org.amountPaid = (org.amountPaid || 0) + Number(amountPaid);

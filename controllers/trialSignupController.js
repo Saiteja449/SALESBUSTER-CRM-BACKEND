@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { getMasterModels, getTenantModels, generateTenantDbName } from "../services/tenantManager.js";
 import { TRIAL_LIMITS } from "../middleware/trialLimitMiddleware.js";
 import { sendTenantWelcomeEmail } from "../helpers/emailHelper.js";
+import { creditAiWallet } from "../services/aiWalletService.js";
 
 /** Creates a CRM trial workspace and emails generated login credentials. */
 export const registerTrialWorkspace = async (req, res) => {
@@ -84,6 +85,14 @@ export const registerTrialWorkspace = async (req, res) => {
         isOrgOwner: true,
         status: "active",
         accountType: "crm",
+      });
+      await creditAiWallet({
+        organizationId: org._id,
+        amountInr: TRIAL_LIMITS.walletCreditInr,
+        category: "admin_adjustment",
+        orderId: `free-trial-wallet-${org._id}`,
+        description: "AI wallet credit included with free trial.",
+        metadata: { source: "free_trial", isTrial: true },
       });
     } catch (provisionError) {
       if (org?._id) await Organization.findByIdAndDelete(org._id).catch(() => {});

@@ -1,5 +1,6 @@
 import { getMasterModels } from "../services/tenantManager.js";
 import { TRIAL_LIMITS } from "../middleware/trialLimitMiddleware.js";
+import { creditAiWallet } from "../services/aiWalletService.js";
 
 /**
  * POST /api/payment/cashfree/trial/start
@@ -45,6 +46,14 @@ export const startFreeTrialHandler = async (req, res) => {
     org.subscriptionEndDate = trialEndsAt;
     org.status = "active";
     await org.save();
+    await creditAiWallet({
+      organizationId: org._id,
+      amountInr: TRIAL_LIMITS.walletCreditInr,
+      category: "admin_adjustment",
+      orderId: `free-trial-wallet-${org._id}`,
+      description: "AI wallet credit included with free trial.",
+      metadata: { source: "free_trial", isTrial: true },
+    });
 
     return res.status(200).json({
       success: true,
