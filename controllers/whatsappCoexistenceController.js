@@ -383,6 +383,7 @@ export const onboardCoexistenceAccount = async (req, res) => {
 
     const accountPayload = {
       organizationId,
+      userId: null,
       wabaId,
       phoneNumberId,
       displayPhone,

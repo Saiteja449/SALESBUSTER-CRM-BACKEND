@@ -7,6 +7,12 @@ import { getIO } from "../socket/socket.js";
 import { handleInstagramWebhook } from "./instagramController.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
 
+// Diagnostic metadata only: never log tokens, raw payloads, names or message bodies.
+const logWhatsAppMessage = (stage, details = {}, level = "info") => {
+  const write = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
+  write("[WhatsAppMessage]", JSON.stringify({ time: new Date().toISOString(), stage, ...details }));
+};
+
 /**
  * Validates Meta X-Hub-Signature-256 HMAC-SHA256 signature using raw request buffer.
  *
@@ -310,8 +316,14 @@ export const makeChangeLevelEventId = (entryId, field, phoneNumberId, timestamp 
  * every status update, preventing same-phone events from sharing a key.
  */
 export const receiveWhatsAppWebhook = async (req, res) => {
+  logWhatsAppMessage("webhook_received", {
+    path: req.path, object: req.body?.object,
+    entries: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
+    hasSignature: Boolean(req.headers?.["x-hub-signature-256"]),
+  });
   // 1. Cryptographic signature check FIRST before doing anything else
   if (!verifyMetaSignature(req)) {
+    logWhatsAppMessage("signature_rejected", {}, "warn");
     console.error(
       "[WebhookSecurity] Webhook payload rejected: Invalid HMAC-SHA256 signature."
     );
@@ -328,6 +340,7 @@ export const receiveWhatsAppWebhook = async (req, res) => {
 
   // 2. Quick structural sanity check
   if (!body || (body.object !== "whatsapp_business_account" && !body.entry)) {
+    logWhatsAppMessage("payload_ignored", { reason: "unsupported_structure" }, "warn");
     return res.status(200).send("EVENT_RECEIVED");
   }
 
@@ -386,6 +399,7 @@ export const receiveWhatsAppWebhook = async (req, res) => {
     }
   }
 
+  logWhatsAppMessage("webhook_changes", { count: changeItems.length, changes: changeItems.map((item) => ({ eventId: item.changeLevelEventId, field: item.field, phoneNumberId: item.phoneNumberId, messages: item.value.messages?.length || 0, statuses: item.value.statuses?.length || 0, echoes: item.value.message_echoes?.length || 0 })) });
   // 4. Durably persist events BEFORE acknowledging Meta.
   //    If pre-acknowledgment persistence fails, return HTTP 500 so Meta will retry!
   try {
@@ -409,6 +423,7 @@ export const receiveWhatsAppWebhook = async (req, res) => {
 
   // 5. Acknowledge Meta AFTER durable persistence is guaranteed.
   res.status(200).send("EVENT_RECEIVED");
+  logWhatsAppMessage("webhook_acknowledged", { changes: changeItems.length, durablePersistence: Boolean(WAWebhookEvent) });
 
   // 6. Asynchronously process each change item
   (async () => {
@@ -478,6 +493,7 @@ export const processChangeItem = async (
     }
 
     if (!org || !org.tenantDbName) {
+      logWhatsAppMessage("organization_unresolved", { eventId: changeLevelEventId, field, phoneNumberId, accountFound: Boolean(waAccount), organizationFound: Boolean(org), tenantFound: Boolean(org?.tenantDbName) }, "warn");
       console.warn(
         `[WhatsAppWebhook] No active organization found for phone_number_id: ${phoneNumberId} (field: ${field})`
       );
@@ -489,7 +505,9 @@ export const processChangeItem = async (
       return;
     }
 
+    logWhatsAppMessage("organization_resolved", { eventId: changeLevelEventId, organizationId: String(org._id), field, phoneNumberId, accountStatus: waAccount?.status });
     if (!isOrganizationSubscriptionActive(org)) {
+      logWhatsAppMessage("subscription_blocked", { eventId: changeLevelEventId, organizationId: String(org._id), status: org.status, isTrial: Boolean(org.isTrial), trialEndsAt: org.trialEndsAt, subscriptionEndDate: org.subscriptionEndDate }, "warn");
       console.warn(
         `[WhatsAppWebhook] Skipping event for inactive/expired organization ${org._id} (field: ${field})`
       );
@@ -577,7 +595,9 @@ export const processChangeItem = async (
     }
 
     await markEventProcessed(WAWebhookEvent, changeLevelEventId);
+    logWhatsAppMessage("change_processed", { eventId: changeLevelEventId, field, phoneNumberId });
   } catch (err) {
+    logWhatsAppMessage("change_failed", { eventId: changeLevelEventId, field, phoneNumberId, errorName: err.name, errorCode: err.code }, "error");
     console.error(
       `[WhatsAppWebhook] Error in processChangeItem (${field}):`,
       err
@@ -778,7 +798,7 @@ const normalizePhoneDigits = (rawPhone) => {
  * Fix #2 – Stores the canonical international number alongside the local number
  * so outbound replies can derive the correct recipient without double-prefixing.
  */
-const processInboundMessages = async (
+export const processInboundMessages = async (
   messages,
   contacts,
   tenantModels,
@@ -791,15 +811,25 @@ const processInboundMessages = async (
   const io = getIO();
 
   for (const msg of messages) {
+    const context = { organizationId: String(org._id), messageId: msg.id || null, messageType: msg.type || "unknown" };
+    let stage = "inbound_received";
+    let claimed = false;
+    const checkpoint = (nextStage, details = {}) => {
+      stage = nextStage;
+      logWhatsAppMessage(stage, { ...context, ...details });
+    };
+    try {
+    checkpoint("inbound_received");
     const rawSender = msg.from; // Full international number as supplied by Meta (e.g. "919876543210")
     const cleanPhone = normalizePhoneDigits(rawSender); // 10-digit local
     const intlPhone = toInternationalPhone(rawSender); // 12-digit international (for sending)
-    if (!cleanPhone) continue;
+    if (!cleanPhone) { checkpoint("sender_invalid"); continue; }
 
     // Strict per-message deduplication by wamid
     const wamid = msg.id;
 
-    if (wamid && WAWebhookEvent) {
+    if (wamid) {
+      checkpoint("deduplication_started", { durableDeduplication: Boolean(WAWebhookEvent) });
       const msgEventId = makeMessageEventId(entryId || "entry", wamid);
       const { shouldProcess, isDuplicate } = await claimOrPersistWebhookEvent(
         WAWebhookEvent,
@@ -809,17 +839,20 @@ const processInboundMessages = async (
         "processing"
       );
       if (!shouldProcess || isDuplicate) {
+        checkpoint("duplicate_skipped");
         console.log(
           `[WhatsAppWebhook] Skipping duplicate inbound message: ${msgEventId}`
         );
         continue;
       }
 
+      claimed = true;
       // Also check tenant Message collection for backward-compatibility
       const existing = await Message.findOne({
         $or: [{ wamid }, { messageId: wamid }],
       });
       if (existing) {
+        checkpoint("message_already_stored", { leadId: String(existing.leadId) });
         // If message is an edit
         if (msg.type === "edited" || msg.edited_text) {
           const newText = msg.edited_text || msg.text?.body || "";
@@ -864,6 +897,7 @@ const processInboundMessages = async (
 
       // 1. Find or create Lead in tenant database
       //    Search by local 10-digit and various international forms.
+      checkpoint("lead_lookup");
       let lead = await Lead.findOne({
         $or: [
           { phone: cleanPhone },
@@ -877,6 +911,7 @@ const processInboundMessages = async (
       if (!lead) {
         const assignedTo = waAccount?.userId ? waAccount.userId : "Unassigned";
 
+        checkpoint("lead_create_started");
         lead = await Lead.create({
           name: senderName,
           phone: cleanPhone, // store local 10-digit for display
@@ -888,14 +923,13 @@ const processInboundMessages = async (
           joinedAt: new Date(),
           lastActivity: new Date(),
         });
-        console.log(
-          `[WhatsAppWebhook] Created new lead for inbound Cloud API sender: ${cleanPhone} (intl: ${intlPhone})`
-        );
+        checkpoint("lead_created", { leadId: String(lead._id) });
       } else if (!lead.phoneNormalized) {
         // Back-fill phoneNormalized for existing leads that were created before this fix
         lead.phoneNormalized = intlPhone;
       }
 
+      checkpoint("lead_resolved", { leadId: String(lead._id) });
       // 2. Extend 24-hour Meta Customer Service Window
       const now = new Date();
       lead.lastCloudInboundAt = now;
@@ -909,6 +943,7 @@ const processInboundMessages = async (
       if (/^(stop|unsubscribe|opt\s*out|cancel)$/i.test(normalizedText)) {
         lead.isOptedOut = true;
         lead.optedOutAt = now;
+        checkpoint("lead_save_started", { leadId: String(lead._id) });
         await lead.save();
 
         if (WhatsAppOptOut) {
@@ -957,9 +992,11 @@ const processInboundMessages = async (
         );
       }
 
+      checkpoint("lead_save_started", { leadId: String(lead._id) });
       await lead.save();
 
       // 4. Save incoming message in tenant Message collection
+      checkpoint("message_save_started", { leadId: String(lead._id) });
       const incomingRecord = await Message.create({
         messageId: wamid || `in_cloud_${Date.now()}`,
         wamid: wamid || null,
@@ -978,7 +1015,9 @@ const processInboundMessages = async (
         rawPayload: msg,
       });
 
+      checkpoint("message_saved", { leadId: String(lead._id), recordId: String(incomingRecord._id) });
       // Update Conversation
+      checkpoint("conversation_save_started", { leadId: String(lead._id) });
       await Conversation.findOneAndUpdate(
         { leadId: lead._id },
         {
@@ -989,6 +1028,7 @@ const processInboundMessages = async (
         { upsert: true }
       );
 
+      checkpoint("conversation_saved", { leadId: String(lead._id), socketAvailable: Boolean(io) });
       // Emit live Socket.IO update
       if (io) {
         io.to(lead._id.toString()).emit("new_message", incomingRecord);
@@ -1042,6 +1082,7 @@ const processInboundMessages = async (
       }
 
       await markEventProcessed(WAWebhookEvent, msgEventId);
+      checkpoint("inbound_stored", { leadId: String(lead._id), socketAvailable: Boolean(io) });
 
       // 5. Inbound AI Auto-Reply Check
       const isAiPaused =
@@ -1159,6 +1200,7 @@ const processInboundMessages = async (
       let messageType = "text";
       let messageText = msg.type === "text" ? msg.text?.body || "" : `[${msg.type || "Media"}]`;
 
+      checkpoint("lead_lookup");
       let lead = await Lead.findOne({
         $or: [
           { phone: cleanPhone },
@@ -1169,6 +1211,7 @@ const processInboundMessages = async (
       });
 
       if (!lead) {
+        checkpoint("lead_create_started");
         lead = await Lead.create({
           name: senderName,
           phone: cleanPhone,
@@ -1205,6 +1248,7 @@ const processInboundMessages = async (
         );
       }
 
+      checkpoint("lead_save_started", { leadId: String(lead._id) });
       await lead.save();
 
       await Message.create({
@@ -1221,6 +1265,7 @@ const processInboundMessages = async (
         rawPayload: msg,
       });
 
+      checkpoint("conversation_save_started", { leadId: String(lead._id) });
       await Conversation.findOneAndUpdate(
         { leadId: lead._id },
         { lastMessage: messageText, lastMessageTime: now, $inc: { unreadCount: 1 } },
@@ -1265,6 +1310,11 @@ const processInboundMessages = async (
           );
         }
       }
+    }
+    } catch (error) {
+      logWhatsAppMessage("inbound_failed", { ...context, failedStage: stage, errorName: error.name, errorCode: error.code, validationFields: Object.keys(error.errors || {}) }, "error");
+      if (claimed && msg.id) await markEventFailed(WAWebhookEvent, makeMessageEventId(entryId || "entry", msg.id), error.message);
+      throw error;
     }
   }
 };

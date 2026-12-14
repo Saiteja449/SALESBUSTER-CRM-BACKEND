@@ -18,6 +18,7 @@ import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { sendTemplateMessage, sendTextMessage } from "../services/whatsappCloudService.js";
 import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
 import WAAccount from "../models/WhatsAppAccount.js";
+import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { resolveNotificationUserIds } from "../services/notificationRecipients.js";
 
@@ -462,8 +463,18 @@ export const sendDocumentMessageFromCRM = async (
     }
   }
 
-  if (!sock) {
-    throw new Error("WhatsApp client is not connected for this organization! Please connect your device in WhatsApp Settings.");
+  // Official company connection also delivers documents; no personal socket is required.
+  const master = getMasterModels();
+  const account = mongoose.connection.readyState === 1 ? await findActiveWhatsAppAccount(
+    [tenantModels?.WAAccount, master.WAAccount, WAAccount], rawOrgId
+  ) : null;
+  const org = mongoose.connection.readyState === 1 ? await master.Organization.findById(rawOrgId).lean() : null;
+  const cloud = org?.whatsappCloudSettings;
+  const phoneNumberId = account?.phoneNumberId || cloud?.phoneNumberId;
+  const encryptedToken = account?.accessTokenEncrypted || cloud?.accessTokenEncrypted;
+  const useCloud = Boolean(phoneNumberId && encryptedToken);
+  if (!useCloud && !sock) {
+    throw new Error("The company WhatsApp is disconnected. Ask your manager to reconnect it.");
   }
 
   const models = tenantModels || (sessionId ? await getModelsForSession(sessionId) : { Lead, Message, Conversation });
@@ -536,12 +547,30 @@ export const sendDocumentMessageFromCRM = async (
 
   let sendResult;
   try {
-    sendResult = await sock.sendMessage(targetJid, {
-      document: documentSource,
-      mimetype,
-      fileName: originalFileName,
-      caption: captionText || "",
-    });
+    if (useCloud) {
+      const accessToken = decryptApiKey(encryptedToken);
+      const baseUrl = `https://graph.facebook.com/${process.env.META_GRAPH_API_VERSION}`;
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      let media = documentData.fileUrl ? { link: documentData.fileUrl } : null;
+      if (!media) {
+        const form = new FormData();
+        form.append("messaging_product", "whatsapp");
+        form.append("file", new Blob([documentSource], { type: mimetype }), originalFileName);
+        const upload = await fetch(`${baseUrl}/${phoneNumberId}/media`, { method: "POST", headers, body: form });
+        const uploaded = await upload.json();
+        if (!upload.ok || !uploaded.id) throw new Error(uploaded.error?.message || "Could not upload the document to WhatsApp.");
+        media = { id: uploaded.id };
+      }
+      const response = await fetch(`${baseUrl}/${phoneNumberId}/messages`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ messaging_product: "whatsapp", to: cleanPhone, type: "document", document: { ...media, filename: originalFileName, caption: captionText || "" } }),
+      });
+      const sent = await response.json();
+      if (!response.ok || !sent.messages?.[0]?.id) throw new Error(sent.error?.message || "Could not send the document. An approved template may be required to start this conversation.");
+      sendResult = { key: { id: sent.messages[0].id } };
+    } else {
+      sendResult = await sock.sendMessage(targetJid, { document: documentSource, mimetype, fileName: originalFileName, caption: captionText || "" });
+    }
   } finally {
     setTimeout(() => automatedSendInProgress.delete(leadIdStr), 3000);
   }
@@ -561,6 +590,7 @@ export const sendDocumentMessageFromCRM = async (
 
   const messageRecord = await MessageModel.create({
     messageId,
+    ...(useCloud ? { wamid: messageId, source: "cloud_api" } : {}),
     leadId: lead._id,
     sender: senderName || "Organization",
     senderName: senderName || "Organization",
@@ -571,7 +601,7 @@ export const sendDocumentMessageFromCRM = async (
     text: captionText || "",
     timestamp,
     aiGenerated: false,
-    delivered: true,
+    delivered: !useCloud,
     read: false,
     status: "sent",
     sessionId,

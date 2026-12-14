@@ -86,6 +86,7 @@ export const getStatus = async (req, res) => {
 
     if (waAccount && (waAccount.status === "connected" || waAccount.status === "syncing")) {
       return res.status(200).json({
+        success: true,
         isCoexistence: true,
         sessions: [
           {
@@ -111,6 +112,7 @@ export const getStatus = async (req, res) => {
 
     // Default disconnected state
     return res.status(200).json({
+      success: true,
       sessions: [
         {
           sessionId: orgId ? `org_${orgId}` : "device_1",
@@ -469,7 +471,7 @@ export const sendMessage = async (req, res) => {
           message: "Access denied. Only managers can send messages to prospect conversations.",
         });
       }
-      let targetSessionId = req.body.sessionId || (orgId ? `org_${orgId}` : null);
+      const targetSessionId = orgId ? `org_${orgId}` : null;
       const messageRecord = await sendMessageFromCRM(
         prospectConversation._id,
         text,
@@ -483,37 +485,11 @@ export const sendMessage = async (req, res) => {
       return res.status(200).json(messageRecord);
     }
 
-    // Check if conversation/lead belongs to a sales rep in the database
-    let isRepOwned = false;
-    if (lead.assignedTo && lead.assignedTo !== "Unassigned") {
-      try {
-        if (mongoose.Types.ObjectId.isValid(lead.assignedTo) && UserModel && typeof UserModel.findById === "function") {
-          const assignedUser = await UserModel.findById(lead.assignedTo).select("role").lean();
-          if (assignedUser?.role === "sales person") isRepOwned = true;
-        } else if (typeof lead.assignedTo === "string" && UserModel && typeof UserModel.findOne === "function") {
-          const assignedUser = await UserModel.findOne({ name: lead.assignedTo }).select("role").lean();
-          if (assignedUser?.role === "sales person") isRepOwned = true;
-        }
-      } catch (_) {}
-    }
-    if (!isRepOwned && MessageModel && typeof MessageModel.findOne === "function") {
-      try {
-        const repMessage = await MessageModel.findOne({
-          leadId,
-          $or: [
-            { salesRepId: { $ne: null } },
-            { sessionId: { $regex: "_user_" } },
-          ],
-        }).select("_id").lean();
-        if (repMessage) isRepOwned = true;
-      } catch (_) {}
-    }
-
     // ================================================================
     // SALES REP ASSIGNMENT ENFORCEMENT
     // Sales reps can ONLY send messages to leads assigned to them.
     // ================================================================
-    let targetSessionId = req.body.sessionId;
+    const targetSessionId = orgId ? `org_${orgId}` : null;
     if (senderRole === "sales person") {
       const repId = req.user._id.toString();
       const repName = req.user.name;
@@ -528,10 +504,6 @@ export const sendMessage = async (req, res) => {
         });
       }
 
-      // Always route to the sales rep's personal session
-      targetSessionId = orgId ? `org_${orgId}_user_${repId}` : `user_${repId}`;
-    } else if (orgId) {
-      targetSessionId = `org_${orgId}`;
     }
 
     // ================================================================
@@ -541,10 +513,9 @@ export const sendMessage = async (req, res) => {
     const AccountModel = req.tenantModels?.WAAccount || WAAccount;
     if (orgId && AccountModel && typeof AccountModel.findOne === "function") {
       try {
-        waAccount = await AccountModel.findOne({
-          organizationId: orgId,
-          status: { $in: ["connected", "syncing"] },
-        }).sort({ updatedAt: -1 });
+        waAccount = await findActiveWhatsAppAccount(
+          [AccountModel, getMasterModels().WAAccount, WAAccount], orgId
+        );
       } catch (_) {}
     }
 
@@ -701,15 +672,22 @@ export const sendDocumentMessage = async (req, res) => {
     const captionText = req.body?.caption || req.body?.text || req.body?.message || "";
     const senderName = req.body?.senderName || req.user?.name || req.organization?.name || "Organization";
 
-    let targetSessionId = req.body?.sessionId;
+    const targetSessionId = orgId ? `org_${orgId}` : null;
     const senderRole = req.user?.role;
     let salesRepId = null;
 
     if (senderRole === "sales person" && req.user?._id) {
       salesRepId = req.user._id.toString();
-      targetSessionId = `org_${orgId}_user_${salesRepId}`;
-    } else if (orgId && !targetSessionId) {
-      targetSessionId = `org_${orgId}`;
+    }
+
+    if (salesRepId) {
+      const { LeadModel } = getModels(req);
+      const lead = mongoose.Types.ObjectId.isValid(phoneOrLeadId)
+        ? await LeadModel.findById(phoneOrLeadId).lean()
+        : null;
+      if (!lead || !isLeadAssignedToUser(lead, req.user)) {
+        return res.status(403).json({ success: false, message: "You can only send documents to leads assigned to you." });
+      }
     }
 
     const documentData = file
@@ -1132,42 +1110,25 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
       .select("name phone email _id")
       .lean();
 
-    let accounts = [];
-    if (mongoose.connection?.readyState === 1 || req.tenantModels?.WAAccount) {
-      try {
-        const AccountModel = req.tenantModels?.WAAccount || WAAccount;
-        if (AccountModel && AccountModel.find) {
-          accounts = await AccountModel.find({ organizationId: orgId }).lean();
-        }
-      } catch (e) {}
-    }
-
-    const result = await Promise.all(
-      reps.map(async (rep) => {
-        const repSessionId = `org_${orgId}_user_${rep._id.toString()}`;
-        const repAccount = accounts.find(
-          (a) => a.userId && a.userId.toString() === rep._id.toString()
-        );
-
-        const status = repAccount?.status || "disconnected";
-        const connectedPhone = repAccount?.displayPhone || "";
-        const connectedName = repAccount?.businessName || "";
-
-        return {
-          userId: rep._id,
-          name: rep.name || "Unknown",
-          email: rep.email || "",
-          profilePhone: rep.phone || "",
-          sessionId: repSessionId,
-          status,
-          connectedPhone,
-          connectedName,
-          lastSeen: repAccount?.updatedAt || null,
-          errorMessage: "",
-          isCoexistence: true,
-        };
-      })
-    );
+    // Team entries describe lead assignment, never separate WhatsApp connections.
+    const { WAAccount: MasterWA } = getMasterModels();
+    const account = mongoose.connection.readyState === 1 || req.tenantModels?.WAAccount
+      ? await findActiveWhatsAppAccount([req.tenantModels?.WAAccount, MasterWA, WAAccount], orgId)
+      : null;
+    const cloud = req.organization?.whatsappCloudSettings;
+    const connected = account || (cloud?.isConfigured && cloud?.phoneNumberId);
+    const result = reps.map((rep) => ({
+      userId: rep._id,
+      name: rep.name || "Unknown",
+      email: rep.email || "",
+      profilePhone: rep.phone || "",
+      sessionId: account ? `coexist_${account.phoneNumberId}` : `org_${orgId}`,
+      status: account?.status || (connected ? "connected" : "disconnected"),
+      connectedPhone: account?.displayPhone || cloud?.displayPhoneNumber || "",
+      connectedName: account?.businessName || cloud?.verifiedName || "Company WhatsApp",
+      isSharedConnection: true,
+      isCoexistence: true,
+    }));
 
     res.status(200).json({ success: true, data: result });
   } catch (error) {
@@ -1236,32 +1197,6 @@ export const sendTemplateToLead = async (req, res) => {
         ? req.organization._id.toString()
         : null;
 
-    // Check if conversation/lead belongs to a sales rep in the database
-    let isRepOwned = false;
-    if (lead.assignedTo && lead.assignedTo !== "Unassigned") {
-      try {
-        if (mongoose.Types.ObjectId.isValid(lead.assignedTo) && UserModel && typeof UserModel.findById === "function") {
-          const assignedUser = await UserModel.findById(lead.assignedTo).select("role").lean();
-          if (assignedUser?.role === "sales person") isRepOwned = true;
-        } else if (typeof lead.assignedTo === "string" && UserModel && typeof UserModel.findOne === "function") {
-          const assignedUser = await UserModel.findOne({ name: lead.assignedTo }).select("role").lean();
-          if (assignedUser?.role === "sales person") isRepOwned = true;
-        }
-      } catch (_) {}
-    }
-    if (!isRepOwned && MessageModel && typeof MessageModel.findOne === "function") {
-      try {
-        const repMessage = await MessageModel.findOne({
-          leadId,
-          $or: [
-            { salesRepId: { $ne: null } },
-            { sessionId: { $regex: "_user_" } },
-          ],
-        }).select("_id").lean();
-        if (repMessage) isRepOwned = true;
-      } catch (_) {}
-    }
-
     // Sales rep assignment enforcement
     if (senderRole === "sales person") {
       const repId = req.user._id.toString();
@@ -1317,10 +1252,9 @@ export const sendTemplateToLead = async (req, res) => {
     const AccountModel = req.tenantModels?.WAAccount || (hasDbConnection ? WAAccount : null);
     if (orgId && AccountModel && typeof AccountModel.findOne === "function") {
       try {
-        waAccount = await AccountModel.findOne({
-          organizationId: orgId,
-          status: { $in: ["connected", "syncing"] },
-        }).sort({ updatedAt: -1 });
+        waAccount = await findActiveWhatsAppAccount(
+          [AccountModel, getMasterModels().WAAccount, WAAccount], orgId
+        );
       } catch (_) {}
     }
 

@@ -8,7 +8,7 @@ export const findActiveWhatsAppAccount = async (
 ) => {
   const accountModels = [...new Set(models.filter(Boolean))];
   const queries = [
-    { organizationId, status: { $in: ["connected", "syncing"] } },
+    { organizationId, userId: null, status: { $in: ["connected", "syncing"] } },
   ];
 
   for (const Model of accountModels) {
