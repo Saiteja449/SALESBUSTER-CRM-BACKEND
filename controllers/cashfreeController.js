@@ -340,6 +340,35 @@ export const calculateExtraSeatQuote = ({
   };
 };
 
+export const reconcileSeatEntitlementsOnRenewal = (org, order, currentEnd) => {
+  if (!org || !Array.isArray(org.seatEntitlements) || !currentEnd) return;
+  const endDate = currentEnd instanceof Date ? currentEnd : new Date(currentEnd);
+  const endMs = endDate.getTime();
+  if (Number.isNaN(endMs)) return;
+
+  const carryForwardOrderId = order?.orderId ? `${order.orderId}:current-term-seats` : "";
+  let updated = false;
+
+  for (const entitlement of org.seatEntitlements) {
+    if (!entitlement) continue;
+    if (
+      (order?.orderId && entitlement.orderId === order.orderId) ||
+      (carryForwardOrderId && entitlement.orderId === carryForwardOrderId)
+    ) {
+      continue;
+    }
+    const expMs = entitlement.expiresAt ? new Date(entitlement.expiresAt).getTime() : NaN;
+    if (!Number.isFinite(expMs) || expMs > endMs) {
+      entitlement.expiresAt = endDate;
+      updated = true;
+    }
+  }
+
+  if (updated) {
+    org.markModified?.("seatEntitlements");
+  }
+};
+
 export const applyPaidSeatEntitlement = (org, order) => {
   const repsAdded = Number(
     order?.seatEntitlement?.quantity ?? order?.additionalReps ?? 0
@@ -918,6 +947,7 @@ export const fulfillOrderBenefits = async (order) => {
 
           const newEnd = new Date(currentEnd);
           newEnd.setMonth(newEnd.getMonth() + extensionMonths);
+          reconcileSeatEntitlementsOnRenewal(org, order, currentEnd);
           org.subscriptionStartDate = currentEnd;
           org.subscriptionEndDate = newEnd;
           org.isTrial = false;

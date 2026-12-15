@@ -4,6 +4,7 @@ import {
   calculateAddonQuote,
   calculateExtraSeatQuote,
   applyPaidSeatEntitlement,
+  reconcileSeatEntitlementsOnRenewal,
   resolveAuthoritativePrice,
 } from '../controllers/cashfreeController.js';
 import {
@@ -156,4 +157,106 @@ test('extra seat fulfillment records dated entitlement and expired entitlements 
 
   // After expiry, only base plan seats remain usable
   assert.equal(getEffectiveOrganizationSeats(org, new Date('2026-04-02T00:00:00Z')), 5);
+});
+
+test('renewing an expired subscription with fewer seats expires stale prior-term seat entitlements', () => {
+  const renewalTime = new Date('2026-12-15T06:04:38.122Z');
+  const org = {
+    seats: 5,
+    subscriptionEndDate: new Date('2026-12-14T06:02:40.313Z'),
+    seatEntitlements: [
+      {
+        quantity: 1,
+        startsAt: new Date('2026-12-14T11:29:13.836Z'),
+        expiresAt: new Date('2027-03-14T08:57:21.892Z'),
+        orderId: 'sb_ord_old_extra_seat',
+        source: 'payment',
+      },
+    ],
+  };
+
+  const renewalOrder = {
+    orderId: 'sb_ord_renew_5_seats',
+    purpose: 'subscription',
+    additionalReps: 0,
+    seatEntitlement: {
+      quantity: 0,
+      startsAt: renewalTime,
+      expiresAt: new Date('2027-03-15T06:04:38.122Z'),
+    },
+  };
+
+  reconcileSeatEntitlementsOnRenewal(org, renewalOrder, renewalTime);
+  applyPaidSeatEntitlement(org, renewalOrder);
+
+  assert.equal(getEffectiveOrganizationSeats(org, new Date('2026-12-15T06:05:00.000Z')), 5);
+});
+
+test('renewing an expired subscription with new extra seats replaces stale entitlements with the new count', () => {
+  const renewalTime = new Date('2026-12-15T06:04:38.122Z');
+  const newEnd = new Date('2027-03-15T06:04:38.122Z');
+  const org = {
+    seats: 5,
+    seatEntitlements: [
+      {
+        quantity: 1,
+        startsAt: new Date('2026-12-14T11:29:13.836Z'),
+        expiresAt: new Date('2027-03-14T08:57:21.892Z'),
+        orderId: 'sb_ord_old_extra_seat',
+        source: 'payment',
+      },
+    ],
+  };
+
+  const renewalOrder = {
+    orderId: 'sb_ord_renew_7_seats',
+    purpose: 'subscription',
+    additionalReps: 2,
+    seatEntitlement: {
+      quantity: 2,
+      startsAt: renewalTime,
+      expiresAt: newEnd,
+    },
+  };
+
+  reconcileSeatEntitlementsOnRenewal(org, renewalOrder, renewalTime);
+  applyPaidSeatEntitlement(org, renewalOrder);
+
+  assert.equal(getEffectiveOrganizationSeats(org, new Date('2026-12-15T06:05:00.000Z')), 7);
+});
+
+test('early renewal keeps current-term extra seats until currentEnd and switches to new term seats after', () => {
+  const currentEnd = new Date('2027-03-14T08:57:21.892Z');
+  const newEnd = new Date('2027-06-14T08:57:21.892Z');
+  const org = {
+    seats: 5,
+    seatEntitlements: [
+      {
+        quantity: 2,
+        startsAt: new Date('2026-12-14T11:29:13.836Z'),
+        expiresAt: currentEnd,
+        orderId: 'sb_ord_current_extra',
+        source: 'payment',
+      },
+    ],
+  };
+
+  const earlyRenewalOrder = {
+    orderId: 'sb_ord_early_renew',
+    purpose: 'subscription',
+    additionalReps: 1,
+    seatEntitlement: {
+      quantity: 1,
+      startsAt: currentEnd,
+      expiresAt: newEnd,
+    },
+  };
+
+  reconcileSeatEntitlementsOnRenewal(org, earlyRenewalOrder, currentEnd);
+  applyPaidSeatEntitlement(org, earlyRenewalOrder);
+
+  // During current term: 5 + 2 = 7
+  assert.equal(getEffectiveOrganizationSeats(org, new Date('2027-01-15T00:00:00.000Z')), 7);
+  // After currentEnd (new term): 5 + 1 = 6
+  assert.equal(getEffectiveOrganizationSeats(org, new Date('2027-03-15T00:00:00.000Z')), 6);
 });
