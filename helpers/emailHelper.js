@@ -2,31 +2,60 @@ import nodemailer from "nodemailer";
 import { generateInvoicePdfBuffer } from "./invoicePdfHelper.js";
 
 let transporter = null;
+let transporterConfigKey = null;
+
+export const getSmtpConfig = (env = process.env) => {
+  const port = Number(env.SMTP_PORT || 587);
+  const secure = port === 465;
+  const requestedSecure = env.SMTP_SECURE;
+  if (requestedSecure !== undefined && (requestedSecure === "true") !== secure) {
+    console.warn(
+      `[Email] SMTP_SECURE=${requestedSecure} conflicts with port ${port}. Using ${secure ? "implicit TLS" : "STARTTLS"} for this port.`,
+    );
+  }
+  return {
+    host: String(env.SMTP_HOST || "").trim(),
+    port,
+    secure,
+    requireTLS: !secure,
+    user: String(env.SMTP_USER || "").trim(),
+    // Google displays app passwords in four-character groups. Spaces are not
+    // part of the SMTP credential.
+    pass: String(env.SMTP_PASS || "").replace(/\s+/g, ""),
+    from: String(env.SMTP_FROM || "").trim(),
+  };
+};
 
 /**
- * Returns a cached, pooled nodemailer transporter configured for Hostinger SMTP
+ * Returns a cached, pooled Nodemailer transporter configured for SMTP
  */
 export const getTransporter = () => {
-  if (!transporter) {
-    const port = Number(process.env.SMTP_PORT);
-    const isSecure =
-      process.env.SMTP_SECURE !== undefined
-        ? process.env.SMTP_SECURE === "true"
-        : port === 465;
-
+  const config = getSmtpConfig();
+  if (!config.host || !config.user || !config.pass || !Number.isInteger(config.port) || config.port <= 0) {
+    throw new Error("SMTP_HOST, SMTP_USER, SMTP_PASS, and a valid SMTP_PORT are required.");
+  }
+  const configKey = JSON.stringify(config);
+  if (!transporter || transporterConfigKey !== configKey) {
+    transporter?.close?.();
     transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port,
-      secure: isSecure,
+      host: config.host,
+      port: config.port,
+      secure: config.secure,
+      requireTLS: config.requireTLS,
       family: 4, // Enforce IPv4 to avoid cloud container IPv6 network timeouts
       auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
+        user: config.user,
+        pass: config.pass,
       },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 30000,
       pool: true,
       maxConnections: 5,
       maxMessages: 100,
     });
+    transporterConfigKey = configKey;
+    console.info(`[Email] SMTP transport: ${config.host}:${config.port}, ${config.secure ? "implicit TLS" : "STARTTLS"}`);
   }
   return transporter;
 };
@@ -46,21 +75,16 @@ export const verifySmtpConnection = async () => {
 };
 
 export const sendEmail = async (options) => {
-  if (
-    process.env.NODE_ENV === "test" ||
-    process.env.NODE_TEST_CONTEXT ||
-    !process.env.SMTP_PASS
-  ) {
+  if (process.env.NODE_ENV === "test" || process.env.NODE_TEST_CONTEXT) {
     console.log(`[Email Mock] Simulated email to ${options?.email}`);
     return true;
   }
   try {
     const transport = getTransporter();
+    const config = getSmtpConfig();
 
     const mailOptions = {
-      from:
-        process.env.SMTP_FROM ||
-        `"SalesBuster CRM" <${process.env.SMTP_USER}>`,
+      from: config.from || `"SalesBuster CRM" <${config.user}>`,
       to: options.email,
       subject: options.subject,
       text: options.message,
@@ -74,7 +98,11 @@ export const sendEmail = async (options) => {
     console.log(`[Email] Successfully sent to ${options.email} (MessageId: ${info?.messageId || "N/A"})`);
     return true;
   } catch (error) {
-    console.error(`[Email] Failed to send email to ${options.email}:`, error.message);
+    console.error(`[Email] Failed to send email to ${options.email}:`, error.message, {
+      code: error.code,
+      command: error.command,
+      responseCode: error.responseCode,
+    });
     return false;
   }
 };

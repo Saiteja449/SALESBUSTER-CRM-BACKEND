@@ -886,6 +886,7 @@ export const resendWelcomeEmail = async (req, res) => {
 // @route   GET /api/organizations/my-org
 // @access  Protected (Org Owner / Manager)
 export const getMyOrganization = async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
     const orgId = req.user?.organizationId || req.organization?._id;
 

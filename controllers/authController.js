@@ -20,6 +20,7 @@ const generateToken = (payload) => {
 };
 
 export const getAccessSummary = async (req, res) => {
+  res.set("Cache-Control", "no-store");
   const org = req.organization;
   if (!org) {
     return res.status(200).json({ success: true, organization: null });
@@ -27,6 +28,11 @@ export const getAccessSummary = async (req, res) => {
   return res.status(200).json({
     success: true,
     organization: {
+      _id: org._id,
+      name: org.name,
+      status: org.status,
+      subscriptionPlan: org.subscriptionPlan,
+      seats: getEffectiveOrganizationSeats(org),
       addons: org.addons || {},
       addonEntitlements: Array.isArray(org.addonEntitlements)
         ? org.addonEntitlements.map((entitlement) => ({

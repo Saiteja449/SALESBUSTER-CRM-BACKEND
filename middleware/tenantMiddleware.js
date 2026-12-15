@@ -153,6 +153,7 @@ export const checkSubscriptionActive = (req, res, next) => {
   if (
     path.startsWith("/api/auth/login") ||
     (req.method === "GET" && normalizedPath === "/api/auth/access-summary") ||
+    (req.method === "GET" && ["/api/organizations/my-org", "/api/organization/my-org"].includes(normalizedPath)) ||
     path.startsWith("/api/auth/forgot-password") ||
     path.startsWith("/api/auth/reset-password") ||
     path.startsWith("/api/static-chat") ||

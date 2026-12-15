@@ -759,7 +759,7 @@ export const fulfillOrderBenefits = async (order) => {
       const claimedFulfill = await CashfreeOrder.findOneAndUpdate(
         { _id: order._id, isFulfilled: { $ne: true } },
         { $set: { isFulfilled: true } },
-        { new: true }
+        { returnDocument: "after" }
       );
       if (!claimedFulfill) {
         console.log(`[CashfreeFulfillment] Order ${order.orderId} already claimed for fulfillment. Skipping.`);
@@ -911,7 +911,7 @@ export const fulfillOrderBenefits = async (order) => {
             status: "active",
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
 
       org.ownerId = masterAuthUser._id;
@@ -1244,7 +1244,7 @@ export const fulfillOrderBenefits = async (order) => {
           const claimed = await CashfreeOrder.findOneAndUpdate(
             { _id: order._id, receiptEmailSent: { $ne: true } },
             { $set: { receiptEmailSent: true } },
-            { new: true }
+            { returnDocument: "after" }
           );
           if (!claimed) {
             shouldSend = false;

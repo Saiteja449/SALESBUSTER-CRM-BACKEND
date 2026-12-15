@@ -38,6 +38,7 @@ const router = express.Router();
 router.get("/recording-access", protect, requireCrmAccount, getRecordingAccess);
 router.get("/recording-seats", protect, requireCrmAccount, requireManagerOrOwner, getRecordingSeats);
 router.put("/recording-seats", protect, requireCrmAccount, requireManagerOrOwner, setRecordingSeats);
+router.patch("/recording-seats/:id", protect, requireCrmAccount, requireManagerOrOwner, setRecordingSeats);
 
 // 1. Order Creation (Auth required)
 router.post(

@@ -82,13 +82,22 @@ export async function setRecordingSeats(req, res, next) {
     if (!req.organization || !req.tenantModels?.User) {
       return res.status(403).json({ message: "An organization account is required to manage recording seats." });
     }
-    const { userIds } = req.body;
     const users = await recordingRoster(req);
-    const { capacity, assignmentExpiresAt } = recordingSeats(req.organization, users);
+    const { capacity, assignmentExpiresAt, assignedUserIds } = recordingSeats(req.organization, users);
     const eligible = new Set(users.map((user) => String(user._id)));
+    let { userIds } = req.body || {};
+    if (req.params.id) {
+      const id = String(req.params.id);
+      if (typeof req.body?.enabled !== "boolean" || !eligible.has(id)) {
+        return res.status(400).json({ message: "Select an active salesperson and a valid recording setting." });
+      }
+      userIds = req.body.enabled
+        ? [...new Set([...assignedUserIds, id])]
+        : assignedUserIds.filter((userId) => userId !== id);
+    }
     if (!Array.isArray(userIds) || userIds.length > capacity ||
         new Set(userIds).size !== userIds.length || userIds.some((id) => !eligible.has(id))) {
-      return res.status(400).json({ message: "Select active salespeople within your paid seat limit." });
+      return res.status(400).json({ message: "No recording seat is available or the selection is invalid. Check your paid seat limit." });
     }
     const { Organization } = getMasterModels();
     const org = await Organization.findOneAndUpdate(
