@@ -4,6 +4,7 @@ import AssignmentState from "../models/AssignmentState.js";
 import { getIO } from "../socket/socket.js";
 import { sendWelcomeEnquiryMessage } from "../whatsapp/whatsappService.js";
 import { normalizeServiceInput } from "./leadController.js";
+import { getAssignableSalesReps } from "../services/seatAssignmentService.js";
 
 const getModels = (req) => ({
   LeadModel: req.tenantModels?.Lead || Lead,
@@ -72,7 +73,7 @@ export const receiveMobileAppLead = async (req, res) => {
       joinedAt: new Date(),
     };
 
-    const reps = await UserModel.find({ role: "sales person" }).sort({ _id: 1 });
+    const reps = await getAssignableSalesReps(UserModel, req.organization);
     if (reps && reps.length > 0) {
       let state = await AssignmentStateModel.findOne({ key: "leadAssignment" });
       if (!state) {

@@ -6,6 +6,7 @@ import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
 import { handleInstagramWebhook } from "./instagramController.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
+import { getIntegrationAssignee } from "../services/seatAssignmentService.js";
 
 // Diagnostic metadata only: never log tokens, raw payloads, names or message bodies.
 const logWhatsAppMessage = (stage, details = {}, level = "info") => {
@@ -909,7 +910,7 @@ export const processInboundMessages = async (
       });
 
       if (!lead) {
-        const assignedTo = waAccount?.userId ? waAccount.userId : "Unassigned";
+        const assignedTo = await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId);
 
         checkpoint("lead_create_started");
         lead = await Lead.create({
@@ -1219,7 +1220,7 @@ export const processInboundMessages = async (
           source: "WhatsApp",
           service: "General Enquiry",
           status: "New",
-          assignedTo: waAccount?.userId || "Unassigned",
+          assignedTo: await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId),
           joinedAt: new Date(),
           lastActivity: new Date(),
         });
@@ -1367,7 +1368,7 @@ const processMobileAppEchoes = async (echoes, tenantModels, org, waAccount) => {
     });
 
     if (!lead) {
-      const assignedTo = waAccount?.userId ? waAccount.userId : "Unassigned";
+      const assignedTo = await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId);
       lead = await Lead.create({
         name: cleanPhone,
         phone: cleanPhone,
@@ -1502,7 +1503,7 @@ const processAppStateContacts = async (
           phoneNormalized: intlPhone || waId,
           source: "WhatsApp Coexistence",
           status: "Existing Client",
-          assignedTo: waAccount?.userId || "Unassigned",
+          assignedTo: await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId),
           joinedAt: new Date(),
         });
       } else if (name && name !== waId && (!lead.name || lead.name === waId || lead.name === lead.phone)) {
@@ -1646,7 +1647,7 @@ const processChatHistoryChunk = async (value, tenantModels, org, waAccount) => {
           phoneNormalized: intlPhone || cleanPhone,
           source: "WhatsApp History",
           status: "Existing Client",
-          assignedTo: waAccount?.userId || "Unassigned",
+          assignedTo: await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId),
           joinedAt: new Date(),
         });
       }

@@ -5,6 +5,7 @@ import Notification from "../models/Notification.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
 import { sendWelcomeEnquiryMessage } from "../whatsapp/whatsappService.js";
+import { getAssignableSalesReps } from "../services/seatAssignmentService.js";
 
 export const receiveWebsiteLead = async (req, res) => {
   const reqId = `web_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -356,7 +357,7 @@ export const receiveWebsiteLead = async (req, res) => {
     };
 
     // 5. Round-robin assignment among sales reps
-    const reps = await UserModel.find({ role: "sales person" }).sort({ _id: 1 });
+    const reps = await getAssignableSalesReps(UserModel, organization);
     console.log(`${logPrefix} Sales reps found for round-robin:`, reps?.length || 0);
     if (reps && reps.length > 0) {
       let state = await AssignmentStateModel.findOne({ key: "leadAssignment" });

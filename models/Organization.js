@@ -286,6 +286,7 @@ const organizationSchema = new mongoose.Schema(
         source: { type: String, enum: ["payment", "admin"], default: "payment" },
       },
     ],
+    manualSeatPausedUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     seatAccessSchedule: {
       effectiveAt: { type: Date, default: null },
       seatLimit: { type: Number, min: 1, default: null },

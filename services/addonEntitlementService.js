@@ -93,12 +93,14 @@ export const getEffectiveOrganizationSeats = (org, now = new Date()) => {
 /** Returns true when a sales rep was not kept on the paid seat plan. */
 export const isSeatAccessPaused = (org, user, now = new Date()) => {
   if (!org || !user || user.role !== "sales person") return false;
+  const userId = String(user._id || user.id || user);
+  if ((org.manualSeatPausedUserIds || []).some((id) => String(id) === userId)) return true;
   const schedule = org.seatAccessSchedule;
   if (!schedule?.effectiveAt || new Date(schedule.effectiveAt) > now) return false;
   const pausedIds = Array.isArray(schedule.pausedUserIds)
     ? schedule.pausedUserIds.map(String)
     : [];
-  return pausedIds.includes(String(user._id || user.id || user));
+  return pausedIds.includes(userId);
 };
 
 export default isAddonActive;

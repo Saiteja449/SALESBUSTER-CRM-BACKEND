@@ -5,6 +5,7 @@ import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
 import { isOrganizationSubscriptionActive } from "./addonEntitlementService.js";
+import { getAssignableSalesReps } from "./seatAssignmentService.js";
 
 const emitInstagramRealtime = (io, organizationId, contact, message, leadId = null) => {
   const activeIo = io || getIO();
@@ -229,14 +230,12 @@ export const extractPhoneNumber = (text) => {
 export const autoAssignLead = async ({ tenantModels, defaultUserId = null }) => {
   const { User, AssignmentState } = tenantModels;
   try {
-    const reps = await User.find({
-      role: { $in: ["sales person", "Sales Representative", "sales_person"] },
-    }).sort({ _id: 1 });
+    const reps = await getAssignableSalesReps(User);
 
     if (!reps || reps.length === 0) {
       console.log("[InstagramAutoAssign] No sales reps found. Falling back to default or Unassigned.");
       return {
-        assignedTo: defaultUserId ? defaultUserId.toString() : "Unassigned",
+        assignedTo: "Unassigned",
         assignedRepName: "Unassigned",
       };
     }
@@ -270,7 +269,7 @@ export const autoAssignLead = async ({ tenantModels, defaultUserId = null }) => 
   } catch (err) {
     console.error("[InstagramAutoAssign] Error during auto-assignment:", err.message);
     return {
-      assignedTo: defaultUserId ? defaultUserId.toString() : "Unassigned",
+      assignedTo: "Unassigned",
       assignedRepName: "Unassigned",
     };
   }

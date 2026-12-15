@@ -8,6 +8,45 @@ import { registerConversationSocketHandlers } from "../sockets/conversationSocke
 
 let io;
 
+export const disconnectPausedSeat = (id, message = "Your seat access has been paused.") => {
+  if (!io) return;
+  for (const namespace of [io.of("/"), io.of("/api")]) {
+    namespace.to(`user_${id}`).emit("seat_access_paused", { message });
+    namespace.in(`user_${id}`).disconnectSockets(true);
+  }
+};
+
+// A renewal can schedule a pause while representatives already have sockets
+// connected. Recheck the saved schedule when it takes effect.
+export const scheduleSeatAccessDisconnect = (organization) => {
+  const schedule = organization?.seatAccessSchedule;
+  if (!io || !schedule?.effectiveAt || !schedule.pausedUserIds?.length) return;
+  const effectiveAt = new Date(schedule.effectiveAt).getTime();
+  if (!Number.isFinite(effectiveAt)) return;
+  const enforce = async () => {
+    const delay = effectiveAt - Date.now();
+    if (delay > 0) {
+      const timer = setTimeout(enforce, Math.min(delay, 2147483647));
+      timer.unref?.();
+      return;
+    }
+    try {
+      const { Organization } = getMasterModels();
+      const current = await Organization.findById(organization._id)
+        .select("seatAccessSchedule manualSeatPausedUserIds").lean();
+      if (!current) return;
+      for (const id of current.seatAccessSchedule?.pausedUserIds || []) {
+        if (!isSeatAccessPaused(current, { _id: id, role: "sales person" })) continue;
+        disconnectPausedSeat(id);
+      }
+    } catch (error) {
+      console.error("Scheduled seat disconnect failed:", error.message);
+    }
+  };
+  const timer = setTimeout(enforce, Math.max(0, Math.min(effectiveAt - Date.now(), 2147483647)));
+  timer.unref?.();
+};
+
 /**
  * Socket.IO Authentication Middleware
  * Validates JWT before allowing any socket connection
@@ -30,7 +69,7 @@ export const socketAuthMiddleware = async (socket, next) => {
     if (decoded.role === "sales person" && decoded.organizationId) {
       const { Organization } = getMasterModels();
       const org = await Organization.findById(decoded.organizationId)
-        .select("seatAccessSchedule")
+        .select("seatAccessSchedule manualSeatPausedUserIds")
         .lean();
       const socketUser = { _id: decoded.id || decoded._id, role: decoded.role };
       if (isSeatAccessPaused(org, socketUser)) {
@@ -49,14 +88,22 @@ export const socketAuthMiddleware = async (socket, next) => {
         schedule.pausedUserIds.some((id) => String(id) === userId);
       if (isScheduledForPause) {
         let pauseTimer;
-        const enforcePause = () => {
+        const enforcePause = async () => {
           const delay = effectiveAt.getTime() - Date.now();
           if (delay > 0) {
             pauseTimer = setTimeout(enforcePause, Math.min(delay, 2147483647));
             pauseTimer.unref?.();
             return;
           }
-          if (socket.connected) {
+          let current;
+          try {
+            const { Organization } = getMasterModels();
+            current = await Organization.findById(decoded.organizationId)
+              .select("seatAccessSchedule manualSeatPausedUserIds").lean();
+          } catch {
+            return;
+          }
+          if (socket.connected && isSeatAccessPaused(current, socketUser)) {
             socket.emit("seat_access_paused", {
               message: "Your seat is not included in the renewed plan. Ask your organization manager to add a seat or restore your access.",
             });

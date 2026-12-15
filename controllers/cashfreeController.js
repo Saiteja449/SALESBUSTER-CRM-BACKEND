@@ -15,6 +15,7 @@ import {
   isSeatAccessPaused,
 } from "../services/addonEntitlementService.js";
 import { sendPaymentReceiptEmail } from "../helpers/emailHelper.js";
+import { scheduleSeatAccessDisconnect } from "../socket/socket.js";
 import { generateInvoicePdfBuffer } from "../helpers/invoicePdfHelper.js";
 import {
   creditAiWallet,
@@ -430,6 +431,50 @@ const setOrganizationAddon = (org, addonId, enabled) => {
   if (addonId === "whatsapp_campaigns") org.hasWhatsAppCampaignsAddon = enabled;
   if (addonId === "instagram_automation") org.hasInstagramAddon = enabled;
   org.markModified?.("addons");
+};
+
+// A paid plan renewal replaces bundled add-on coverage for its new term.
+// Keep access before the term boundary and any coverage beyond the new term.
+export const reconcileAddonEntitlementsOnRenewal = (org, order, startsAt, expiresAt, now = new Date()) => {
+  if (!org || order?.purpose !== "subscription") return;
+  const start = new Date(startsAt).getTime();
+  const end = new Date(expiresAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+
+  const ids = [
+    "whatsapp_campaigns", "bi_analyst", "target_intelligence",
+    "instagram_automation", "marketing_roi", "extra_app_connections",
+  ];
+  const existing = Array.isArray(org.addonEntitlements) ? org.addonEntitlements : [];
+  // Preserve legacy access until the old term ends, before clearing boolean grants.
+  const legacy = ids.filter((id) =>
+    !existing.some((item) => item.addonId === id) &&
+    isOrganizationAddonActive(org, id, now) && start > now.getTime()
+  ).map((addonId) => ({
+    addonId, startsAt: now, expiresAt: new Date(start), source: "admin",
+  }));
+  const retained = [];
+  for (const item of existing) {
+    if (!ids.includes(item.addonId) || (order.orderId && item.orderId === order.orderId)) {
+      retained.push(item);
+      continue;
+    }
+    const itemStart = new Date(item.startsAt).getTime();
+    const itemEnd = new Date(item.expiresAt).getTime();
+    if (!Number.isFinite(itemStart) || !Number.isFinite(itemEnd) || itemEnd <= start || itemStart >= end) {
+      retained.push(item);
+      continue;
+    }
+    const copy = typeof item.toObject === "function" ? item.toObject() : { ...item };
+    if (itemStart < start) retained.push({ ...copy, expiresAt: new Date(start) });
+    if (itemEnd > end) {
+      const { _id, ...tail } = copy;
+      retained.push({ ...tail, startsAt: new Date(end) });
+    }
+  }
+  org.addonEntitlements = [...retained, ...legacy];
+  for (const id of ids) setOrganizationAddon(org, id, false);
+  org.markModified?.("addonEntitlements");
 };
 
 export const applyPaidAddonItems = (org, order) => {
@@ -895,6 +940,10 @@ export const fulfillOrderBenefits = async (order) => {
           ).filter((userId) => !restoredIds.has(String(userId)));
           org.markModified?.("seatAccessSchedule");
         }
+        if (restoredIds.size) {
+          org.manualSeatPausedUserIds = (org.manualSeatPausedUserIds || [])
+            .filter((userId) => !restoredIds.has(String(userId)));
+        }
         org.amountPaid = (org.amountPaid || 0) + (order.orderAmount || 0);
       } else if (order.purpose === "subscription") {
         if (order.planId) {
@@ -947,6 +996,7 @@ export const fulfillOrderBenefits = async (order) => {
 
           const newEnd = new Date(currentEnd);
           newEnd.setMonth(newEnd.getMonth() + extensionMonths);
+          reconcileAddonEntitlementsOnRenewal(org, order, currentEnd, newEnd);
           reconcileSeatEntitlementsOnRenewal(org, order, currentEnd);
           org.subscriptionStartDate = currentEnd;
           org.subscriptionEndDate = newEnd;
@@ -1133,6 +1183,7 @@ export const fulfillOrderBenefits = async (order) => {
       await org.save();
 
       if (order.purpose === "subscription" && order.planId) {
+        scheduleSeatAccessDisconnect(org);
         const matchedRenewPlan = findPlanInCatalog(order.planId, fulfillPlanCatalog);
         const { term: renewTerm } = resolvePlanTermAndMonths(matchedRenewPlan, order.planId);
         const defaultCredits =
@@ -1431,6 +1482,7 @@ export const createOrderHandler = async (req, res) => {
       const roster = await tenantModels.User.find({
         role: "sales person",
         status: { $ne: "inactive" },
+        _id: { $nin: billingOrganization.manualSeatPausedUserIds || [] },
       }).select("_id");
       renewalSeatRosterIds = roster.map((rep) => String(rep._id));
       const seatLimit = 5 + priceResolution.additionalReps;

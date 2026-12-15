@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { BadRequestError, ForbiddenError, ConflictError } from "../utils/AppError.js";
+import { getAssignableSalesReps, getLeadAssigneeError } from "./seatAssignmentService.js";
 
 /**
  * Decoupled Lead Service for SalesBuster CRM.
@@ -65,6 +66,7 @@ export const resolveLeadAssignment = async ({
   AssignmentStateModel,
   requestedAssignedTo,
   creatorUser,
+  organization = null,
 }) => {
   // 1. If creator is a sales person, assign to self
   if (creatorUser?.role === "sales person" || creatorUser?.role === "Sales Representative") {
@@ -77,6 +79,8 @@ export const resolveLeadAssignment = async ({
 
   // 2. If already explicitly assigned to a valid user, preserve it
   if (requestedAssignedTo && requestedAssignedTo !== "Unassigned") {
+    const assignmentError = await getLeadAssigneeError(UserModel, organization, requestedAssignedTo);
+    if (assignmentError) throw new BadRequestError(assignmentError);
     let repName = requestedAssignedTo;
     try {
       if (mongoose.Types.ObjectId.isValid(requestedAssignedTo)) {
@@ -95,9 +99,7 @@ export const resolveLeadAssignment = async ({
   }
 
   // 3. Round-robin assignment among sales persons
-  const reps = await UserModel.find({
-    role: { $in: ["sales person", "Sales Representative", "sales_person"] },
-  }).sort({ _id: 1 });
+  const reps = await getAssignableSalesReps(UserModel, organization);
 
   if (!reps || reps.length === 0) {
     return {
@@ -172,6 +174,7 @@ export const createLeadCoreService = async ({
     AssignmentStateModel: AssignmentState,
     requestedAssignedTo: leadData.assignedTo,
     creatorUser,
+    organization,
   });
 
   leadData.assignedTo = assignedTo;

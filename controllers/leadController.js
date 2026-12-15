@@ -27,6 +27,7 @@ import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
 import { TRIAL_LIMITS } from "../middleware/trialLimitMiddleware.js";
 import { createCallLead, isAndroidCallEvent, recordAndroidCall, recordCallEvent } from "../services/callEventService.js";
 import { getISTDateString } from "../ai/assistant/dateUtils.js";
+import { getAssignableSalesReps, getLeadAssigneeError, isAssignableSalesRep } from "../services/seatAssignmentService.js";
 
 const syncRecordingCallToAnalytics = async ({
   AnalyticsModel,
@@ -858,6 +859,10 @@ export const createLead = async (req, res) => {
       console.log("[createLead] [Step 4] Neither phone nor email provided, skipping duplicate check.");
     }
 
+    if (req.user?.role !== "sales person") {
+      const assignmentError = await getLeadAssigneeError(UserModel, req.organization, leadData.assignedTo);
+      if (assignmentError) return res.status(400).json({ success: false, message: assignmentError });
+    }
     // Lead assignment logic
     console.log(`[createLead] [Step 5] Resolving lead assignment. User role: "${req.user?.role}", Requested assignedTo: "${leadData.assignedTo}"`);
     if (req.user?.role === "sales person") {
@@ -865,9 +870,7 @@ export const createLead = async (req, res) => {
       console.log(`[createLead] [Step 5] Creator is sales person. Auto-assigned to self (${leadData.assignedTo})`);
     } else if (!leadData.assignedTo || leadData.assignedTo === "Unassigned") {
       console.log("[createLead] [Step 5] Lead assignedTo is empty or 'Unassigned'. Checking round-robin distribution...");
-      const reps = await UserModel.find({ role: "sales person" }).sort({
-        _id: 1,
-      });
+      const reps = await getAssignableSalesReps(UserModel, req.organization);
       console.log(`[createLead] [Step 5] Found ${reps ? reps.length : 0} eligible sales representatives.`);
       if (reps && reps.length > 0) {
         let state = await AssignmentStateModel.findOne({
@@ -1110,7 +1113,7 @@ export const updateLead = async (req, res) => {
   }
 
   try {
-    const { LeadModel, NotificationModel } = getModels(req);
+    const { LeadModel, NotificationModel, UserModel } = getModels(req);
     const updateData = req.body || {};
     for (const field of Object.keys(updateData)) {
       if (field === "recordings" || field.startsWith("recordings.")) delete updateData[field];
@@ -1135,6 +1138,11 @@ export const updateLead = async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Lead not found" });
+    }
+    if (req.user?.role !== "sales person" && updateData.assignedTo !== undefined &&
+      String(updateData.assignedTo) !== String(lead.assignedTo)) {
+      const assignmentError = await getLeadAssigneeError(UserModel, req.organization, updateData.assignedTo);
+      if (assignmentError) return res.status(400).json({ success: false, message: assignmentError });
     }
 
     console.log("[updateLead] [Step 2] Existing lead located:", {
@@ -1901,6 +1909,8 @@ export const importExcelLeads = async (req, res) => {
   let uploadedFilePath = null;
   try {
     const { LeadModel, UserModel, AssignmentStateModel } = getModels(req);
+    const assignmentError = await getLeadAssigneeError(UserModel, req.organization, req.body.assignedTo);
+    if (assignmentError) return res.status(400).json({ success: false, message: assignmentError });
     let rows = [];
 
     // 1. Process from uploaded file or from JSON array
@@ -2090,7 +2100,7 @@ export const importExcelLeads = async (req, res) => {
 
     // 3. Round-robin assignment if assignedTo is not specified
     if (finalDocsToInsert.length > 0 && (!req.body.assignedTo || req.body.assignedTo === "Unassigned")) {
-      const reps = await UserModel.find({ role: "sales person" }).sort({ _id: 1 });
+      const reps = await getAssignableSalesReps(UserModel, req.organization);
       if (reps && reps.length > 0) {
         let state = await AssignmentStateModel.findOne({ key: "leadAssignment" });
         if (!state) {
@@ -2332,7 +2342,7 @@ export const handleMissedCall = async (req, res) => {
     if (!resolvedRep && rawRepIdentifier && canQueryUsers) {
       if (mongoose.Types.ObjectId.isValid(rawRepIdentifier)) {
         resolvedRep = await UserModel.findById(rawRepIdentifier)
-          .select("name email phone role organizationId")
+          .select("name email phone role status organizationId")
           .lean();
       }
       if (!resolvedRep) {
@@ -2342,7 +2352,7 @@ export const handleMissedCall = async (req, res) => {
             { email: new RegExp("^" + rawRepIdentifier + "$", "i") },
           ],
         })
-          .select("name email phone role organizationId")
+          .select("name email phone role status organizationId")
           .lean();
       }
     }
@@ -2352,14 +2362,14 @@ export const handleMissedCall = async (req, res) => {
         phone: { $regex: receivedLast10 + "$" },
         role: { $in: ["sales person", "sales rep", "rep"] },
       })
-        .select("name email phone role organizationId")
+        .select("name email phone role status organizationId")
         .lean();
 
       if (!resolvedRep) {
         const anyUser = await UserModel.findOne({
           phone: { $regex: receivedLast10 + "$" },
         })
-          .select("name email phone role organizationId")
+          .select("name email phone role status organizationId")
           .lean();
         if (anyUser && !["super_admin", "admin", "sales manager"].includes(anyUser.role)) {
           resolvedRep = anyUser;
@@ -2379,7 +2389,7 @@ export const handleMissedCall = async (req, res) => {
           const repMatch = memMatch.sessionId.match(/_user_([a-fA-F0-9]{24})/);
           if (repMatch && UserModel) {
             resolvedRep = await UserModel.findById(repMatch[1])
-              .select("name email phone role organizationId")
+              .select("name email phone role status organizationId")
               .lean();
           }
         }
@@ -2391,7 +2401,7 @@ export const handleMissedCall = async (req, res) => {
     if (!resolvedRep && lead?.assignedTo && canQueryUsers) {
       if (mongoose.Types.ObjectId.isValid(lead.assignedTo)) {
         const assignedDoc = await UserModel.findById(lead.assignedTo)
-          .select("name email phone role organizationId")
+          .select("name email phone role status organizationId")
           .lean();
         if (assignedDoc && ["sales person", "sales rep", "rep"].includes(assignedDoc.role)) {
           resolvedRep = assignedDoc;
@@ -2399,6 +2409,9 @@ export const handleMissedCall = async (req, res) => {
       }
     }
 
+    if (resolvedRep?.role === "sales person" && !isAssignableSalesRep(req.organization, resolvedRep)) {
+      return res.status(403).json({ success: false, message: "This sales representative is unavailable for lead assignment." });
+    }
     if (!orgId && resolvedRep?.organizationId) {
       orgId = resolvedRep.organizationId.toString();
     }
@@ -2674,7 +2687,7 @@ export const handleInboundCall = async (req, res) => {
     // Fetch user details for target sales rep by ID, Name, or Email
     let targetRepDoc = null;
     if (mongoose.Types.ObjectId.isValid(rawRepIdentifier)) {
-      targetRepDoc = await UserModel.findById(rawRepIdentifier).select("name email role");
+      targetRepDoc = await UserModel.findById(rawRepIdentifier).select("name email role status");
     }
     if (!targetRepDoc) {
       targetRepDoc = await UserModel.findOne({
@@ -2682,10 +2695,13 @@ export const handleInboundCall = async (req, res) => {
           { name: new RegExp("^" + rawRepIdentifier + "$", "i") },
           { email: new RegExp("^" + rawRepIdentifier + "$", "i") },
         ],
-      }).select("name email role");
+      }).select("name email role status");
     }
     if (!targetRepDoc && req.user) {
       targetRepDoc = req.user;
+    }
+    if (targetRepDoc?.role === "sales person" && !isAssignableSalesRep(req.organization, targetRepDoc)) {
+      return res.status(403).json({ success: false, message: "This sales representative is unavailable for lead assignment." });
     }
 
     const targetRepId = targetRepDoc ? (targetRepDoc._id || targetRepDoc.id).toString() : rawRepIdentifier;

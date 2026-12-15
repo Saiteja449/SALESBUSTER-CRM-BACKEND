@@ -5,6 +5,7 @@ import { createOpenRouterChatModel } from "./ai/openrouterService.js";
 import mongoose from "mongoose";
 import { getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
+import { getAssignableSalesReps } from "./seatAssignmentService.js";
 
 const COLLECTION_NAME = "salesbuster_kb";
 export const TARGET_TENANT_DB = process.env.SALESBUSTER_TENANT_DB;
@@ -188,7 +189,7 @@ export const syncWebsiteLeadToCRM = async ({
       // Assign round-robin to active sales rep
       let assignedTo = "Unassigned";
       try {
-        const reps = await User.find({ role: "sales person" }).sort({ _id: 1 });
+        const reps = await getAssignableSalesReps(User, null, TARGET_TENANT_DB);
         if (reps && reps.length > 0) {
           let state = await AssignmentState.findOne({ key: "leadAssignment" });
           if (!state) {

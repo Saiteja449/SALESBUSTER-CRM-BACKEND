@@ -3,6 +3,7 @@ import User from "../models/User.js";
 import Lead from "../models/Lead.js";
 import Notification from "../models/Notification.js";
 import { getMasterModels, generateSecurePassword } from "../services/tenantManager.js";
+import { disconnectPausedSeat } from "../socket/socket.js";
 import {
   getEffectiveOrganizationSeats,
   isSeatAccessPaused,
@@ -22,6 +23,82 @@ const getModels = (req) => {
   };
 };
 
+// Pause or restore a representative without deleting their account or leads.
+export const setSalesPersonSeatAccess = async (req, res) => {
+  const { paused } = req.body || {};
+  if (typeof paused !== "boolean" || !req.organization?._id) {
+    return res.status(400).json({ success: false, message: "An organization and a boolean paused value are required." });
+  }
+  try {
+    const { UserModel } = getModels(req);
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid representative ID." });
+    }
+    const rep = await UserModel.findOne({
+      _id: req.params.id,
+      role: "sales person",
+      ...(!req.tenantModels?.User ? { organizationId: req.organization._id } : {}),
+    });
+    if (!rep || rep.isOrgOwner || String(rep.organizationId || req.organization._id) !== String(req.organization._id)) {
+      return res.status(404).json({ success: false, message: "Sales representative not found." });
+    }
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(req.organization._id);
+    if (!org) return res.status(404).json({ success: false, message: "Organization not found." });
+    const id = String(rep._id);
+    const manualIds = new Set((org.manualSeatPausedUserIds || []).map(String));
+    const schedule = org.seatAccessSchedule;
+    const scheduleEffective = schedule?.effectiveAt && new Date(schedule.effectiveAt) <= new Date();
+    const scheduledIds = (schedule?.pausedUserIds || []).map(String);
+    if (paused) {
+      manualIds.add(id);
+    } else {
+      const nextOrg = {
+        manualSeatPausedUserIds: [...manualIds].filter((value) => value !== id),
+        seatAccessSchedule: schedule
+          ? { effectiveAt: schedule.effectiveAt, pausedUserIds: scheduleEffective ? scheduledIds.filter((value) => value !== id) : scheduledIds }
+          : null,
+      };
+      const reps = await UserModel.find({ role: "sales person", status: { $ne: "inactive" } }).select("_id role");
+      const used = reps.filter((user) => String(user._id) !== id && !isSeatAccessPaused(nextOrg, user)).length;
+      const limit = getEffectiveOrganizationSeats(org);
+      if (used >= limit) {
+        return res.status(409).json({ success: false, seatLimitReached: true, message: "All licensed seats are in use. Free a seat or purchase another seat before restoring access." });
+      }
+      if (schedule?.effectiveAt && new Date(schedule.effectiveAt) > new Date() && !scheduledIds.includes(id)) {
+        const futureOrg = {
+          ...nextOrg,
+          seatAccessSchedule: { effectiveAt: schedule.effectiveAt, pausedUserIds: scheduledIds },
+        };
+        const futureUsed = reps.filter((user) => String(user._id) !== id &&
+          !isSeatAccessPaused(futureOrg, user, new Date(schedule.effectiveAt))).length;
+        if (futureUsed >= Number(schedule.seatLimit)) {
+          return res.status(409).json({ success: false, seatLimitReached: true, message: "The renewed plan has no available seats for this representative." });
+        }
+      }
+      manualIds.delete(id);
+    }
+    const changes = { manualSeatPausedUserIds: [...manualIds] };
+    if (!paused && scheduleEffective) {
+      changes["seatAccessSchedule.pausedUserIds"] = scheduledIds.filter((value) => value !== id);
+    }
+    const updated = await Organization.findOneAndUpdate(
+      { _id: org._id, ...(org.__v == null ? {} : { __v: org.__v }) },
+      { $set: changes, $inc: { __v: 1 } },
+      { new: true }
+    );
+    if (!updated) return res.status(409).json({ success: false, message: "Seat access changed. Refresh and try again." });
+    const seatAccessPaused = isSeatAccessPaused(updated, rep);
+    if (seatAccessPaused) {
+      disconnectPausedSeat(id, "Your manager paused your seat access.");
+    }
+    return res.json({ success: true, seatAccessPaused, message: seatAccessPaused ? "Seat access paused." : "Seat access restored." });
+  } catch (error) {
+    console.error("Set representative seat access failed:", error);
+    return res.status(500).json({ success: false, message: "Could not update seat access." });
+  }
+};
+
 // @desc    Get all sales representatives in tenant organization
 // @route   GET /api/users
 // @access  Protected
@@ -32,6 +109,8 @@ export const getUsers = async (req, res) => {
     const usersWithSeatState = users.map((user) => ({
       ...user.toObject(),
       seatAccessPaused: isSeatAccessPaused(req.organization, user),
+      manualSeatAccessPaused: (req.organization?.manualSeatPausedUserIds || [])
+        .some((id) => String(id) === String(user._id)),
     }));
 
     // If organization is known, return seat usage metadata

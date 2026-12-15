@@ -19,6 +19,7 @@ import User from "../models/User.js";
 import AssignmentState from "../models/AssignmentState.js";
 import Organization, { getDefaultAISettings } from "../models/Organization.js";
 import { getMasterModels } from "../services/tenantManager.js";
+import { getAssignableSalesReps } from "../services/seatAssignmentService.js";
 import { getOrgCollectionName } from "../services/knowledgeService.js";
 import { resolveNotificationUserIds } from "../services/notificationRecipients.js";
 import { recordAiUsage, checkAiQuotaAvailable, reserveAiQuota, releaseAiQuota } from "../services/aiUsageService.js";
@@ -612,9 +613,7 @@ export const generateAIResponse = async (
     // Auto-assign representative if unassigned
     let assignedRep = lead.assignedTo;
     if (!assignedRep || assignedRep === "Unassigned") {
-      const representatives = await UserModel.find({
-        role: "sales person",
-      }).sort({ _id: 1 });
+      const representatives = await getAssignableSalesReps(UserModel, organization);
       if (representatives && representatives.length > 0) {
         let state = await AssignmentStateModel.findOne({
           key: "leadAssignment",
