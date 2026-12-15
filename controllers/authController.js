@@ -33,6 +33,8 @@ export const getAccessSummary = async (req, res) => {
             addonId: entitlement.addonId,
             startsAt: entitlement.startsAt,
             expiresAt: entitlement.expiresAt,
+            ...(typeof entitlement.quantity === "number" ? { quantity: entitlement.quantity } : {}),
+            ...(Array.isArray(entitlement.userIds) ? { userIds: entitlement.userIds } : {}),
           }))
         : [],
       hasWhatsAppCampaignsAddon: Boolean(org.hasWhatsAppCampaignsAddon),

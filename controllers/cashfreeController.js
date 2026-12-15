@@ -489,7 +489,12 @@ export const applyPaidAddonItems = (org, order) => {
     if (!item.addonId || !item.expiresAt) continue;
     const alreadyApplied = org.addonEntitlements.some((entitlement) => entitlement.orderId === order.orderId && entitlement.addonId === item.addonId);
     if (alreadyApplied) continue;
-    if (item.addonId !== CALL_RECORDING_ADDON) setOrganizationAddon(org, item.addonId, true);
+    if (item.addonId !== CALL_RECORDING_ADDON) {
+      setOrganizationAddon(org, item.addonId, true);
+    } else if (order.purpose === "subscription" && new Date(item.startsAt || 0) <= new Date()) {
+      org.callRecordingUserIds = item.userIds || [];
+      org.callRecordingAssignmentExpiresAt = item.expiresAt;
+    }
     org.addonEntitlements.push({
       addonId: item.addonId,
       startsAt: item.startsAt || new Date(),
@@ -1426,6 +1431,9 @@ export const createOrderHandler = async (req, res) => {
       periodEnd.setMonth(periodEnd.getMonth() + resolvedAddonTermDurationMonths);
       addonItems = buildAddonOrderItems({
         addonIds,
+        recordingUserIds: addonIds.includes(CALL_RECORDING_ADDON)
+          ? await validateRecordingPurchase(req, recordingUserIds, { allowAssigned: true })
+          : [],
         term: resolvedAddonTerm,
         durationMonths: resolvedAddonTermDurationMonths,
         catalog,
@@ -2158,6 +2166,41 @@ export const getAddonQuoteHandler = async (req, res) => {
       ? configuredMonths
       : orgTerm === "yearly" ? 12 : 3;
     const cycle = getActivePlanCycle(org, new Date(), durationMonths);
+    if (
+      req.body.addonId === CALL_RECORDING_ADDON &&
+      (!Array.isArray(req.body.recordingUserIds) || req.body.recordingUserIds.length === 0)
+    ) {
+      const addon = catalog.find((item) => item.id === CALL_RECORDING_ADDON && item.isActive !== false);
+      if (!addon) throw new Error(`Add-on '${CALL_RECORDING_ADDON}' is unavailable.`);
+      const unitQuote = calculateAddonQuote({
+        addon,
+        term: cycle.term,
+        durationMonths: cycle.durationMonths,
+        startsAt: new Date(),
+        expiresAt: cycle.expiresAt,
+        planStart: cycle.startsAt,
+        prorate: true,
+      });
+      return res.status(200).json({
+        success: true,
+        quote: {
+          addonId: CALL_RECORDING_ADDON,
+          title: addon.title,
+          term: unitQuote.term,
+          quantity: 0,
+          unitBaseAmount: unitQuote.baseAmount,
+          baseAmount: 0,
+          gstRate: typeof settings?.gstRate === "number" ? settings.gstRate : 18,
+          gstAmount: 0,
+          totalAmount: 0,
+          daysCovered: unitQuote.daysCovered,
+          totalTermDays: unitQuote.totalTermDays,
+          startsAt: unitQuote.startsAt,
+          expiresAt: unitQuote.expiresAt,
+          currency: "INR",
+        },
+      });
+    }
     const addonItems = buildAddonOrderItems({
       addonIds: [req.body.addonId],
       recordingUserIds: req.body.addonId === CALL_RECORDING_ADDON

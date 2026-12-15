@@ -44,6 +44,24 @@ export async function getRecordingAccess(req, res, next) {
   } catch (error) { next(error); }
 }
 
+export function previousRecordingInfo(org, roster, now = new Date()) {
+  const grants = (org?.addonEntitlements || []).filter(
+    (grant) => grant.addonId === CALL_RECORDING_ADDON && (!grant.startsAt || new Date(grant.startsAt) <= now)
+  );
+  const eligible = new Set(roster.map((user) => String(user._id)));
+  const seen = [
+    ...(org?.callRecordingUserIds || []).map(String),
+    ...grants.flatMap((grant) => (grant.userIds || []).map(String)),
+  ];
+  const previousUserIds = [...new Set(seen)].filter((id) => eligible.has(id));
+  const lastExpiresAt = Math.max(
+    org?.callRecordingAssignmentExpiresAt ? new Date(org.callRecordingAssignmentExpiresAt).getTime() : 0,
+    ...grants.map((grant) => (grant.expiresAt ? new Date(grant.expiresAt).getTime() : 0)),
+    0
+  );
+  return { previousUserIds, lastExpiresAt };
+}
+
 export async function getRecordingSeats(req, res, next) {
   try {
     if (!req.organization || !req.tenantModels?.User) {
@@ -51,7 +69,11 @@ export async function getRecordingSeats(req, res, next) {
     }
     const users = await recordingRoster(req);
     res.set("Cache-Control", "no-store");
-    res.json({ users, ...recordingSeats(req.organization, users) });
+    res.json({
+      users,
+      ...recordingSeats(req.organization, users),
+      ...previousRecordingInfo(req.organization, users),
+    });
   } catch (error) { next(error); }
 }
 
@@ -83,7 +105,7 @@ export async function setRecordingSeats(req, res, next) {
   } catch (error) { next(error); }
 }
 
-export async function validateRecordingPurchase(req, userIds) {
+export async function validateRecordingPurchase(req, userIds, { allowAssigned = false } = {}) {
   if (!req.organization || !req.tenantModels?.User ||
       !(req.user?.isOrgOwner || req.user?.role === "sales manager")) {
     throw new Error("Only the organization manager or owner can buy call recording seats.");
@@ -92,8 +114,12 @@ export async function validateRecordingPurchase(req, userIds) {
   const eligible = new Set(users.map((user) => String(user._id)));
   const { assignedUserIds } = recordingSeats(req.organization, users);
   if (!userIds?.length || new Set(userIds).size !== userIds.length ||
-      userIds.some((id) => !mongoose.isValidObjectId(id) || !eligible.has(id) || assignedUserIds.includes(id))) {
-    throw new Error("Select distinct active salespeople who do not already have a recording seat.");
+      userIds.some((id) => !mongoose.isValidObjectId(id) || !eligible.has(id) || (!allowAssigned && assignedUserIds.includes(id)))) {
+    throw new Error(
+      allowAssigned
+        ? "Select distinct active salespeople for call recording seats."
+        : "Select distinct active salespeople who do not already have a recording seat."
+    );
   }
   return userIds;
 }

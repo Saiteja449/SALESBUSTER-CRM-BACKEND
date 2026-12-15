@@ -71,3 +71,33 @@ test("only managers can select distinct active unpaid reps", async () => {
   await assert.rejects(validateRecordingPurchase(managerRequest, [new Types.ObjectId().toString()]), /distinct active salespeople/);
   await assert.rejects(validateRecordingPurchase(request(users[1], org), [ids[1]]), /manager or owner/);
 });
+
+test("subscription renewal allows re-selecting previously assigned reps", async () => {
+  const org = { addonEntitlements: [grant(ids.slice(0, 3))] };
+  const managerRequest = request({ role: "sales manager" }, org);
+  assert.deepEqual(
+    await validateRecordingPurchase(managerRequest, ids.slice(0, 3), { allowAssigned: true }),
+    ids.slice(0, 3)
+  );
+});
+
+test("mid-cycle recording seat purchase prorates by remaining days and selected rep count", () => {
+  const cycleStart = new Date("2026-01-01T00:00:00Z");
+  const cycleEnd = new Date("2026-04-01T00:00:00Z"); // 90 days
+  const midCycleNow = new Date("2026-02-01T00:00:00Z"); // 59 days remaining
+  const [item] = buildAddonOrderItems({
+    addonIds: [CALL_RECORDING_ADDON],
+    term: "quarterly",
+    durationMonths: 3,
+    catalog: [{ id: CALL_RECORDING_ADDON, title: "Call Recording", price: 299 }],
+    recordingUserIds: ids.slice(0, 4),
+    now: midCycleNow,
+    cycle: { startsAt: cycleStart, expiresAt: cycleEnd, durationMonths: 3 },
+    prorate: true,
+  });
+  const perUserProrated = Math.round(((299 * 3 * 59) / 90) * 100) / 100;
+  assert.equal(item.daysCovered, 59);
+  assert.equal(item.totalTermDays, 90);
+  assert.equal(item.quantity, 4);
+  assert.equal(item.baseAmount, Number((perUserProrated * 4).toFixed(2)));
+});
