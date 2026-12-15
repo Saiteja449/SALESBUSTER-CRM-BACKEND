@@ -60,6 +60,12 @@ export const setTenantModelsMock = (mockFn) => {
   _tenantModelsCache.clear();
 };
 
+export const clearTenantModelsCache = (tenantDbName) => {
+  if (tenantDbName) {
+    _tenantModelsCache.delete(tenantDbName);
+  }
+};
+
 /**
  * Gets master database connection and models
  */

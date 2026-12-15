@@ -43,7 +43,7 @@ test("expired plan renewed without add-ons clears stale boolean grants", () => {
   assert.equal(org.addons.biAnalyst, false);
 });
 
-test("renewal leaves independent recording seats and coverage after the term intact", () => {
+test("renewal reconciles recording seats alongside other add-ons and keeps coverage after the term intact", () => {
   const later = new Date("2027-07-01T00:00:00Z");
   const org = {
     addons: {},
@@ -55,5 +55,6 @@ test("renewal leaves independent recording seats and coverage after the term int
   reconcileAddonEntitlementsOnRenewal(org, { purpose: "subscription", orderId: "new" }, start, end, now);
   assert.equal(isOrganizationAddonActive(org, "bi_analyst", start), false);
   assert.equal(isOrganizationAddonActive(org, "bi_analyst", end), true);
-  assert.equal(org.addonEntitlements.find((item) => item.addonId === "call_recording_analysis").expiresAt, later);
+  assert.equal(isOrganizationAddonActive(org, "call_recording_analysis", start), false);
+  assert.equal(isOrganizationAddonActive(org, "call_recording_analysis", end), true);
 });

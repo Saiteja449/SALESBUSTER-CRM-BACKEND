@@ -444,6 +444,7 @@ export const reconcileAddonEntitlementsOnRenewal = (org, order, startsAt, expire
   const ids = [
     "whatsapp_campaigns", "bi_analyst", "target_intelligence",
     "instagram_automation", "marketing_roi", "extra_app_connections",
+    CALL_RECORDING_ADDON,
   ];
   const existing = Array.isArray(org.addonEntitlements) ? org.addonEntitlements : [];
   // Preserve legacy access until the old term ends, before clearing boolean grants.
@@ -473,7 +474,12 @@ export const reconcileAddonEntitlementsOnRenewal = (org, order, startsAt, expire
     }
   }
   org.addonEntitlements = [...retained, ...legacy];
-  for (const id of ids) setOrganizationAddon(org, id, false);
+  for (const id of ids) {
+    if (id !== CALL_RECORDING_ADDON) setOrganizationAddon(org, id, false);
+  }
+  if (org.callRecordingAssignmentExpiresAt && new Date(org.callRecordingAssignmentExpiresAt).getTime() > start) {
+    org.callRecordingAssignmentExpiresAt = new Date(start);
+  }
   org.markModified?.("addonEntitlements");
 };
 
@@ -534,15 +540,18 @@ const getActivePlanCycle = (
   return { term, durationMonths: planMonths, startsAt: start, expiresAt: end, organization: org };
 };
 
-export const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, now = new Date(), cycle = null, prorate = false, recordingUserIds = [] }) => {
+export const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, now = new Date(), cycle = null, prorate = false, recordingUserIds = [], recordingSeatCount = 0 }) => {
   const uniqueIds = [...new Set((addonIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
   if (!uniqueIds.length) return [];
   return uniqueIds.map((addonId) => {
     const addon = catalog.find((item) => item.id === addonId && item.isActive !== false);
     if (!addon) throw new Error(`Add-on '${addonId}' is unavailable.`);
     const isRecording = addonId === CALL_RECORDING_ADDON;
-    if (isRecording && !recordingUserIds.length) {
-      throw new Error("Purchase call recording seats from the organization add-ons tab.");
+    const seatCount = recordingUserIds.length > 0
+      ? recordingUserIds.length
+      : Math.max(0, Math.floor(Number(recordingSeatCount) || 0));
+    if (isRecording && seatCount <= 0) {
+      throw new Error("Select at least one call recording seat.");
     }
     if (!isRecording && cycle && isOrganizationAddonActive(cycle.organization, addonId, now)) {
       throw new Error(`${addon.title} is already active for your organization.`);
@@ -560,8 +569,8 @@ export const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, 
       addonId,
       title: addon.title,
       term: quote.term,
-      baseAmount: isRecording ? Number((quote.baseAmount * recordingUserIds.length).toFixed(2)) : quote.baseAmount,
-      ...(isRecording && { quantity: recordingUserIds.length, userIds: recordingUserIds }),
+      baseAmount: isRecording ? Number((quote.baseAmount * seatCount).toFixed(2)) : quote.baseAmount,
+      ...(isRecording && { quantity: seatCount, userIds: recordingUserIds }),
       daysCovered: quote.daysCovered,
       totalTermDays: quote.totalTermDays,
       startsAt: quote.startsAt,
@@ -1361,6 +1370,7 @@ export const createOrderHandler = async (req, res) => {
       addonType = "",
       addonIds = [],
       recordingUserIds = [],
+      recordingSeats = 0,
       addonTerm = "",
       additionalReps = 0,
       renewalSeatUserIds = [],
@@ -1429,11 +1439,21 @@ export const createOrderHandler = async (req, res) => {
         : new Date();
       const periodEnd = new Date(periodStart);
       periodEnd.setMonth(periodEnd.getMonth() + resolvedAddonTermDurationMonths);
+      const maxPublicRecordingSeats = 5 + Math.max(0, parseInt(additionalReps, 10) || 0);
+      const requestedPublicRecordingSeats = Math.max(0, Math.floor(Number(recordingSeats) || 0));
+      if (addonIds.includes(CALL_RECORDING_ADDON) && !req.organization && requestedPublicRecordingSeats > maxPublicRecordingSeats) {
+        throw new Error(`Call recording seats cannot exceed your total plan seats (${maxPublicRecordingSeats}).`);
+      }
       addonItems = buildAddonOrderItems({
         addonIds,
-        recordingUserIds: addonIds.includes(CALL_RECORDING_ADDON)
-          ? await validateRecordingPurchase(req, recordingUserIds, { allowAssigned: true })
-          : [],
+        recordingUserIds:
+          addonIds.includes(CALL_RECORDING_ADDON) && req.organization
+            ? await validateRecordingPurchase(req, recordingUserIds, { allowAssigned: true })
+            : [],
+        recordingSeatCount:
+          addonIds.includes(CALL_RECORDING_ADDON) && !req.organization
+            ? requestedPublicRecordingSeats
+            : 0,
         term: resolvedAddonTerm,
         durationMonths: resolvedAddonTermDurationMonths,
         catalog,

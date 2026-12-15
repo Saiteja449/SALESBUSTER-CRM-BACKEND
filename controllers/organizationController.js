@@ -7,7 +7,9 @@ import {
   getTenantModels,
   generateTenantDbName,
   generateSecurePassword,
+  clearTenantModelsCache,
 } from "../services/tenantManager.js";
+import SupportTicket from "../models/SupportTicket.js";
 import { getDefaultAISettings } from "../models/Organization.js";
 import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
 import { recordingRoster, recordingSeats } from "../services/callRecordingSeats.js";
@@ -2008,10 +2010,14 @@ export const deleteOrganization = async (req, res) => {
       AuthUser,
       UserSession,
       WAAccount,
+      WAWebhookEvent,
       InstagramAccount,
       MarketingCampaign,
       CashfreeOrder,
       ApiActivityLog,
+      WalletTransaction,
+      ShortUrl,
+      ShowcaseService,
     } = masterModels;
 
     const org = await Organization.findById(id);
@@ -2025,12 +2031,14 @@ export const deleteOrganization = async (req, res) => {
 
     const orgIdStr = String(org._id);
     const tenantDbName = org.tenantDbName;
+    const masterDbName = process.env.MASTER_DB_NAME;
 
-    // 1. Drop isolated tenant database if present
-    if (tenantDbName) {
+    // 1. Drop isolated tenant database if present (never drop the master DB)
+    if (tenantDbName && tenantDbName !== masterDbName) {
       try {
         const tenantConn = mongoose.connection.useDb(tenantDbName);
         await tenantConn.dropDatabase();
+        clearTenantModelsCache(tenantDbName);
         console.log(`[deleteOrganization] Dropped tenant DB: ${tenantDbName}`);
       } catch (dbErr) {
         console.warn(`[deleteOrganization] Failed to drop tenant DB ${tenantDbName}:`, dbErr.message);
@@ -2052,9 +2060,14 @@ export const deleteOrganization = async (req, res) => {
         ],
       }),
       WAAccount?.deleteMany({ organizationId: org._id }),
+      WAWebhookEvent?.deleteMany({ organizationId: org._id }),
       InstagramAccount?.deleteMany({ organizationId: org._id }),
       MarketingCampaign?.deleteMany({ organizationId: org._id }),
       CashfreeOrder?.deleteMany({ organizationId: org._id }),
+      WalletTransaction?.deleteMany({ organizationId: org._id }),
+      ShortUrl?.deleteMany({ organizationId: org._id }),
+      ShowcaseService?.deleteMany({ organizationId: org._id }),
+      SupportTicket?.deleteMany({ organizationId: org._id }),
       ApiActivityLog?.deleteMany({ organizationId: orgIdStr }),
     ]);
 
