@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
+import { getSubscriptionExpiry } from "../utils/subscriptionExpiry.js";
 import User from "../models/User.js";
 import { getMasterModels, getTenantModels, generateTenantDbName } from "../services/tenantManager.js";
 import {
@@ -39,7 +40,7 @@ export const getAccessSummary = async (req, res) => {
       isTrial: Boolean(org.isTrial),
       trialEndsAt: org.trialEndsAt,
       subscriptionEndDate: org.subscriptionEndDate,
-      isExpired: org.isExpired,
+      isExpired: Boolean(getSubscriptionExpiry(org)),
       accountType: org.accountType,
     },
   });
@@ -110,24 +111,10 @@ export const login = async (req, res) => {
           });
         }
 
-        const now = new Date();
-        const isExpired =
-          org.accountType !== "guest" &&
-          org.subscriptionEndDate && new Date(org.subscriptionEndDate) < now;
+        const isExpired = Boolean(getSubscriptionExpiry(org));
 
-        if (isExpired && org.status !== "active") {
-          return res.status(403).json({
-            success: false,
-            subscriptionExpired: true,
-            message: `Your organization's subscription (${org.name}) expired on ${new Date(
-              org.subscriptionEndDate
-            ).toLocaleDateString("en-IN", {
-              day: "2-digit",
-              month: "short",
-              year: "numeric",
-            })}. Please contact administrator to renew.`,
-          });
-        }
+        // Allow valid credentials to establish a session after expiry so the
+        // client can display the renewal screen. Workspace APIs remain gated.
 
         // Fetch current live seats used in tenant
         let usedSeats = 0;

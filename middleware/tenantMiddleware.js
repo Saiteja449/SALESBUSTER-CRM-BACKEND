@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
+import { getSubscriptionExpiry } from "../utils/subscriptionExpiry.js";
 
 /**
  * Middleware that attaches tenant-scoped models and organization info to req.
@@ -151,6 +152,7 @@ export const checkSubscriptionActive = (req, res, next) => {
   const isUsersListRead = req.method === "GET" && normalizedPath === "/api/users";
   if (
     path.startsWith("/api/auth/login") ||
+    (req.method === "GET" && normalizedPath === "/api/auth/access-summary") ||
     path.startsWith("/api/auth/forgot-password") ||
     path.startsWith("/api/auth/reset-password") ||
     path.startsWith("/api/static-chat") ||
@@ -182,21 +184,9 @@ export const checkSubscriptionActive = (req, res, next) => {
       });
     }
 
-    if (req.organization.accountType !== "guest" && req.organization.subscriptionEndDate) {
-      const isExpired = new Date() > new Date(req.organization.subscriptionEndDate);
-      if (isExpired && !isUsersListRead) {
-        return res.status(403).json({
-          success: false,
-          subscriptionExpired: true,
-          message: `Your organization's subscription expired on ${new Date(
-            req.organization.subscriptionEndDate
-          ).toLocaleDateString("en-IN", {
-            day: "2-digit",
-            month: "short",
-            year: "numeric",
-          })}. Please contact SalesBuster administrator to renew.`,
-        });
-      }
+    const expiry = getSubscriptionExpiry(req.organization);
+    if (expiry && !isUsersListRead) {
+      return res.status(403).json(expiry);
     }
   }
   next();

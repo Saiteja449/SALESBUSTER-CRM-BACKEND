@@ -3,6 +3,7 @@ import User from "../models/User.js";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { verifyUserSessionActive } from "../services/telemetryService.js";
 import { isSeatAccessPaused } from "../services/addonEntitlementService.js";
+import { getSubscriptionExpiry } from "../utils/subscriptionExpiry.js";
 
 export const isElevatedAdminRole = (role) =>
   role === "super_admin" || role === "developer";
@@ -138,24 +139,11 @@ export const protect = async (req, res, next) => {
             });
           }
 
-          if (req.organization.accountType !== "guest" && req.organization.subscriptionEndDate) {
-            const isExpired = new Date() > new Date(req.organization.subscriptionEndDate);
-            const billingPath = String(req.originalUrl || "").split("?")[0];
-            const normalizedPath = billingPath.replace(/\/+$/, "");
-            const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(normalizedPath) || /\/organizations\/my-org$/.test(normalizedPath) || (req.method === "GET" && /\/api\/users$/.test(normalizedPath));
-            if (isExpired && !canManageRenewal) {
-              return res.status(403).json({
-                success: false,
-                subscriptionExpired: true,
-                message: `Your organization's subscription expired on ${new Date(
-                  req.organization.subscriptionEndDate
-                ).toLocaleDateString("en-IN", {
-                  day: "2-digit",
-                  month: "short",
-                  year: "numeric",
-                })}. Please contact SalesBuster administrator to renew.`,
-              });
-            }
+          const expiry = getSubscriptionExpiry(req.organization);
+          const normalizedPath = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
+          const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(normalizedPath) || /\/organizations\/my-org$/.test(normalizedPath) || (req.method === "GET" && /\/(api\/users|auth\/access-summary)$/.test(normalizedPath));
+          if (expiry && !canManageRenewal) {
+            return res.status(403).json(expiry);
           }
         }
       }
