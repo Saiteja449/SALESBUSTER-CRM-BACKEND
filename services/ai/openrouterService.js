@@ -2,6 +2,20 @@ import { OpenRouter } from "@openrouter/sdk";
 import { AIMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import { getMasterModels } from "../tenantManager.js";
+import {
+  createGeminiChatModel,
+  getGeminiChatApiKey,
+  getGeminiChatModelId,
+  invokeGeminiJson,
+} from "./geminiChatService.js";
+
+/**
+ * Temporary provider override: when CHAT_AI_PROVIDER=gemini, route all
+ * openrouterService callers to Google Gemini (gemini-3.5-flash-lite).
+ */
+export const isGeminiChatProviderActive = () => {
+  return String(process.env.CHAT_AI_PROVIDER || "").trim().toLowerCase() === "gemini";
+};
 
 const ACTIVE_MODEL_CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_MAX_TOKENS = 4096;
@@ -23,6 +37,9 @@ export const invalidateActiveChatModelCache = () => {
  * @returns {string}
  */
 export const getOpenRouterApiKey = () => {
+  if (isGeminiChatProviderActive()) {
+    return getGeminiChatApiKey();
+  }
   return String(process.env.OPENROUTER_KEY || process.env.OPENROUTER_API_KEY || "").trim();
 };
 
@@ -44,6 +61,10 @@ export const createOpenRouterClient = () => {
  * @returns {Promise<string>}
  */
 export const getActiveChatModelId = async () => {
+  if (isGeminiChatProviderActive()) {
+    return getGeminiChatModelId();
+  }
+
   const now = Date.now();
   if (_activeModelCache && now - _activeModelCacheAt < ACTIVE_MODEL_CACHE_TTL_MS) {
     return _activeModelCache;
@@ -242,6 +263,10 @@ export const createOpenRouterChatModel = async ({
   disableReasoning = true,
   modelIdOverride = "",
 } = {}) => {
+  if (isGeminiChatProviderActive()) {
+    return createGeminiChatModel({ temperature, maxTokens });
+  }
+
   const client = createOpenRouterClient();
   const modelId = String(modelIdOverride || "").trim() || await getActiveChatModelId();
   const effectiveMaxTokens = Math.max(Number(maxTokens) || DEFAULT_MAX_TOKENS, 2048);
@@ -315,6 +340,16 @@ export const invokeOpenRouterJson = async ({
   maxTokens = DEFAULT_MAX_TOKENS,
   modelIdOverride = "",
 }) => {
+  if (isGeminiChatProviderActive()) {
+    return invokeGeminiJson({
+      prompt,
+      systemPrompt,
+      schema,
+      temperature,
+      maxTokens,
+    });
+  }
+
   const { client, modelId } = await createOpenRouterChatModel({
     temperature,
     maxTokens,
