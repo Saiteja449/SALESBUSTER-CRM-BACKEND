@@ -97,6 +97,22 @@ const callRecordSchema = new mongoose.Schema(
       default: "",
       index: true,
     },
+    voiceAgentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "VoiceAgent",
+      default: null,
+      index: true,
+    },
+    voiceAgentName: {
+      type: String,
+      default: "",
+    },
+    voiceCampaignId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "VoiceCampaign",
+      default: null,
+      index: true,
+    },
     ivrSelection: {
       digit: { type: String, default: "" },
       label: { type: String, default: "" },

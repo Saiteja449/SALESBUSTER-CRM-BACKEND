@@ -97,6 +97,7 @@ const telephonyConfigSchema = new mongoose.Schema(
       appVersion: { type: Number, default: 1 },
       connectionId: { type: String, trim: true, default: "" },
       agentPhoneNumber: { type: String, trim: true, default: "" },
+      monthlyMinuteLimit: { type: Number, default: 1000 },
     },
   },
   { timestamps: true }

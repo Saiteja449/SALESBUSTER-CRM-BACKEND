@@ -12,6 +12,10 @@ import {
   stopInstagramCommentWatcher,
 } from "./instagramService.js";
 import { initAllOrganizationWhatsAppConnections } from "../whatsapp/whatsappService.js";
+import {
+  startVoiceCampaignScheduler,
+  stopVoiceCampaignScheduler,
+} from "./telephony/voiceCampaignWorker.js";
 
 let areWorkersRunning = false;
 let workerStartTime = null;
@@ -21,6 +25,7 @@ const workerRegistry = {
   campaignScheduler: false,
   webhookRetry: false,
   instagramWatcher: false,
+  voiceCampaignScheduler: false,
 };
 
 /**
@@ -66,6 +71,10 @@ export const startBackgroundWorkers = (io = null) => {
       workerRegistry.instagramWatcher = true;
     }
 
+    // 6. Voice campaign scheduler
+    startVoiceCampaignScheduler();
+    workerRegistry.voiceCampaignScheduler = true;
+
     areWorkersRunning = true;
     workerStartTime = new Date();
     console.log("[BackgroundTasks] All background workers successfully initialized.");
@@ -90,6 +99,9 @@ export const stopBackgroundWorkers = () => {
 
     stopInstagramCommentWatcher();
     workerRegistry.instagramWatcher = false;
+
+    stopVoiceCampaignScheduler();
+    workerRegistry.voiceCampaignScheduler = false;
 
     areWorkersRunning = false;
     console.log("[BackgroundTasks] All background workers stopped cleanly.");

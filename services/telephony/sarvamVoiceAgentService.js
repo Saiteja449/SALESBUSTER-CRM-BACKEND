@@ -1,6 +1,7 @@
 import { getMasterModels, getTenantModels } from "../tenantManager.js";
 import { findLeadByPhone } from "./telephonyService.js";
 import { toInternationalPhone, normalizePhoneDigits } from "../../utils/phoneUtils.js";
+import { assertVoiceQuotaAvailable, recordVoiceUsage } from "./voiceAnalyticsService.js";
 
 const SARVAM_APP_AUTHORING_BASE = "https://apps.sarvam.ai/api/app-authoring";
 const SARVAM_OUTBOUNDS_BASE = "https://apps.sarvam.ai/api/outbounds";
@@ -93,6 +94,9 @@ export async function triggerSarvamOutboundCall({
   customerPhone = "",
   customerName = "",
   webhookUrl = "",
+  voiceAgent = null,
+  voiceCampaignId = null,
+  recipientId = null,
 }) {
   const { TelephonyConfig } = getMasterModels();
   const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
@@ -101,12 +105,20 @@ export async function triggerSarvamOutboundCall({
   if (!sarvam.enabled) {
     throw new Error("Sarvam AI Voice Agent is not enabled for this organization.");
   }
-  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !sarvam.appId) {
+
+  const resolvedAppId = String(voiceAgent?.sarvamAppId || sarvam.appId || "").trim();
+  const resolvedAppVersion = Number(voiceAgent?.sarvamAppVersion || sarvam.appVersion) || 1;
+  const resolvedConnectionId = String(voiceAgent?.connectionId || sarvam.connectionId || "").trim();
+  const resolvedAgentPhone = String(voiceAgent?.agentPhoneNumber || sarvam.agentPhoneNumber || "").trim();
+
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !resolvedAppId) {
     throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
   }
-  if (!sarvam.connectionId || !sarvam.agentPhoneNumber) {
+  if (!resolvedConnectionId || !resolvedAgentPhone) {
     throw new Error("Sarvam Connection ID and Agent Phone Number are required.");
   }
+
+  await assertVoiceQuotaAvailable({ organizationId });
 
   const { Lead, CallRecord, WhatsAppOptOut } = tenantModels;
   let lead = null;
@@ -142,11 +154,11 @@ export async function triggerSarvamOutboundCall({
 
   const body = {
     app_config: {
-      app_id: String(sarvam.appId).trim(),
-      app_version: Number(sarvam.appVersion) || 1,
+      app_id: resolvedAppId,
+      app_version: resolvedAppVersion,
       connection_config: {
-        connection_id: String(sarvam.connectionId).trim(),
-        agent_phone_number: normalizeSarvamPhone(sarvam.agentPhoneNumber),
+        connection_id: resolvedConnectionId,
+        agent_phone_number: normalizeSarvamPhone(resolvedAgentPhone),
       },
     },
     user_config: {
@@ -159,6 +171,10 @@ export async function triggerSarvamOutboundCall({
             orgId: String(organizationId),
             leadId: lead?._id ? String(lead._id) : "",
             customerName: customerName || lead?.name || "",
+            agentId: voiceAgent?._id ? String(voiceAgent._id) : "",
+            agentName: voiceAgent?.name || "",
+            campaignId: voiceCampaignId ? String(voiceCampaignId) : "",
+            recipientId: recipientId ? String(recipientId) : "",
           },
         }
       : null,
@@ -200,11 +216,14 @@ export async function triggerSarvamOutboundCall({
           callEventId: attemptId,
           providerCallId: attemptId,
           provider: "sarvam",
-          virtualNumber: sarvam.agentPhoneNumber,
+          virtualNumber: resolvedAgentPhone,
           organizationId,
           leadId: lead?._id || null,
+          voiceAgentId: voiceAgent?._id || null,
+          voiceAgentName: voiceAgent?.name || "Sarvam AI Agent",
+          voiceCampaignId: voiceCampaignId || null,
           salespersonId: user?._id || user?.id || null,
-          salespersonName: "Sarvam AI Agent",
+          salespersonName: voiceAgent?.name || "Sarvam AI Agent",
           customerName: customerName || lead?.name || "",
           customerPhone: targetPhone,
           callType: "outgoing",
@@ -216,6 +235,8 @@ export async function triggerSarvamOutboundCall({
       { upsert: true, returnDocument: "after" }
     );
   }
+
+  await recordVoiceUsage({ organizationId, durationSeconds: 0, callsDelta: 1 }).catch(() => {});
 
   return {
     attemptId,
@@ -279,10 +300,14 @@ export async function handleSarvamWebhook(payload = {}) {
     provider: "sarvam",
     source: "SarvamVoiceAgent",
     callStatus,
+    duration: durationSeconds,
     durationSeconds,
     talkDurationSeconds: durationSeconds,
-    salespersonName: "Sarvam AI Agent",
+    salespersonName: meta?.agentName || "Sarvam AI Agent",
   };
+  if (meta?.agentId) updateSet.voiceAgentId = meta.agentId;
+  if (meta?.agentName) updateSet.voiceAgentName = meta.agentName;
+  if (meta?.campaignId) updateSet.voiceCampaignId = meta.campaignId;
   if (transcriptText) updateSet.notes = transcriptText;
   if (variablesSummary || transcriptText) {
     updateSet.aiSummary = variablesSummary || transcriptText.slice(0, 400);
@@ -324,6 +349,61 @@ export async function handleSarvamWebhook(payload = {}) {
           folder: "Not Interested",
         },
       });
+    }
+  }
+
+  await recordVoiceUsage({ organizationId: orgId, durationSeconds, callsDelta: 0 }).catch(() => {});
+
+  const { VoiceAgent, VoiceCampaign, VoiceCampaignRecipient } = tenantModels;
+  if (meta?.agentId && VoiceAgent) {
+    await VoiceAgent.findByIdAndUpdate(meta.agentId, {
+      $inc: {
+        "stats.totalCalls": 1,
+        "stats.connectedCalls": callStatus === "connected" ? 1 : 0,
+        "stats.totalDurationSeconds": durationSeconds,
+        "stats.demosBooked": postCall?.demo_confirmed ? 1 : 0,
+      },
+    }).catch(() => {});
+  }
+
+  if (meta?.campaignId && VoiceCampaign && VoiceCampaignRecipient) {
+    const recQuery = meta?.recipientId
+      ? { _id: meta.recipientId }
+      : attemptId
+      ? { campaignId: meta.campaignId, callEventId: attemptId }
+      : null;
+    if (recQuery) {
+      const rec = await VoiceCampaignRecipient.findOne(recQuery).lean();
+      if (rec) {
+        const campaign = await VoiceCampaign.findById(meta.campaignId).lean();
+        const maxRetries = Number(campaign?.throttle?.maxRetries ?? 1);
+        const cooldownMin = Number(campaign?.throttle?.retryCooldownMinutes ?? 120);
+        const shouldRetry = callStatus === "missed" && rec.attemptCount <= maxRetries;
+
+        await VoiceCampaignRecipient.findByIdAndUpdate(rec._id, {
+          $set: {
+            status: shouldRetry ? "queued" : "completed",
+            callStatus,
+            durationSeconds,
+            outcome: postCall?.call_outcome || callStatus,
+            nextRetryAt: shouldRetry ? new Date(Date.now() + cooldownMin * 60 * 1000) : null,
+          },
+        });
+
+        await VoiceCampaign.findByIdAndUpdate(meta.campaignId, {
+          $inc: {
+            "metrics.calling": -1,
+            ...(shouldRetry
+              ? { "metrics.queued": 1 }
+              : {
+                  "metrics.completed": 1,
+                  "metrics.connected": callStatus === "connected" ? 1 : 0,
+                  "metrics.missed": callStatus === "missed" ? 1 : 0,
+                  "metrics.demosBooked": postCall?.demo_confirmed ? 1 : 0,
+                }),
+          },
+        }).catch(() => {});
+      }
     }
   }
 

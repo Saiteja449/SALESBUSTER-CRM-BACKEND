@@ -45,6 +45,7 @@ import {
   streamSarvamRecording,
   getSarvamAgentSpec,
 } from "../controllers/telephonyController.js";
+import voicePlatformRoutes from "./voicePlatformRoutes.js";
 
 const router = express.Router();
 
@@ -96,5 +97,6 @@ router.post("/sarvam/outbound", launchSarvamOutbound);
 router.post("/sarvam/sync", syncSarvamCalls);
 router.get("/sarvam/recording", streamSarvamRecording);
 router.get("/sarvam/spec", getSarvamAgentSpec);
+router.use("/sarvam", voicePlatformRoutes);
 
 export default router;

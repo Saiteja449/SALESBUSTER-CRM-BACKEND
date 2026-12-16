@@ -1,0 +1,41 @@
+import express from "express";
+import {
+  getAgents,
+  postAgent,
+  putAgent,
+  removeAgent,
+  connectNumberToAgent,
+  disconnectNumberFromAgent,
+  getCampaigns,
+  postCampaign,
+  getCampaignById,
+  startCampaign,
+  pauseCampaign,
+  cancelCampaign,
+  getAnalytics,
+  getUsage,
+} from "../controllers/voicePlatformController.js";
+
+const router = express.Router();
+
+// Agents & Number Connections
+router.get("/agents", getAgents);
+router.post("/agents", postAgent);
+router.put("/agents/:id", putAgent);
+router.delete("/agents/:id", removeAgent);
+router.post("/agents/:id/connect-number", connectNumberToAgent);
+router.post("/agents/:id/disconnect-number", disconnectNumberFromAgent);
+
+// Outbound Call Campaigns
+router.get("/campaigns", getCampaigns);
+router.post("/campaigns", postCampaign);
+router.get("/campaigns/:id", getCampaignById);
+router.post("/campaigns/:id/start", startCampaign);
+router.post("/campaigns/:id/pause", pauseCampaign);
+router.post("/campaigns/:id/cancel", cancelCampaign);
+
+// Analytics & Usage Metering
+router.get("/analytics", getAnalytics);
+router.get("/usage", getUsage);
+
+export default router;

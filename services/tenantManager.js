@@ -29,6 +29,9 @@ import TargetContact from "../models/TargetContact.js";
 import TargetList from "../models/TargetList.js";
 import ProviderUsage from "../models/ProviderUsage.js";
 import CallRecord from "../models/CallRecord.js";
+import VoiceAgent from "../models/VoiceAgent.js";
+import VoiceCampaign from "../models/VoiceCampaign.js";
+import VoiceCampaignRecipient from "../models/VoiceCampaignRecipient.js";
 import TelephonyConfig, { telephonyConfigSchema } from "../models/TelephonyConfig.js";
 import IvrConfig, { ivrConfigSchema } from "../models/IvrConfig.js";
 import Team, { teamSchema } from "../models/Team.js";
@@ -250,6 +253,15 @@ export const getTenantModels = (tenantDbName) => {
     CallRecord:
       db.models.CallRecord ||
       db.model("CallRecord", CallRecord.schema),
+    VoiceAgent:
+      db.models.VoiceAgent ||
+      db.model("VoiceAgent", VoiceAgent.schema),
+    VoiceCampaign:
+      db.models.VoiceCampaign ||
+      db.model("VoiceCampaign", VoiceCampaign.schema),
+    VoiceCampaignRecipient:
+      db.models.VoiceCampaignRecipient ||
+      db.model("VoiceCampaignRecipient", VoiceCampaignRecipient.schema),
     IvrConfig:
       db.models.IvrConfig ||
       db.model("IvrConfig", ivrConfigSchema),
