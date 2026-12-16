@@ -36,6 +36,7 @@ const ADDON_KEY_TO_ID = {
   targetIntelligence: "target_intelligence",
   marketingRoi: "marketing_roi",
   extraAppConnections: "extra_app_connections",
+  callRecordingAnalysis: "call_recording_analysis",
 };
 
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -111,7 +112,11 @@ export const upsertAdminAddonDates = (org, addonKey, startsAt, expiresAt, now = 
   }
 
   const isCurrentlyActive = startsAt <= now && expiresAt > now;
-  org.addons[addonKey] = isCurrentlyActive;
+  if (addonKey === "callRecordingAnalysis") {
+    org.callRecordingAssignmentExpiresAt = expiresAt;
+  } else {
+    org.addons[addonKey] = isCurrentlyActive;
+  }
 };
 
 const syncAdminAddonEntitlement = (org, addonId, enabled) => {
@@ -1003,6 +1008,71 @@ export const updateOrganizationAddonDates = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Server error while updating organization add-on dates",
+    });
+  }
+};
+
+// @desc    Update organization subscription start & end dates
+// @route   PUT /api/organizations/:id/subscription-dates
+// @access  Protected (Super Admin)
+export const updateOrganizationSubscriptionDates = async (req, res) => {
+  try {
+    const { startsAt: rawStartsAt, expiresAt: rawExpiresAt } = req.body || {};
+
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(req.params.id);
+
+    if (!org) {
+      return res.status(404).json({
+        success: false,
+        message: "Organization not found",
+      });
+    }
+
+    const startsAt = parseEntitlementDate(rawStartsAt, { endOfDay: false });
+    const expiresAt = parseEntitlementDate(rawExpiresAt, { endOfDay: true });
+
+    if (!startsAt || !expiresAt) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid startsAt and expiresAt dates are required.",
+      });
+    }
+
+    if (expiresAt < startsAt) {
+      return res.status(400).json({
+        success: false,
+        message: "Subscription end date cannot be earlier than start date.",
+      });
+    }
+
+    org.subscriptionStartDate = startsAt;
+    org.subscriptionEndDate = expiresAt;
+    if (org.isTrial) {
+      org.trialStartDate = startsAt;
+      org.trialEndsAt = expiresAt;
+    }
+
+    await org.save();
+
+    const io = getIO();
+    if (io) {
+      io.to(`org_${org._id}`).emit("organization_updated", org.toJSON());
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Subscription dates updated successfully for "${org.name}".`,
+      data: {
+        ...org.toJSON(),
+        isExpired: new Date() > new Date(org.subscriptionEndDate),
+      },
+    });
+  } catch (error) {
+    console.error("Error updating organization subscription dates:", error);
+    res.status(500).json({
+      success: false,
+      message: "Server error while updating subscription dates",
     });
   }
 };
