@@ -43,6 +43,7 @@ import {
   launchSarvamOutbound,
   syncSarvamCalls,
   streamSarvamRecording,
+  getSarvamAgentSpec,
 } from "../controllers/telephonyController.js";
 
 const router = express.Router();
@@ -94,5 +95,6 @@ router.get("/sarvam/deployments", listSarvamDeployments);
 router.post("/sarvam/outbound", launchSarvamOutbound);
 router.post("/sarvam/sync", syncSarvamCalls);
 router.get("/sarvam/recording", streamSarvamRecording);
+router.get("/sarvam/spec", getSarvamAgentSpec);
 
 export default router;

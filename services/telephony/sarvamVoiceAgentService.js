@@ -1,5 +1,6 @@
 import { getMasterModels, getTenantModels } from "../tenantManager.js";
 import { findLeadByPhone } from "./telephonyService.js";
+import { toInternationalPhone, normalizePhoneDigits } from "../../utils/phoneUtils.js";
 
 const SARVAM_APP_AUTHORING_BASE = "https://apps.sarvam.ai/api/app-authoring";
 const SARVAM_OUTBOUNDS_BASE = "https://apps.sarvam.ai/api/outbounds";
@@ -107,7 +108,7 @@ export async function triggerSarvamOutboundCall({
     throw new Error("Sarvam Connection ID and Agent Phone Number are required.");
   }
 
-  const { Lead, CallRecord } = tenantModels;
+  const { Lead, CallRecord, WhatsAppOptOut } = tenantModels;
   let lead = null;
   if (leadId) {
     lead = await Lead.findById(leadId).lean();
@@ -118,6 +119,21 @@ export async function triggerSarvamOutboundCall({
   const targetPhone = normalizeSarvamPhone(customerPhone || lead?.phone || "");
   if (!targetPhone || targetPhone.replace(/\D/g, "").length < 10) {
     throw new Error("Please enter a valid customer phone number.");
+  }
+
+  // Enforce Do-Not-Call (DNC) opt-out before dialing
+  if (lead?.doNotCall) {
+    throw new Error("Customer has opted out of calls (Do Not Call).");
+  }
+  if (WhatsAppOptOut) {
+    const intl = toInternationalPhone(targetPhone);
+    const local = normalizePhoneDigits(targetPhone);
+    const optedOut = await WhatsAppOptOut.findOne({
+      phone: { $in: [targetPhone, intl, local, `+${intl}`].filter(Boolean) },
+    }).lean();
+    if (optedOut) {
+      throw new Error("Customer has opted out of calls (Do Not Call).");
+    }
   }
 
   const url = `${SARVAM_OUTBOUNDS_BASE}/v1/orgs/${encodeURIComponent(
@@ -275,6 +291,41 @@ export async function handleSarvamWebhook(payload = {}) {
   if (payload?.recording_url) updateSet.recordingUrl = String(payload.recording_url);
   if (lead?._id) updateSet.leadId = lead._id;
   if (meta?.customerName || lead?.name) updateSet.customerName = meta.customerName || lead.name;
+
+  const postCall = payload?.post_call_analysis || payload?.analysis || null;
+  if (postCall && typeof postCall === "object") {
+    updateSet.aiAnalysis = {
+      summary: postCall.call_summary || postCall.summary || variablesSummary || "",
+      sentiment: postCall.sentiment || "",
+      objections: Array.isArray(postCall.objections) ? postCall.objections : [],
+      callIntent: postCall.call_intent || "",
+      leadTemperature: postCall.lead_temperature || "",
+      purchaseIntent: postCall.purchase_intent || "",
+      demoRequested: Boolean(postCall.demo_requested),
+      demoConfirmed: Boolean(postCall.demo_confirmed),
+      demoDatetime: postCall.demo_datetime || "",
+      callbackRequired: Boolean(postCall.callback_required),
+      callbackDatetime: postCall.callback_datetime || "",
+      whatsappConsent: postCall.whatsapp_consent ?? null,
+      doNotCall: Boolean(postCall.do_not_call),
+      humanAssistanceRequired: Boolean(postCall.human_assistance_required),
+      callOutcome: postCall.call_outcome || "",
+      nextAction: postCall.next_action || "",
+      preferredLanguage: postCall.preferred_language || "en-IN",
+      analyzedAt: new Date(),
+    };
+
+    if (postCall.do_not_call && lead?._id) {
+      await Lead.findByIdAndUpdate(lead._id, {
+        $set: {
+          doNotCall: true,
+          doNotCallAt: new Date(),
+          doNotCallReason: "Sarvam webhook post-call do_not_call=true",
+          folder: "Not Interested",
+        },
+      });
+    }
+  }
 
   if (attemptId && CallRecord) {
     await CallRecord.findOneAndUpdate(

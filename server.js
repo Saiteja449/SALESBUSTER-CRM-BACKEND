@@ -46,6 +46,7 @@ import developerRoutes from "./routes/developerRoutes.js";
 import telephonyRoutes from "./routes/telephonyRoutes.js";
 import telephonyWebhookRoutes from "./routes/telephonyWebhookRoutes.js";
 import ivrRoutes from "./routes/ivrRoutes.js";
+import voiceAgentRoutes from "./routes/voiceAgentRoutes.js";
 import apiActivityLogger from "./middleware/apiActivityLogger.js";
 import { recordApiActivityLog } from "./services/telemetryService.js";
 
@@ -144,6 +145,7 @@ app.use("/api/marketing-roi", marketingRoiRoutes);
 app.use("/api/telephony/webhooks", telephonyWebhookRoutes);
 app.use("/api/telephony", telephonyRoutes);
 app.use("/api/ivr", ivrRoutes);
+app.use("/api/voice", voiceAgentRoutes);
 app.use("/api/payment/cashfree", cashfreeRoutes);
 app.use("/api/s", shortUrlRoutes);
 app.use("/api/app-guide-video", appGuideVideoRoutes);

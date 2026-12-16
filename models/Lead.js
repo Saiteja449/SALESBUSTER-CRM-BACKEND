@@ -251,6 +251,55 @@ const leadSchema = new mongoose.Schema(
     appointmentTime: {
       type: String,
     },
+    doNotCall: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    doNotCallAt: {
+      type: Date,
+      default: null,
+    },
+    doNotCallReason: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    preferredLanguage: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    industry: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    designation: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    teamSize: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    monthlyLeads: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    currentCrm: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    leadTemperature: {
+      type: String,
+      enum: ["", "hot", "warm", "cold", "not_interested"],
+      default: "",
+    },
     lastMessage: {
       type: String,
     },

@@ -15,6 +15,13 @@ import {
   syncSarvamInteractions,
   fetchSarvamRecording,
 } from "../services/telephony/sarvamVoiceAgentService.js";
+import {
+  SARVAM_AGENT_CONFIG,
+  SARVAM_SYSTEM_PROMPT,
+  SARVAM_POST_CALL_PROMPT,
+  SARVAM_POST_CALL_SCHEMA,
+  SARVAM_CUSTOM_TOOLS,
+} from "../configs/sarvamVoiceAgentSpec.js";
 
 function maskSecret(val = "") {
   const s = String(val || "").trim();
@@ -1557,4 +1564,17 @@ export const streamSarvamRecording = async (req, res) => {
   } catch (err) {
     return res.status(404).json({ success: false, message: err.message || "Recording not found" });
   }
+};
+
+export const getSarvamAgentSpec = async (req, res) => {
+  return res.status(200).json({
+    success: true,
+    data: {
+      config: SARVAM_AGENT_CONFIG,
+      systemPrompt: SARVAM_SYSTEM_PROMPT,
+      postCallPrompt: SARVAM_POST_CALL_PROMPT,
+      postCallSchema: SARVAM_POST_CALL_SCHEMA,
+      customTools: SARVAM_CUSTOM_TOOLS,
+    },
+  });
 };
