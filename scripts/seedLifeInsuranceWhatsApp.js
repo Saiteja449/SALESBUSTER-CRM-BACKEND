@@ -283,7 +283,7 @@ async function run() {
     const callFollowupKey = `seed_ai_followup_${lead._id}`;
     const exists = await Followup.findOne({ callFollowupKey }).lean();
     if (!exists) {
-      const dateStr = getISTDateString(Date.now() + (i % 3) * 86400000);
+      const dateStr = getISTDateString(new Date(Date.now() + (i % 3) * 86400000));
       await Followup.create({
         callFollowupKey,
         leadId: lead._id,
