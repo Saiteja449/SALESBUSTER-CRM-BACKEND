@@ -12,6 +12,8 @@ import {
   transferToHuman,
   markDoNotCall,
   saveCallSummary,
+  sarvamOnStartHook,
+  sarvamOnEndHook,
 } from "../controllers/voiceAgentController.js";
 
 const router = express.Router();
@@ -29,5 +31,10 @@ router.post("/support/tickets", createSupportTicket);
 router.post("/transfer", transferToHuman);
 router.post("/opt-out", markDoNotCall);
 router.post("/call-summary", saveCallSummary);
+
+// Sarvam Samvaad Build Lifecycle Hooks
+router.get("/hooks/on-start", sarvamOnStartHook);
+router.post("/hooks/on-start", sarvamOnStartHook);
+router.post("/hooks/on-end", sarvamOnEndHook);
 
 export default router;

@@ -40,6 +40,7 @@ import {
   getSarvamConfig,
   upsertSarvamConfig,
   listSarvamDeployments,
+  createSarvamDeploymentHandler,
   launchSarvamOutbound,
   syncSarvamCalls,
   streamSarvamRecording,
@@ -93,6 +94,7 @@ router.put("/admin/assign/:orgId", adminAssignVirtualNumber);
 router.get("/sarvam/config", getSarvamConfig);
 router.put("/sarvam/config", upsertSarvamConfig);
 router.get("/sarvam/deployments", listSarvamDeployments);
+router.post("/sarvam/deployments", createSarvamDeploymentHandler);
 router.post("/sarvam/outbound", launchSarvamOutbound);
 router.post("/sarvam/sync", syncSarvamCalls);
 router.get("/sarvam/recording", streamSarvamRecording);

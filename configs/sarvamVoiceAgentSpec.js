@@ -222,3 +222,30 @@ export const SARVAM_CUSTOM_TOOLS = [
     bodyParams: Object.keys(SARVAM_POST_CALL_SCHEMA),
   },
 ];
+
+export const SARVAM_SAMVAAD_BUILD_BLUEPRINT = {
+  instruction: "Use SARVAM_SYSTEM_PROMPT",
+  variables: [
+    "existing_lead",
+    "lead_id",
+    "customer_name",
+    "company_name",
+    "industry",
+    "current_crm",
+    "lead_stage",
+    "preferred_language",
+    "do_not_call",
+  ],
+  speakersAndVoice: {
+    stt: "Sarvam Saaras",
+    tts: "Sarvam Bulbul",
+    gender: "Female",
+    defaultLanguage: "English",
+    supportedLanguages: ["English", "Telugu", "Hindi", "Tamil", "Kannada", "Malayalam"],
+  },
+  hooks: {
+    onStart: { method: "POST", path: "/api/voice/hooks/on-start" },
+    onEnd: { method: "POST", path: "/api/voice/hooks/on-end" },
+  },
+  knowledgeBase: "data/salesbuster_kb_2026-12-16.md",
+};

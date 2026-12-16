@@ -86,6 +86,73 @@ export async function fetchSarvamDeployments({ apiKey, orgId, workspaceId }) {
   return list;
 }
 
+export async function createSarvamDeployment({
+  apiKey,
+  orgId,
+  workspaceId,
+  name,
+  appId,
+  appVersion = 1,
+  connectionId = "",
+  agentPhoneNumber = "",
+  webhookUrl = "",
+} = {}) {
+  const key = String(apiKey || "").trim();
+  const oid = String(orgId || "").trim();
+  const wid = String(workspaceId || "").trim();
+  const depName = String(name || "").trim();
+  const resolvedAppId = String(appId || "").trim();
+
+  if (!key || !oid || !wid) {
+    throw new Error("Sarvam API Key, Org ID, and Workspace ID are required.");
+  }
+  if (!depName || !resolvedAppId) {
+    throw new Error("Deployment name and Sarvam App ID are required.");
+  }
+
+  const url = `${SARVAM_APP_AUTHORING_BASE}/v1/orgs/${encodeURIComponent(oid)}/workspaces/${encodeURIComponent(wid)}/deployments`;
+  const body = {
+    name: depName,
+    app_id: resolvedAppId,
+    app_version: Number(appVersion) || 1,
+    ...(connectionId && agentPhoneNumber
+      ? {
+          connection_config: {
+            connection_id: String(connectionId).trim(),
+            agent_phone_number: normalizeSarvamPhone(agentPhoneNumber),
+          },
+        }
+      : {}),
+    ...(webhookUrl ? { webhook_config: { url: webhookUrl } } : {}),
+  };
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "X-API-Key": key,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text().catch(() => "");
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { rawText };
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam deployment API error (${res.status})`
+    );
+  }
+
+  return data;
+}
+
 export async function triggerSarvamOutboundCall({
   organizationId,
   tenantModels,

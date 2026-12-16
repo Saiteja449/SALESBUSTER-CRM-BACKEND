@@ -10,6 +10,7 @@ import {
 import { analyzeCallRecording } from "../services/telephony/callAiAnalysisService.js";
 import {
   fetchSarvamDeployments,
+  createSarvamDeployment,
   triggerSarvamOutboundCall,
   handleSarvamWebhook,
   syncSarvamInteractions,
@@ -1563,6 +1564,36 @@ export const streamSarvamRecording = async (req, res) => {
     return res.status(200).send(buffer);
   } catch (err) {
     return res.status(404).json({ success: false, message: err.message || "Recording not found" });
+  }
+};
+
+export const createSarvamDeploymentHandler = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const { TelephonyConfig } = getMasterModels();
+    const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+    const sarvam = cfg?.sarvam || {};
+    const body = req.body || {};
+    const baseWebhookUrl = (
+      process.env.WEBHOOK_BASE_URL ||
+      `${req.protocol}://${req.get("host")}`
+    ).replace(/\/$/, "");
+
+    const data = await createSarvamDeployment({
+      apiKey: body.apiKey || sarvam.apiKey,
+      orgId: body.orgId || sarvam.orgId,
+      workspaceId: body.workspaceId || sarvam.workspaceId,
+      name: body.name,
+      appId: body.appId || sarvam.appId,
+      appVersion: body.appVersion || sarvam.appVersion || 1,
+      connectionId: body.connectionId || sarvam.connectionId,
+      agentPhoneNumber: body.agentPhoneNumber || sarvam.agentPhoneNumber,
+      webhookUrl: body.webhookUrl || `${baseWebhookUrl}/api/telephony/webhooks/sarvam/status`,
+    });
+
+    return res.status(201).json({ success: true, data });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || "Failed to create Sarvam deployment" });
   }
 };
 

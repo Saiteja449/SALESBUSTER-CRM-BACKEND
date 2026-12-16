@@ -904,3 +904,77 @@ export const saveCallSummary = async (req, res) => {
     return res.status(500).json({ success: false, message: "Failed to save call summary." });
   }
 };
+
+// 12. Sarvam On-Start Hook -> POST/GET /api/voice/hooks/on-start
+export const sarvamOnStartHook = async (req, res) => {
+  try {
+    const rawPhone = String(
+      req.body?.user_phone_number ||
+        req.body?.phone ||
+        req.body?.customerPhone ||
+        req.query?.phone ||
+        req.query?.user_phone_number ||
+        ""
+    ).trim();
+
+    if (!rawPhone) {
+      return res.status(200).json({
+        success: true,
+        variables: {
+          existing_lead: false,
+          do_not_call: false,
+          customer_name: "",
+          company_name: "",
+          lead_id: "",
+          preferred_language: "en-IN",
+        },
+      });
+    }
+
+    const { Lead, WhatsAppOptOut } = req.tenantModels;
+    const lead = await findLeadByPhone(Lead, rawPhone);
+    let doNotCall = Boolean(lead?.doNotCall);
+
+    if (!doNotCall && WhatsAppOptOut) {
+      const intl = toInternationalPhone(rawPhone);
+      const local = normalizePhoneDigits(rawPhone);
+      const optOut = await WhatsAppOptOut.findOne({
+        phone: { $in: [rawPhone, intl, local, `+${intl}`].filter(Boolean) },
+      }).lean();
+      if (optOut) doNotCall = true;
+    }
+
+    return res.status(200).json({
+      success: true,
+      variables: {
+        existing_lead: Boolean(lead),
+        lead_id: lead?._id ? String(lead._id) : "",
+        customer_name: lead?.name || "",
+        company_name: lead?.company || "",
+        industry: lead?.industry || "",
+        current_crm: lead?.currentCrm || "",
+        lead_stage: lead?.folder || "New Leads",
+        preferred_language: lead?.preferredLanguage || "en-IN",
+        do_not_call: doNotCall,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to execute on-start hook." });
+  }
+};
+
+// 13. Sarvam On-End Hook -> POST /api/voice/hooks/on-end
+export const sarvamOnEndHook = async (req, res) => {
+  const payload = req.body || {};
+  const postCall = payload.post_call_analysis || payload.analysis || payload.variables || payload;
+  req.body = {
+    ...postCall,
+    callId: payload.attempt_id || payload.call_id || payload.callId || postCall.callId,
+    phone:
+      postCall.phone ||
+      payload.user_phone_number ||
+      payload.user_config?.user_phone_number ||
+      null,
+  };
+  return saveCallSummary(req, res);
+};

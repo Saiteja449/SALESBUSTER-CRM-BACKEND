@@ -13,6 +13,8 @@ import {
   transferToHuman,
   markDoNotCall,
   saveCallSummary,
+  sarvamOnStartHook,
+  sarvamOnEndHook,
 } from "../controllers/voiceAgentController.js";
 import { voiceAuthMiddleware } from "../middleware/voiceAuthMiddleware.js";
 import {
@@ -369,4 +371,46 @@ test("Sarvam spec exports 11 custom tools and 29 post-call schema fields", () =>
   assert.equal(SARVAM_AGENT_CONFIG.persona, "Ananya");
   assert.equal(SARVAM_CUSTOM_TOOLS.length, 11);
   assert.equal(Object.keys(SARVAM_POST_CALL_SCHEMA).length, 29);
+});
+
+test("Sarvam On-Start and On-End lifecycle hooks return personalization variables and persist call summary", async () => {
+  const { models, stores } = createInMemoryTenantModels();
+
+  const leadRes = createMockRes();
+  await createLead(
+    { organizationId: ORG_ID, tenantModels: models, body: { name: "Kiran", phone: "9848012345", company: "EduSpark", industry: "Education" } },
+    leadRes
+  );
+
+  const onStartRes = createMockRes();
+  await sarvamOnStartHook(
+    { organizationId: ORG_ID, tenantModels: models, body: { user_phone_number: "+919848012345" } },
+    onStartRes
+  );
+  assert.equal(onStartRes.statusCode, 200);
+  assert.equal(onStartRes.data.variables.existing_lead, true);
+  assert.equal(onStartRes.data.variables.customer_name, "Kiran");
+  assert.equal(onStartRes.data.variables.company_name, "EduSpark");
+  assert.equal(onStartRes.data.variables.do_not_call, false);
+
+  const onEndRes = createMockRes();
+  await sarvamOnEndHook(
+    {
+      organizationId: ORG_ID,
+      tenantModels: models,
+      body: {
+        attempt_id: "att_hook_1",
+        user_phone_number: "+919848012345",
+        post_call_analysis: {
+          lead_temperature: "hot",
+          sentiment: "positive",
+          call_summary: "Asked for counselor follow-up demo.",
+        },
+      },
+    },
+    onEndRes
+  );
+  assert.equal(onEndRes.statusCode, 200);
+  assert.equal(stores.callRecords.length, 1);
+  assert.equal(stores.callRecords[0].aiAnalysis.leadTemperature, "hot");
 });
