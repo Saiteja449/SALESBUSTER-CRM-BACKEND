@@ -110,7 +110,7 @@ async function run() {
   const tenantDbName = org.tenantDbName;
   console.log(`[SeedLifeInsurance] Resolved org "${org.name}" (${org._id}) -> tenant DB: ${tenantDbName}`);
 
-  const { User, Lead, Conversation, Message, CallRecord, TelecallerAnalytics, Followup } =
+  const { User, Lead, Conversation, Message, CallRecord, TelecallerAnalytics, Followup, WhatsAppTemplate, WhatsAppCampaign, WhatsAppCampaignRecipient } =
     getTenantModels(tenantDbName);
 
   // 1. Ensure recording seats are granted
@@ -344,8 +344,228 @@ async function run() {
     }
   }
 
+  // 5. Seed WhatsApp Templates & Campaigns for the leads
+  const ownerUser = await User.findOne({ isOrgOwner: true }).select("_id name").lean();
+  const creatorId = ownerUser?._id || reps[0]?._id || null;
+  const creatorName = ownerUser?.name || "Suraksha Life Insurance";
+
+  const templatesDef = [
+    {
+      metaTemplateId: "tpl_term_life_1cr_promo",
+      name: "term_life_1cr_promo",
+      language: "en_US",
+      category: "MARKETING",
+      status: "APPROVED",
+      variableCount: 2,
+      variableNames: ["name", "service"],
+      components: [
+        { type: "HEADER", format: "TEXT", text: "Protect Your Family with ₹1 Cr Term Cover" },
+        {
+          type: "BODY",
+          format: "TEXT",
+          text: "Hi {{1}}, lock in your {{2}} quote today with Section 80C tax savings and Critical Illness rider. Reply YES to get your personalized illustration.",
+        },
+        { type: "FOOTER", format: "TEXT", text: "Suraksha Life Insurance" },
+      ],
+    },
+    {
+      metaTemplateId: "tpl_ulip_child_education",
+      name: "ulip_child_education_quote",
+      language: "en_US",
+      category: "MARKETING",
+      status: "APPROVED",
+      variableCount: 2,
+      variableNames: ["name", "service"],
+      components: [
+        { type: "HEADER", format: "TEXT", text: "Secure Your Child's Higher Education" },
+        {
+          type: "BODY",
+          format: "TEXT",
+          text: "Hello {{1}}, explore our {{2}} with waiver-of-premium life cover and tax-free maturity under Section 10(10D).",
+        },
+        { type: "FOOTER", format: "TEXT", text: "Suraksha Life Insurance" },
+      ],
+    },
+    {
+      metaTemplateId: "tpl_policy_kyc_callback",
+      name: "policy_renewal_kyc_reminder",
+      language: "en_US",
+      category: "UTILITY",
+      status: "APPROVED",
+      variableCount: 2,
+      variableNames: ["name", "service"],
+      components: [
+        { type: "HEADER", format: "TEXT", text: "Quick Advisor Callback & KYC" },
+        {
+          type: "BODY",
+          format: "TEXT",
+          text: "Hi {{1}}, your {{2}} illustration is ready. Complete your 10-minute Video KYC or reply with a convenient callback slot.",
+        },
+        { type: "FOOTER", format: "TEXT", text: "Suraksha Life Insurance" },
+      ],
+    },
+  ];
+
+  const tplMap = {};
+  for (const tpl of templatesDef) {
+    const doc = await WhatsAppTemplate.findOneAndUpdate(
+      { name: tpl.name },
+      { $set: { ...tpl, lastSyncedAt: new Date() } },
+      { upsert: true, returnDocument: "after" }
+    );
+    tplMap[tpl.name] = doc;
+  }
+
+  const campaignsDef = [
+    {
+      name: "Term Life 1 Cr Tax-Saver Drive",
+      templateName: "term_life_1cr_promo",
+      status: "Completed",
+      scheduleType: "immediate",
+      targetLeads: leads.filter((l) => l.service === "Term Life Insurance"),
+      services: ["Term Life Insurance"],
+      startedAt: new Date(Date.now() - 2 * 3600 * 1000),
+      completedAt: new Date(Date.now() - 90 * 60 * 1000),
+    },
+    {
+      name: "Child Future ULIP Benefit Illustration",
+      templateName: "ulip_child_education_quote",
+      status: "Completed",
+      scheduleType: "immediate",
+      targetLeads: leads.filter((l) => l.service === "ULIP & Child Education Plan"),
+      services: ["ULIP & Child Education Plan"],
+      startedAt: new Date(Date.now() - 75 * 60 * 1000),
+      completedAt: new Date(Date.now() - 45 * 60 * 1000),
+    },
+    {
+      name: "Retirement Annuity & KYC Follow-up",
+      templateName: "policy_renewal_kyc_reminder",
+      status: "Scheduled",
+      scheduleType: "once",
+      scheduledAt: new Date(Date.now() + 18 * 3600 * 1000),
+      targetLeads: leads.filter((l) => l.service === "Retirement & Annuity Plan"),
+      services: ["Retirement & Annuity Plan"],
+      startedAt: null,
+      completedAt: null,
+    },
+  ];
+
+  let campaignsSeeded = 0;
+  let recipientsSeeded = 0;
+
+  for (const cDef of campaignsDef) {
+    const tpl = tplMap[cDef.templateName];
+    const targetLeads = cDef.targetLeads;
+    const isCompleted = cDef.status === "Completed";
+
+    let sentCount = 0;
+    let deliveredCount = 0;
+    let readCount = 0;
+    let failedCount = 0;
+    let queuedCount = 0;
+
+    if (isCompleted) {
+      for (let idx = 0; idx < targetLeads.length; idx++) {
+        if (idx % 10 === 9) failedCount++;
+        else {
+          sentCount++;
+          if (idx % 5 !== 4) deliveredCount++;
+          if (idx % 3 !== 2) readCount++;
+        }
+      }
+    } else {
+      queuedCount = targetLeads.length;
+    }
+
+    const campaignDoc = await WhatsAppCampaign.findOneAndUpdate(
+      { name: cDef.name },
+      {
+        $set: {
+          name: cDef.name,
+          templateId: tpl._id,
+          templateName: tpl.name,
+          templateLanguage: tpl.language,
+          variableMappings: [
+            { paramIndex: "1", sourceType: "lead_field", fieldKey: "name", fallback: "Customer" },
+            { paramIndex: "2", sourceType: "lead_field", fieldKey: "service", fallback: "Life Insurance" },
+          ],
+          audienceCriteria: {
+            filterType: "filtered",
+            services: cDef.services,
+            requireConsent: true,
+          },
+          status: cDef.status,
+          scheduleType: cDef.scheduleType,
+          scheduledAt: cDef.scheduledAt || null,
+          totalRecipients: targetLeads.length,
+          queuedCount,
+          sentCount,
+          deliveredCount,
+          readCount,
+          failedCount,
+          skippedCount: 0,
+          startedAt: cDef.startedAt,
+          completedAt: cDef.completedAt,
+          createdBy: creatorId,
+          createdByName: creatorName,
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+    campaignsSeeded++;
+
+    await WhatsAppCampaignRecipient.deleteMany({ campaignId: campaignDoc._id });
+    const recipientRows = targetLeads.map((lead, idx) => {
+      const phone = String(lead.phoneNormalized || lead.phone || "").replace(/\D/g, "");
+      let rStatus = "Queued";
+      let sentAt = null;
+      let deliveredAt = null;
+      let readAt = null;
+      let errorMessage = null;
+
+      if (isCompleted) {
+        const baseTs = (cDef.startedAt?.getTime() || Date.now()) + idx * 15000;
+        if (idx % 10 === 9) {
+          rStatus = "Failed";
+          errorMessage = "131026: Message undeliverable on recipient handset";
+        } else {
+          sentAt = new Date(baseTs);
+          if (idx % 3 !== 2) {
+            rStatus = "Read";
+            deliveredAt = new Date(baseTs + 4000);
+            readAt = new Date(baseTs + 45000);
+          } else if (idx % 5 !== 4) {
+            rStatus = "Delivered";
+            deliveredAt = new Date(baseTs + 4000);
+          } else {
+            rStatus = "Sent";
+          }
+        }
+      }
+
+      return {
+        campaignId: campaignDoc._id,
+        leadId: lead._id,
+        recipientPhone: phone,
+        recipientName: lead.name || "Customer",
+        renderedParameters: [lead.name || "Customer", lead.service || "Life Insurance"],
+        metaMessageId: isCompleted && rStatus !== "Failed" ? `wamid.seed.${campaignDoc._id}.${idx + 1}` : null,
+        status: rStatus,
+        errorMessage,
+        sentAt,
+        deliveredAt,
+        readAt,
+      };
+    });
+
+    if (recipientRows.length > 0) {
+      await WhatsAppCampaignRecipient.insertMany(recipientRows);
+      recipientsSeeded += recipientRows.length;
+    }
+  }
+
   console.log(
-    `[SeedLifeInsurance] Done! Seeded ${seededConversations} WhatsApp conversations, ${seededMessages} messages, and ${aiFollowupsCreated} AI Follow-ups.`
+    `[SeedLifeInsurance] Done! Seeded ${seededConversations} WhatsApp conversations, ${seededMessages} messages, ${aiFollowupsCreated} AI Follow-ups, ${campaignsSeeded} WhatsApp campaigns (${recipientsSeeded} recipients).`
   );
   await mongoose.disconnect();
 }
