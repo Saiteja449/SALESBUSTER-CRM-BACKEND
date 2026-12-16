@@ -925,6 +925,9 @@ export const fulfillOrderBenefits = async (order) => {
 
       org.ownerId = masterAuthUser._id;
       applyPaidAddonItems(org, order);
+      if (matchedFulfillPlan || Number(order.seatEntitlement?.quantity) > 0) {
+        applyPaidSeatEntitlement(org, order);
+      }
       await org.save();
 
       if (order.purpose === "subscription") {

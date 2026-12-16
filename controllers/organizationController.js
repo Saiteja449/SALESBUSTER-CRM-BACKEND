@@ -30,6 +30,90 @@ import {
   isAddonActive,
 } from "../services/addonEntitlementService.js";
 
+const ADDON_KEY_TO_ID = {
+  whatsappCampaigns: "whatsapp_campaigns",
+  biAnalyst: "bi_analyst",
+  targetIntelligence: "target_intelligence",
+  marketingRoi: "marketing_roi",
+  extraAppConnections: "extra_app_connections",
+};
+
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const parseEntitlementDate = (value, { endOfDay = false } = {}) => {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  if (typeof value === "string" && DATE_ONLY_REGEX.test(value.trim())) {
+    if (endOfDay) {
+      date.setHours(23, 59, 59, 999);
+    } else {
+      date.setHours(0, 0, 0, 0);
+    }
+  }
+  return date;
+};
+
+export const resolveOrgSubscriptionDateRange = (org) => {
+  const startRaw = org?.isTrial
+    ? org.trialStartDate || org.subscriptionStartDate || org.createdAt
+    : org?.subscriptionStartDate || org?.createdAt;
+  const endRaw = org?.isTrial
+    ? org.trialEndsAt || org.subscriptionEndDate
+    : org?.subscriptionEndDate;
+  const startsAt = startRaw ? new Date(startRaw) : null;
+  const expiresAt = endRaw ? new Date(endRaw) : null;
+  if (
+    !startsAt ||
+    !expiresAt ||
+    Number.isNaN(startsAt.getTime()) ||
+    Number.isNaN(expiresAt.getTime())
+  ) {
+    return null;
+  }
+  return { startsAt, expiresAt };
+};
+
+export const upsertAdminAddonDates = (org, addonKey, startsAt, expiresAt, now = new Date()) => {
+  const addonId = ADDON_KEY_TO_ID[addonKey];
+  if (!addonId) {
+    throw new Error(`Unsupported add-on key: ${addonKey}`);
+  }
+
+  org.addonEntitlements = Array.isArray(org.addonEntitlements) ? org.addonEntitlements : [];
+  if (!org.addons) {
+    org.addons = {
+      whatsappCampaigns: false,
+      biAnalyst: false,
+      targetIntelligence: false,
+      marketingRoi: false,
+      extraAppConnections: false,
+    };
+  }
+
+  let target = getCurrentAddonEntitlement(org, addonId, now);
+  if (!target) {
+    const matching = org.addonEntitlements.filter((item) => item?.addonId === addonId);
+    target = matching.length ? matching[matching.length - 1] : null;
+  }
+
+  if (target) {
+    target.startsAt = startsAt;
+    target.expiresAt = expiresAt;
+    target.source = "admin";
+  } else {
+    org.addonEntitlements.push({
+      addonId,
+      startsAt,
+      expiresAt,
+      source: "admin",
+    });
+  }
+
+  const isCurrentlyActive = startsAt <= now && expiresAt > now;
+  org.addons[addonKey] = isCurrentlyActive;
+};
+
 const syncAdminAddonEntitlement = (org, addonId, enabled) => {
   org.addonEntitlements = org.addonEntitlements || [];
   const now = new Date();
@@ -818,6 +902,107 @@ export const updateOrganizationAddons = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Server error while updating organization add-ons",
+    });
+  }
+};
+
+// @desc    Update add-on entitlement start & end dates (custom or matching org subscription)
+// @route   PUT /api/organizations/:id/addons/dates
+// @access  Protected (Super Admin)
+export const updateOrganizationAddonDates = async (req, res) => {
+  try {
+    const {
+      addonKey,
+      startsAt: rawStartsAt,
+      expiresAt: rawExpiresAt,
+      matchSubscription = false,
+      applyToAllActive = false,
+    } = req.body || {};
+
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(req.params.id);
+
+    if (!org) {
+      return res.status(404).json({
+        success: false,
+        message: "Organization not found",
+      });
+    }
+
+    const now = new Date();
+    let startsAt;
+    let expiresAt;
+
+    if (matchSubscription) {
+      const subRange = resolveOrgSubscriptionDateRange(org);
+      if (!subRange) {
+        return res.status(400).json({
+          success: false,
+          message: "Organization does not have valid subscription start and end dates.",
+        });
+      }
+      startsAt = subRange.startsAt;
+      expiresAt = subRange.expiresAt;
+    } else {
+      startsAt = parseEntitlementDate(rawStartsAt, { endOfDay: false });
+      expiresAt = parseEntitlementDate(rawExpiresAt, { endOfDay: true });
+      if (!startsAt || !expiresAt) {
+        return res.status(400).json({
+          success: false,
+          message: "Valid startsAt and expiresAt dates are required.",
+        });
+      }
+    }
+
+    if (expiresAt < startsAt) {
+      return res.status(400).json({
+        success: false,
+        message: "Add-on end date cannot be earlier than start date.",
+      });
+    }
+
+    const targetKeys = applyToAllActive
+      ? Object.keys(ADDON_KEY_TO_ID).filter((key) => isAddonActive(org, key, now))
+      : [addonKey];
+
+    if (applyToAllActive && targetKeys.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No active add-ons found to sync.",
+      });
+    }
+
+    for (const key of targetKeys) {
+      if (!key || !ADDON_KEY_TO_ID[key]) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid add-on key '${key}'. Allowed keys: ${Object.keys(ADDON_KEY_TO_ID).join(", ")}.`,
+        });
+      }
+      upsertAdminAddonDates(org, key, startsAt, expiresAt, now);
+    }
+
+    org.markModified("addonEntitlements");
+    org.markModified("addons");
+    await org.save();
+
+    const io = getIO();
+    if (io) {
+      io.to(`org_${org._id}`).emit("organization_updated", org.toJSON());
+    }
+
+    res.status(200).json({
+      success: true,
+      message: applyToAllActive
+        ? `Synced ${targetKeys.length} active add-on(s) to subscription dates for "${org.name}".`
+        : `Add-on dates updated successfully for "${org.name}".`,
+      data: org,
+    });
+  } catch (error) {
+    console.error("Error updating organization add-on dates:", error);
+    res.status(500).json({
+      success: false,
+      message: "Server error while updating organization add-on dates",
     });
   }
 };

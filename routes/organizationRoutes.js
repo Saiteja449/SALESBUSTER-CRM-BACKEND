@@ -12,6 +12,7 @@ import {
   resendWelcomeEmail,
   updateOrganizationWhatsAppLimit,
   updateOrganizationAddons,
+  updateOrganizationAddonDates,
   getMyOrganization,
   getMyAISettings,
   updateMyAISettings,
@@ -154,6 +155,7 @@ router.patch("/:id/status", verifySuperAdmin, toggleStatus);
 router.post("/:id/resend-welcome", verifySuperAdmin, resendWelcomeEmail);
 router.put("/:id/whatsapp-limit", verifySuperAdmin, updateOrganizationWhatsAppLimit);
 router.put("/:id/addons", verifySuperAdmin, updateOrganizationAddons);
+router.put("/:id/addons/dates", verifySuperAdmin, updateOrganizationAddonDates);
 router.post("/:id/upgrade-guest", verifySuperAdmin, upgradeGuestOrganization);
 
 // Super Admin AI Settings & Knowledge Base APIs
