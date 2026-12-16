@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import mongoose from "mongoose";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
+import { getISTDateString } from "../ai/assistant/dateUtils.js";
 
 dotenv.config();
 
@@ -13,40 +14,78 @@ const orgEmail = parseArg("--org-email");
 const orgId = parseArg("--org-id");
 const tenantDbArg = parseArg("--tenant-db") || (!orgEmail && !orgId ? "sb_tenant_suraksha_life_insurance_1e064f" : null);
 
-const CHAT_THREADS = [
-  {
-    messages: [
-      { direction: "incoming", text: "Hi, I saw your ad for a 1 Crore Term Life Insurance plan. Can you share the monthly premium for age 32?" },
-      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: "Hello! For a 32-year-old non-smoker, a ₹1 Crore Term Life cover up to age 65 typically starts around ₹950–₹1,150/month. Are you looking for pure term cover or return of premium?" },
-      { direction: "incoming", text: "Pure term cover, and I also want critical illness rider included." },
-      { direction: "outgoing", source: "cloud_api_chat", aiGenerated: false, text: "Got it! With a ₹25 Lakh Critical Illness rider, the quote comes to ~₹1,420/month with 80C tax benefits. Shall I schedule a quick 10-minute call with our advisor to finalize your illustration?" },
-      { direction: "incoming", text: "Yes, please call me tomorrow around 11 AM." },
-    ],
-  },
-  {
-    messages: [
-      { direction: "incoming", text: "Hello, looking for a child education & life cover plan for my 4-year-old daughter." },
-      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: "Hi! Our Child Future ULIP combines life protection with market-linked wealth creation for higher education. What annual investment budget are you considering?" },
-      { direction: "incoming", text: "Around 1.5 Lakhs per year for 15 years." },
-      { direction: "outgoing", source: "cloud_api_chat", aiGenerated: false, text: "At ₹1.5L/year for 15 years, your family gets an immediate ₹15L+ life cover plus waiver-of-premium protection, and tax-free maturity under Section 10(10D). I've shared the benefit illustration PDF—let me know if you'd like to review fund options." },
-    ],
-  },
-  {
-    messages: [
-      { direction: "incoming", text: "Can you explain how the guaranteed pension / annuity plan works after age 60?" },
-      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: "Sure! You invest during your working years (e.g., 10–15 years) and lock in a guaranteed lifelong monthly pension starting at 60, with 100% purchase price return to your nominee." },
-      { direction: "incoming", text: "What if I want joint-life cover for my spouse as well?" },
-      { direction: "outgoing", source: "cloud_api_chat", aiGenerated: false, text: "Joint-life annuity is supported—if anything happens to the primary policyholder, your spouse continues receiving 100% of the monthly pension for life. Would you like a customized quote for ₹50,000/month pension?" },
-    ],
-  },
-  {
-    messages: [
-      { direction: "incoming", text: "Hi, I already have a term plan from work. Do I still need personal life insurance?" },
-      { direction: "outgoing", source: "cloud_api_chat", aiGenerated: false, text: "Great question! Employer group cover ends if you switch jobs or retire. A personal Whole Life or Term policy locks in your current age & health rate permanently. Would you like to compare a 99-year Whole Life quote?" },
-      { direction: "incoming", text: "Yes, send me the details for 50 Lakh cover." },
-    ],
-  },
-];
+function buildThreadForLead(lead) {
+  const firstName = (lead.name || "there").split(" ")[0];
+  const service = lead.service || "Term Life Insurance";
+  const status = lead.status || "Follow Up";
+
+  if (service === "ULIP & Child Education Plan") {
+    return [
+      { direction: "incoming", text: `Hi, I am ${firstName}. Looking for a ${service} for my child's higher education.` },
+      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: `Hello ${firstName}! Our Child Future ULIP combines life cover with wealth creation and waiver-of-premium protection. What annual budget are you considering?` },
+      { direction: "incoming", text: "Around ₹1.5 Lakhs per year for 15 years. Also want Section 10(10D) tax details." },
+      {
+        direction: "outgoing",
+        source: "cloud_api_chat",
+        aiGenerated: false,
+        text: status === "Converted"
+          ? `Thanks ${firstName}! Your Child Future ULIP policy is issued and the benefit illustration & policy bond have been shared.`
+          : `I've shared the ₹1.5L/yr illustration with tax-free maturity projections. Let us know a good time for a quick advisor call!`,
+      },
+    ];
+  }
+
+  if (service === "Retirement & Annuity Plan") {
+    return [
+      { direction: "incoming", text: `Hello, I'm ${firstName} from ${lead.city || "India"}. How does your ${service} guarantee monthly pension after 60?` },
+      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: `Hi ${firstName}! You lock in a guaranteed lifelong monthly pension starting at age 60 with 100% purchase price return to your nominee.` },
+      { direction: "incoming", text: "Can we include joint-life cover for my spouse as well?" },
+      {
+        direction: "outgoing",
+        source: "cloud_api_chat",
+        aiGenerated: false,
+        text: status === "Converted"
+          ? `Joint-life annuity is activated on your policy, ${firstName}. Welcome to Suraksha Life Insurance!`
+          : `Yes! Joint-life annuity ensures your spouse receives 100% of the monthly pension for life. Would you like a callback tomorrow at 11 AM?`,
+      },
+      ...(status !== "Converted" ? [{ direction: "incoming", text: "Yes, please schedule a callback for tomorrow morning." }] : []),
+    ];
+  }
+
+  if (service === "Whole Life & Endowment Plan") {
+    return [
+      { direction: "incoming", text: `Hi, I already have corporate term cover. Do I need a personal ${service}?` },
+      { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: `Hi ${firstName}! Employer group cover ends when you change jobs or retire. A 99-year Whole Life policy locks in your rate permanently and builds guaranteed cash value.` },
+      { direction: "incoming", text: "Okay, please share details for a ₹50 Lakh cover." },
+      {
+        direction: "outgoing",
+        source: "cloud_api_chat",
+        aiGenerated: false,
+        text: status === "Converted"
+          ? `Your ₹50L Whole Life Endowment policy is issued! Your policy bond is attached to your email.`
+          : `Shared the ₹50L Whole Life quote and bonus table. Our advisor will follow up with you shortly.`,
+      },
+    ];
+  }
+
+  // Default: Term Life Insurance
+  return [
+    { direction: "incoming", text: `Hi, I'm ${firstName}. Saw your ad for a ₹1 Crore ${service} plan. What would be the monthly premium?` },
+    { direction: "outgoing", source: "ai_agent", aiGenerated: true, text: `Hello ${firstName}! A ₹1 Cr Term Life plan up to age 65 starts around ₹950–₹1,150/month for non-smokers, with 80C tax benefits. Would you like to add a Critical Illness rider?` },
+    { direction: "incoming", text: status === "Price Issue" ? "The rider increases the premium. Do you have a limited-pay option?" : "Yes, please include the Critical Illness rider and share the quote." },
+    {
+      direction: "outgoing",
+      source: "cloud_api_chat",
+      aiGenerated: false,
+      text: status === "Price Issue"
+        ? `Yes! Our 10-year limited pay option finishes premiums early and saves ~30% overall. Shall our advisor call you to walk through it?`
+        : status === "Converted"
+        ? `Congratulations ${firstName}! Your Term Life policy with Critical Illness rider is issued.`
+        : `Quote shared! Let us know if you'd like to schedule your tele-medical & KYC verification.`,
+    },
+    ...(status === "Follow Up" || status === "Missed Call" ? [{ direction: "incoming", text: "Please call me back tomorrow to complete the application." }] : []),
+  ];
+}
 
 async function run() {
   const mongoUri = process.env.MONGODB_URI_BETA || process.env.MONGODB_URI;
@@ -71,21 +110,19 @@ async function run() {
   const tenantDbName = org.tenantDbName;
   console.log(`[SeedLifeInsurance] Resolved org "${org.name}" (${org._id}) -> tenant DB: ${tenantDbName}`);
 
-  const { User, Lead, Conversation, Message } = getTenantModels(tenantDbName);
+  const { User, Lead, Conversation, Message, CallRecord, TelecallerAnalytics, Followup } =
+    getTenantModels(tenantDbName);
 
-  // 1. Grant call_recording_analysis seats to all active sales reps
+  // 1. Ensure recording seats are granted
   const reps = await User.find({ role: "sales person", status: { $ne: "inactive" } }).select("_id name").lean();
   const repIds = reps.map((r) => r._id);
-
   if (repIds.length > 0) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 365 * 86400000);
     const quantity = Math.max(5, repIds.length);
-
     org.callRecordingUserIds = repIds;
     org.callRecordingAssignmentExpiresAt = expiresAt;
     org.addonEntitlements = org.addonEntitlements || [];
-
     const existingGrant = org.addonEntitlements.find((g) => g.addonId === "call_recording_analysis");
     if (existingGrant) {
       existingGrant.quantity = quantity;
@@ -105,38 +142,75 @@ async function run() {
     }
     org.markModified("addonEntitlements");
     await org.save();
-    console.log(`[SeedLifeInsurance] Granted call_recording_analysis (${quantity} seats) to ${repIds.length} reps.`);
-  } else {
-    console.log("[SeedLifeInsurance] No active sales reps found; skipped recording seat grant.");
   }
 
-  // 2. Seed WhatsApp conversations & messages for leads
-  const leads = await Lead.find({ phone: { $exists: true, $ne: "" } })
-    .sort({ createdAt: -1 })
-    .limit(CHAT_THREADS.length * 3)
-    .lean();
+  // 2. Clean orphaned CallRecords (from deleted old leads) & recompute TelecallerAnalytics from CallRecord
+  const leads = await Lead.find({}).sort({ createdAt: 1 }).lean();
+  const validLeadIds = leads.map((l) => l._id);
 
-  if (!leads.length) {
-    console.log("[SeedLifeInsurance] No leads with phone numbers found in this tenant DB.");
-    await mongoose.disconnect();
-    return;
+  const orphanDel = await CallRecord.deleteMany({ leadId: { $nin: validLeadIds } });
+  console.log(`[SeedLifeInsurance] Removed ${orphanDel.deletedCount} orphaned CallRecord(s).`);
+
+  await TelecallerAnalytics.deleteMany({});
+  const allCalls = await CallRecord.find({}).lean();
+  const aggMap = new Map();
+
+  for (const cr of allCalls) {
+    const dateStr = getISTDateString(cr.calledAt || cr.createdAt || new Date());
+    const spId = cr.salespersonId ? String(cr.salespersonId) : "unassigned";
+    const key = `${spId}::${dateStr}`;
+    if (!aggMap.has(key)) {
+      aggMap.set(key, {
+        date: dateStr,
+        salespersonId: cr.salespersonId || null,
+        salesperson: cr.salespersonName || "Sales Representative",
+        totalCalls: 0,
+        connected: 0,
+        notConnected: 0,
+        missed: 0,
+        rejected: 0,
+        incoming: 0,
+        outgoing: 0,
+        talkTime: 0,
+        longestCall: 0,
+      });
+    }
+    const row = aggMap.get(key);
+    row.totalCalls += 1;
+    if (cr.callStatus === "connected") row.connected += 1;
+    else if (cr.callStatus === "missed") row.missed += 1;
+    else if (cr.callStatus === "rejected") row.rejected += 1;
+    else row.notConnected += 1;
+
+    if (cr.callType === "incoming") row.incoming += 1;
+    else if (cr.callType === "outgoing") row.outgoing += 1;
+
+    const dur = Number(cr.duration || 0);
+    row.talkTime += dur;
+    if (dur > row.longestCall) row.longestCall = dur;
   }
 
+  if (aggMap.size > 0) {
+    await TelecallerAnalytics.insertMany([...aggMap.values()]);
+  }
+  console.log(`[SeedLifeInsurance] Rebuilt ${aggMap.size} TelecallerAnalytics daily doc(s) from ${allCalls.length} CallRecord(s).`);
+
+  // 3. Seed synced WhatsApp conversations & messages for all leads
   let seededConversations = 0;
   let seededMessages = 0;
 
   for (let i = 0; i < leads.length; i++) {
     const lead = leads[i];
-    const thread = CHAT_THREADS[i % CHAT_THREADS.length];
+    const thread = buildThreadForLead(lead);
     const cleanPhone = String(lead.phoneNormalized || lead.phone || "").replace(/\D/g, "");
-    const baseTime = Date.now() - (leads.length - i) * 3600 * 1000;
+    const baseTime = (lead.lastCallAt ? new Date(lead.lastCallAt).getTime() : Date.now()) - 25 * 60 * 1000;
     const salesRepId = mongoose.Types.ObjectId.isValid(lead.assignedTo) ? lead.assignedTo : null;
 
     let lastMsgText = "";
     let lastMsgTime = new Date(baseTime);
 
-    for (let mIdx = 0; mIdx < thread.messages.length; mIdx++) {
-      const msg = thread.messages[mIdx];
+    for (let mIdx = 0; mIdx < thread.length; mIdx++) {
+      const msg = thread[mIdx];
       const msgTime = new Date(baseTime + mIdx * 4 * 60 * 1000);
       const messageId = `seed_wa_${lead._id}_${mIdx + 1}`;
 
@@ -161,12 +235,11 @@ async function run() {
         });
         seededMessages++;
       }
-
       lastMsgText = msg.text;
       lastMsgTime = msgTime;
     }
 
-    const lastIsIncoming = thread.messages.at(-1)?.direction === "incoming";
+    const lastIsIncoming = thread.at(-1)?.direction === "incoming";
     await Conversation.findOneAndUpdate(
       { leadId: lead._id, channel: "whatsapp" },
       {
@@ -181,7 +254,7 @@ async function run() {
           lastMessageTime: lastMsgTime,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     await Lead.updateOne(
@@ -199,7 +272,39 @@ async function run() {
     seededConversations++;
   }
 
-  console.log(`[SeedLifeInsurance] Done! Seeded/updated ${seededConversations} WhatsApp conversations and ${seededMessages} messages.`);
+  // 4. Seed AI Follow-ups (author: "AI Agent") for leads needing follow-up / callback
+  const aiEligible = leads.filter((l) =>
+    ["Follow Up", "Price Issue", "Missed Call", "New"].includes(l.status)
+  ).slice(0, 24);
+
+  let aiFollowupsCreated = 0;
+  for (let i = 0; i < aiEligible.length; i++) {
+    const lead = aiEligible[i];
+    const callFollowupKey = `seed_ai_followup_${lead._id}`;
+    const exists = await Followup.findOne({ callFollowupKey }).lean();
+    if (!exists) {
+      const dateStr = getISTDateString(Date.now() + (i % 3) * 86400000);
+      await Followup.create({
+        callFollowupKey,
+        leadId: lead._id,
+        leadName: lead.name,
+        type: i % 3 === 0 ? "WhatsApp" : "Call",
+        date: dateStr,
+        time: `${10 + (i % 7)}:30`,
+        priority: lead.priority || (i % 2 === 0 ? "High" : "Medium"),
+        notes: `AI Agent scheduled follow-up for ${lead.service}: customer requested ${
+          lead.status === "Price Issue" ? "10-year limited pay quote" : "callback & benefit illustration"
+        }.`,
+        author: "AI Agent",
+        done: false,
+      });
+      aiFollowupsCreated++;
+    }
+  }
+
+  console.log(
+    `[SeedLifeInsurance] Done! Seeded ${seededConversations} WhatsApp conversations, ${seededMessages} messages, and ${aiFollowupsCreated} AI Follow-ups.`
+  );
   await mongoose.disconnect();
 }
 
