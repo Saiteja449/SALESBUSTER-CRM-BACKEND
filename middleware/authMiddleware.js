@@ -141,7 +141,7 @@ export const protect = async (req, res, next) => {
 
           const expiry = getSubscriptionExpiry(req.organization);
           const normalizedPath = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
-          const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(normalizedPath) || /\/organizations\/my-org$/.test(normalizedPath) || (req.method === "GET" && /\/(api\/users|auth\/access-summary)$/.test(normalizedPath));
+          const canManageRenewal = /\/payment\/cashfree\/(create-order|order\/[^/]+|history|orders)$/.test(normalizedPath) || /\/organizations\/my-org$/.test(normalizedPath) || (req.method === "GET" && /\/(api\/users|auth\/access-summary|payment\/cashfree\/renewal-channels)$/.test(normalizedPath));
           if (expiry && !canManageRenewal) {
             return res.status(403).json(expiry);
           }

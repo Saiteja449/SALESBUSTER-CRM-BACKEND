@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   getOrganizationChannelConnectionStatus,
+  getChannelAccessPolicy,
+  getScheduledChannel,
   assertCanConnectChannel,
 } from "../services/channelConnectionService.js";
 
@@ -35,6 +37,45 @@ const makeDeps = ({ waAccount = null, igAccount = null } = {}) => ({
   }),
   findActiveWhatsAppAccount: async () => waAccount,
   defaultWAAccount: null,
+});
+
+describe("Renewal channel access", () => {
+  const both = () => makeDeps({ waAccount: { _id: "wa_1" }, igAccount: { _id: "ig_1" } });
+
+  it("keeps the previous channel until the renewed term starts", () => {
+    const org = makePaidOrg({ channelAccessSchedule: {
+      effectiveAt: futureDate, previousChannel: "whatsapp", allowedChannel: "instagram",
+    } });
+    assert.equal(getScheduledChannel(org), "whatsapp");
+    assert.equal(getScheduledChannel(org, new Date(futureDate)), "instagram");
+  });
+
+  it("honors the selected channel after renewal and restores both with the add-on", async () => {
+    const org = makePaidOrg({ channelAccessSchedule: {
+      effectiveAt: pastDate, previousChannel: "whatsapp", allowedChannel: "instagram",
+    } });
+    const paused = await getChannelAccessPolicy(org, null, { ...both(), isAddonActive: () => false });
+    assert.equal(paused.allowedChannel, "instagram");
+    assert.equal(paused.whatsappConnected, true);
+    const restored = await getChannelAccessPolicy(org, null, { ...both(), isAddonActive: () => true });
+    assert.equal(restored.allowedChannel, null);
+    assert.equal(restored.hasExtraAppConnections, true);
+  });
+
+  it("uses WhatsApp as the deterministic fallback for legacy dual connections", async () => {
+    const policy = await getChannelAccessPolicy(makePaidOrg(), null, { ...both(), isAddonActive: () => false });
+    assert.equal(policy.allowedChannel, "whatsapp");
+  });
+
+  it("does not pause the only remaining connected channel", async () => {
+    const org = makePaidOrg({ channelAccessSchedule: {
+      effectiveAt: pastDate, allowedChannel: "instagram",
+    } });
+    const policy = await getChannelAccessPolicy(org, null, {
+      ...makeDeps({ waAccount: { _id: "wa_1" } }), isAddonActive: () => false,
+    });
+    assert.equal(policy.allowedChannel, null);
+  });
 });
 
 describe("Single App Connection Limit (WhatsApp OR Instagram)", () => {

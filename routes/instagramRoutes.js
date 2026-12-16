@@ -19,6 +19,7 @@ import {
   replyToInstagramCommentHandler,
 } from "../controllers/instagramController.js";
 import { protect, requireCrmAccount, requireManagerOrOwner } from "../middleware/authMiddleware.js";
+import { requireChannelAccess } from "../services/channelConnectionService.js";
 
 const router = express.Router();
 
@@ -31,7 +32,7 @@ router.post("/onboard", protect, requireCrmAccount, requireManagerOrOwner, onboa
 router.get("/status", protect, requireCrmAccount, getInstagramStatus);
 router.post("/disconnect", protect, requireCrmAccount, requireManagerOrOwner, disconnectInstagramAccount);
 router.post("/subscribe-webhooks", protect, requireCrmAccount, requireManagerOrOwner, resubscribeInstagramWebhooks);
-router.post("/sync-comments", protect, requireCrmAccount, requireManagerOrOwner, syncInstagramCommentsHandler);
+router.post("/sync-comments", protect, requireCrmAccount, requireManagerOrOwner, requireChannelAccess("instagram"), syncInstagramCommentsHandler);
 router.get("/page-posts", protect, requireCrmAccount, getPagePostsAndEngagement);
 
 // Protected Automation Rules CRUD
@@ -44,7 +45,7 @@ router.delete("/rules/:id", protect, requireCrmAccount, requireManagerOrOwner, d
 router.get("/conversations", protect, requireCrmAccount, getInstagramConversations);
 router.get("/conversation/:contactId/messages", protect, requireCrmAccount, getInstagramMessages);
 router.patch("/conversation/:contactId/read", protect, requireCrmAccount, markInstagramConversationRead);
-router.post("/message/send", protect, requireCrmAccount, sendInstagramAgentMessage);
-router.post("/comment/reply", protect, requireCrmAccount, replyToInstagramCommentHandler);
+router.post("/message/send", protect, requireCrmAccount, requireChannelAccess("instagram"), sendInstagramAgentMessage);
+router.post("/comment/reply", protect, requireCrmAccount, requireChannelAccess("instagram"), replyToInstagramCommentHandler);
 
 export default router;

@@ -6,6 +6,7 @@ import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
 import { handleInstagramWebhook } from "./instagramController.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
+import { canUseChannel } from "../services/channelConnectionService.js";
 import { getIntegrationAssignee } from "../services/seatAssignmentService.js";
 
 // Diagnostic metadata only: never log tokens, raw payloads, names or message bodies.
@@ -517,6 +518,10 @@ export const processChangeItem = async (
     }
 
     const tenantModels = getTenantModels(org.tenantDbName);
+    if (!(await canUseChannel(org, tenantModels, "whatsapp"))) {
+      await markEventProcessed(WAWebhookEvent, changeLevelEventId);
+      return;
+    }
 
     // MULTI-FIELD DISPATCH
     if (field === "messages") {

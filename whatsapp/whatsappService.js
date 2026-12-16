@@ -21,6 +21,8 @@ import WAAccount from "../models/WhatsAppAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { resolveNotificationUserIds } from "../services/notificationRecipients.js";
+import { canUseChannel } from "../services/channelConnectionService.js";
+import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -758,8 +760,9 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
 
     const { Organization } = getMasterModels();
     const orgDoc = organizationId
-      ? await Organization.findById(organizationId).select("name aiSettings").lean()
+      ? await Organization.findById(organizationId).lean()
       : null;
+    if (!orgDoc || !isOrganizationSubscriptionActive(orgDoc) || !(await canUseChannel(orgDoc, models, "whatsapp"))) return null;
     const automationSettings = orgDoc?.aiSettings || {};
     if (automationSettings.welcomeMessageEnabled !== true) return null;
 

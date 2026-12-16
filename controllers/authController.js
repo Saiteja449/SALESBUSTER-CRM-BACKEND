@@ -33,6 +33,7 @@ export const getAccessSummary = async (req, res) => {
       status: org.status,
       subscriptionPlan: org.subscriptionPlan,
       seats: getEffectiveOrganizationSeats(org),
+      channelAccessSchedule: org.channelAccessSchedule || null,
       addons: org.addons || {},
       addonEntitlements: Array.isArray(org.addonEntitlements)
         ? org.addonEntitlements.map((entitlement) => ({

@@ -1,6 +1,7 @@
 import express from "express";
 import { protect, requireCrmAccount, requireManagerOrOwner, verifySuperAdmin } from "../middleware/authMiddleware.js";
 import { getRecordingAccess, getRecordingSeats, setRecordingSeats } from "../services/callRecordingSeats.js";
+import { getRenewalChannels } from "../services/channelConnectionService.js";
 import validateRequest from "../middleware/validateRequest.js";
 import {
   createCashfreeOrderSchema,
@@ -34,6 +35,8 @@ import {
 } from "../controllers/trialAutopayController.js";
 
 const router = express.Router();
+
+router.get("/renewal-channels", protect, requireCrmAccount, requireManagerOrOwner, getRenewalChannels);
 
 router.get("/recording-access", protect, requireCrmAccount, getRecordingAccess);
 router.get("/recording-seats", protect, requireCrmAccount, requireManagerOrOwner, getRecordingSeats);

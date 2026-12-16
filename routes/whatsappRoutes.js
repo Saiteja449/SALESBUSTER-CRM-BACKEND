@@ -29,6 +29,7 @@ import {
 import { extractLiveVoiceDetails } from "../controllers/managerLiveVoiceController.js";
 import { protect, requireCrmAccount, requireManagerOrOwner } from "../middleware/authMiddleware.js";
 import { getMasterModels } from "../services/tenantManager.js";
+import { requireChannelAccess } from "../services/channelConnectionService.js";
 
 const router = express.Router();
 
@@ -162,12 +163,14 @@ const authenticateUserOrWebhook = async (req, res, next) => {
 router.post(
   "/send-document",
   authenticateUserOrWebhook,
+  requireChannelAccess("whatsapp"),
   handleDocumentUpload,
   sendDocumentMessage
 );
 router.post(
   "/message/send-document",
   authenticateUserOrWebhook,
+  requireChannelAccess("whatsapp"),
   handleDocumentUpload,
   sendDocumentMessage
 );
@@ -184,7 +187,7 @@ router.post("/settings", requireManagerOrOwner, updateGlobalSettings);
 router.post("/coexistence/onboard", requireManagerOrOwner, onboardCoexistenceAccount);
 router.post("/coexistence/disconnect", requireManagerOrOwner, disconnectCoexistenceAccount);
 router.get("/coexistence/status", getCoexistenceStatus);
-router.post("/coexistence/sync", requireManagerOrOwner, triggerCoexistenceSync);
+router.post("/coexistence/sync", requireManagerOrOwner, requireChannelAccess("whatsapp"), triggerCoexistenceSync);
 
 // WhatsApp Line Status & Logout (Official Meta Cloud API)
 router.get("/status", getStatus);
@@ -194,9 +197,9 @@ router.post("/logout", requireManagerOrOwner, logoutClient);
 router.get("/conversations", getConversations);
 router.get("/conversation/:leadId", getMessages);
 router.patch("/conversation/:leadId/read", markWhatsappConversationRead);
-router.post("/message/send", sendMessage);
+router.post("/message/send", requireChannelAccess("whatsapp"), sendMessage);
 router.get("/templates", getApprovedTemplatesForChat);
-router.post("/template/send", sendTemplateToLead);
+router.post("/template/send", requireChannelAccess("whatsapp"), sendTemplateToLead);
 
 // AI Features
 router.post("/conversation/:leadId/summarize", summarizeConversation);

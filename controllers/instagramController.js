@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
-import { assertCanConnectChannel } from "../services/channelConnectionService.js";
+import { assertCanConnectChannel, canUseChannel } from "../services/channelConnectionService.js";
 import {
   sendInstagramMessage,
   replyToInstagramComment,
@@ -118,6 +118,7 @@ export const handleInstagramWebhook = async (req, res) => {
         );
         continue;
       }
+      if (!(await canUseChannel(matchedOrg, tenantModels, "instagram"))) continue;
 
       if (!tenantModels) {
         console.warn(`[InstagramWebhook] Tenant models unavailable for org: ${matchedOrg._id}`);

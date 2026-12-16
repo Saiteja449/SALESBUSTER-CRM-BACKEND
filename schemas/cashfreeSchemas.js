@@ -13,6 +13,7 @@ export const createCashfreeOrderSchema = z.object({
     recordingUserIds: z.array(z.string()).max(500).optional().default([]),
     recordingSeats: z.union([z.number(), z.string()]).optional().default(0),
     renewalSeatUserIds: z.array(z.string().trim().regex(/^[a-f\d]{24}$/i)).max(500).optional().default([]),
+    renewalChannel: z.enum(["whatsapp", "instagram"]).nullable().optional(),
     restoreSeatUserIds: z.array(z.string().trim().regex(/^[a-f\d]{24}$/i)).max(500).optional().default([]),
     additionalReps: z.union([z.number(), z.string()]).optional().default(0),
     orderAmount: z.union([z.number(), z.string()]).optional(),

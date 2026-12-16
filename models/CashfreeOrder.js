@@ -103,6 +103,7 @@ export const cashfreeOrderSchema = new mongoose.Schema(
     },
     renewalSeatUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     renewalSeatRosterIds: [{ type: mongoose.Schema.Types.ObjectId }],
+    renewalChannel: { type: String, enum: ["whatsapp", "instagram", null], default: null },
     restoreSeatUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     totalSeats: {
       type: Number,

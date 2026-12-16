@@ -73,6 +73,50 @@ export const getOrganizationChannelConnectionStatus = async (
   };
 };
 
+// Preserve the saved connection and its history while controlling which channel
+// can operate in the current billing period.
+export const getScheduledChannel = (org, now = new Date()) => {
+  const schedule = org?.channelAccessSchedule;
+  if (!schedule?.effectiveAt) return null;
+  return new Date(schedule.effectiveAt) <= now ? schedule.allowedChannel || null : schedule.previousChannel || null;
+};
+
+export const getChannelAccessPolicy = async (org, tenantModels, deps = {}) => {
+  const connections = await getOrganizationChannelConnectionStatus(org, tenantModels, deps);
+  const checkAddon = deps.isAddonActive || isAddonActive;
+  const extra = Boolean(checkAddon(org, "extraAppConnections"));
+  const scheduled = getScheduledChannel(org);
+  const scheduledConnected = scheduled === "whatsapp" ? connections.whatsappConnected :
+    scheduled === "instagram" ? connections.instagramConnected : false;
+  const allowedChannel = extra ? null : scheduledConnected ? scheduled :
+    connections.whatsappConnected && connections.instagramConnected ? "whatsapp" : null;
+  return { ...connections, hasExtraAppConnections: extra, allowedChannel };
+};
+
+export const canUseChannel = async (org, tenantModels, channel) => {
+  if (!org) return false;
+  if (isAddonActive(org, "extraAppConnections")) return true;
+  const scheduledChannel = getScheduledChannel(org);
+  if (scheduledChannel === channel) return true;
+  const policy = await getChannelAccessPolicy(org, tenantModels);
+  return !policy.allowedChannel || policy.allowedChannel === channel;
+};
+
+export const requireChannelAccess = (channel) => async (req, res, next) => {
+  try {
+    if (await canUseChannel(req.organization, req.tenantModels, channel)) return next();
+    return res.status(403).json({ success: false, code: "CHANNEL_PAUSED", message: "This channel is paused. Purchase Extra App Connections to restore access." });
+  } catch (error) { return next(error); }
+};
+
+export const getRenewalChannels = async (req, res, next) => {
+  try {
+    if (!req.organization) return res.status(404).json({ message: "Organization not found." });
+    res.set("Cache-Control", "no-store");
+    return res.json(await getChannelAccessPolicy(req.organization, req.tenantModels));
+  } catch (error) { return next(error); }
+};
+
 /**
  * Enforces the 1-app-connection-per-subscription rule (either WhatsApp or Instagram)
  * for both active paid plans and active free trials.

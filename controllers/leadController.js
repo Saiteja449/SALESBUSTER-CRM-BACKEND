@@ -19,6 +19,8 @@ import * as XLSX from "xlsx";
 import { decryptApiKey } from "../utils/encryption.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { sendTemplateMessage } from "../services/whatsappCloudService.js";
+import { canUseChannel } from "../services/channelConnectionService.js";
+import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
 import { sendWelcomeEnquiryMessage } from "../whatsapp/whatsappService.js";
 import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
@@ -2534,13 +2536,15 @@ export const handleMissedCall = async (req, res) => {
         } else {
           const { Organization } = getMasterModels();
           const orgDoc = orgId
-            ? await Organization.findById(orgId).select("name aiSettings").lean()
+            ? await Organization.findById(orgId).lean()
             : null;
           const automationSettings = orgDoc?.aiSettings || req.organization?.aiSettings || {};
           const selectedTemplate = String(automationSettings.missedCallTemplateName || "").trim();
           const [templateName, selectedLanguage] = selectedTemplate.split("::");
 
-          if (automationSettings.missedCallMessageEnabled === false) {
+          if (!orgDoc || !isOrganizationSubscriptionActive(orgDoc) || !(await canUseChannel(orgDoc, req.tenantModels, "whatsapp"))) {
+            whatsappError = "WhatsApp access is paused for this organization.";
+          } else if (automationSettings.missedCallMessageEnabled === false) {
             console.log("[Missed Call] WhatsApp automation is disabled for this organization.");
           } else if (!templateName) {
             whatsappError = "Select an approved missed-call template in WhatsApp Automations.";

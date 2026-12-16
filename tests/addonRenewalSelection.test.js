@@ -4,6 +4,7 @@ import {
   applyPaidAddonItems,
   reconcileAddonEntitlementsOnRenewal,
   isOrganizationAddonActive,
+  getActivePlanCycle,
 } from "../controllers/cashfreeController.js";
 
 const now = new Date("2026-12-15T00:00:00Z");
@@ -11,6 +12,19 @@ const start = new Date("2027-01-01T00:00:00Z");
 const end = new Date("2027-04-01T00:00:00Z");
 const old = (addonId, startsAt, expiresAt) => ({
   addonId, startsAt, expiresAt, orderId: "old", source: "payment",
+});
+
+test("standalone add-ons use the current term after an early CRM renewal", () => {
+  const org = {
+    status: "active", isTrial: false, subscriptionPlan: "annual",
+    subscriptionStartDate: start, subscriptionEndDate: new Date("2028-01-01T00:00:00Z"),
+    currentBillingTerm: { startsAt: new Date("2026-10-01T00:00:00Z"), expiresAt: start, term: "quarterly", durationMonths: 3 },
+  };
+  const current = getActivePlanCycle(org, now, 12);
+  assert.equal(current.term, "quarterly");
+  assert.equal(current.expiresAt.toISOString(), start.toISOString());
+  const next = getActivePlanCycle(org, start, 12);
+  assert.equal(next.expiresAt.toISOString(), org.subscriptionEndDate.toISOString());
 });
 
 test("renewal preserves current access and removes unselected scheduled coverage", () => {

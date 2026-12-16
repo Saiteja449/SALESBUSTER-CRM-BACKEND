@@ -33,6 +33,14 @@ export const startFreeTrialHandler = async (req, res) => {
       });
     }
 
+    if (org.subscriptionEndDate || org.trialConverted) {
+      return res.status(400).json({
+        success: false,
+        code: "SUBSCRIPTION_ALREADY_EXISTS",
+        message: "This organization already has a subscription. Please renew its plan.",
+      });
+    }
+
     const now = new Date();
     const trialEndsAt = new Date(now.getTime() + TRIAL_LIMITS.durationDays * 24 * 60 * 60 * 1000);
 

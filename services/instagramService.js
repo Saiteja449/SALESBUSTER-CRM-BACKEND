@@ -5,6 +5,7 @@ import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
 import { isOrganizationSubscriptionActive } from "./addonEntitlementService.js";
+import { canUseChannel } from "./channelConnectionService.js";
 import { getAssignableSalesReps } from "./seatAssignmentService.js";
 
 const emitInstagramRealtime = (io, organizationId, contact, message, leadId = null) => {
@@ -1422,6 +1423,9 @@ export const syncRecentInstagramComments = async (organizationId, io = null) => 
     }
 
     const tenantModels = getTenantModels(org.tenantDbName);
+    if (!(await canUseChannel(org, tenantModels, "instagram"))) {
+      return { synced: 0, error: "Instagram is paused. Extra App Connections is required." };
+    }
     const { InstagramAccount, InstagramMessage } = tenantModels;
 
     const account = await InstagramAccount.findOne({

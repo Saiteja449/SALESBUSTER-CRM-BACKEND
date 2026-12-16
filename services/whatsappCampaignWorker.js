@@ -2,7 +2,8 @@ import { sendTemplateMessage } from "./whatsappCloudService.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
-import { isAddonActive } from "./addonEntitlementService.js";
+import { isAddonActive, isOrganizationSubscriptionActive } from "./addonEntitlementService.js";
+import { canUseChannel } from "./channelConnectionService.js";
 
 const STALE_LOCK_MS = 120000; // 2 minutes for stale lease recovery
 const runningCampaignWorkers = new Set(); // Tracks actively running campaign IDs in-process
@@ -131,6 +132,15 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
     let consecutiveRateLimits = 0;
 
     while (isRunning) {
+      const currentOrg = await Organization.findById(organizationId).lean();
+      if (!currentOrg || !isOrganizationSubscriptionActive(currentOrg) ||
+          !isAddonActive(currentOrg, "whatsappCampaigns") ||
+          !(await canUseChannel(currentOrg, tenantModels, "whatsapp"))) {
+        await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
+          status: "Paused", statusNote: "Campaign paused because WhatsApp access is unavailable.",
+        });
+        break;
+      }
       // 1. Verify campaign status hasn't been changed to Paused or Cancelled
       const currentCampaign = await WhatsAppCampaign.findById(campaignId);
       if (

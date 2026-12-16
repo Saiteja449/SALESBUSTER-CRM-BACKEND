@@ -287,6 +287,18 @@ const organizationSchema = new mongoose.Schema(
       },
     ],
     manualSeatPausedUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
+    currentBillingTerm: {
+      startsAt: { type: Date, default: null },
+      expiresAt: { type: Date, default: null },
+      term: { type: String, default: "" },
+      durationMonths: { type: Number, default: null },
+    },
+    channelAccessSchedule: {
+      effectiveAt: { type: Date, default: null },
+      allowedChannel: { type: String, enum: ["whatsapp", "instagram", null], default: null },
+      previousChannel: { type: String, enum: ["whatsapp", "instagram", null], default: null },
+      orderId: { type: String, default: "" },
+    },
     seatAccessSchedule: {
       effectiveAt: { type: Date, default: null },
       seatLimit: { type: Number, min: 1, default: null },

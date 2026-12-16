@@ -9,6 +9,7 @@ import {
 } from "../services/tenantManager.js";
 import { getDefaultAISettings } from "../models/Organization.js";
 import { CALL_RECORDING_ADDON, validateRecordingPurchase } from "../services/callRecordingSeats.js";
+import { getOrganizationChannelConnectionStatus, getScheduledChannel } from "../services/channelConnectionService.js";
 import {
   getEffectiveOrganizationSeats,
   getCurrentAddonEntitlement,
@@ -517,14 +518,22 @@ const termPeriod = (term, durationMonths = null) => {
   return Number.isFinite(months) && months > 0 ? months : term === "yearly" ? 12 : 3;
 };
 
-const getActivePlanCycle = (
+export const getActivePlanCycle = (
   org,
   now = new Date(),
   durationMonths = null,
   errorMessage = "An active quarterly or yearly subscription is required to purchase add-ons."
 ) => {
+  const current = org?.currentBillingTerm;
+  if (!org?.isTrial && org?.status === "active" && current?.term && current?.startsAt && current?.expiresAt &&
+      new Date(current.startsAt) <= now && new Date(current.expiresAt) > now) {
+    return { term: current.term, durationMonths: current.durationMonths,
+      startsAt: new Date(current.startsAt), expiresAt: new Date(current.expiresAt), organization: org };
+  }
   const term = getAddonTerm(org?.subscriptionPlan || org?.plan);
-  const end = org?.subscriptionEndDate ? new Date(org.subscriptionEndDate) : null;
+  const scheduledStart = org?.subscriptionStartDate && new Date(org.subscriptionStartDate);
+  const end = scheduledStart && scheduledStart > now ? scheduledStart :
+    org?.subscriptionEndDate ? new Date(org.subscriptionEndDate) : null;
   if (!term || !org || org.isTrial || org.status !== "active" || !end || end <= now) {
     throw new Error(errorMessage);
   }
@@ -961,6 +970,17 @@ export const fulfillOrderBenefits = async (order) => {
         org.amountPaid = (org.amountPaid || 0) + (order.orderAmount || 0);
       } else if (order.purpose === "subscription") {
         if (order.planId) {
+          const renewalNow = new Date();
+          const oldTerm = getAddonTerm(org.subscriptionPlan || org.plan);
+          if (!org.isTrial && org.status === "active" && oldTerm && org.subscriptionEndDate &&
+              new Date(org.subscriptionEndDate) > renewalNow) {
+            const oldPlan = findPlanInCatalog(org.plan, fulfillPlanCatalog);
+            const oldCycle = getActivePlanCycle(org, renewalNow, Number(oldPlan?.durationMonths) || termPeriod(oldTerm));
+            org.currentBillingTerm = { startsAt: oldCycle.startsAt, expiresAt: oldCycle.expiresAt,
+              term: oldCycle.term, durationMonths: oldCycle.durationMonths };
+          } else {
+            org.currentBillingTerm = undefined;
+          }
           const wasGuestAccount =
             org.accountType === "guest" ||
             Boolean(org.email && org.email.includes("@guest.salesbuster.ai"));
@@ -1029,6 +1049,12 @@ export const fulfillOrderBenefits = async (order) => {
             pausedUserIds: renewalRosterIds.filter(
               (userId) => !renewalKeepIds.has(userId)
             ),
+            orderId: order.orderId,
+          };
+          org.channelAccessSchedule = {
+            effectiveAt: currentEnd,
+            allowedChannel: order.renewalChannel || null,
+            previousChannel: getScheduledChannel(org),
             orderId: order.orderId,
           };
 
@@ -1374,6 +1400,7 @@ export const createOrderHandler = async (req, res) => {
       addonTerm = "",
       additionalReps = 0,
       renewalSeatUserIds = [],
+      renewalChannel = null,
       restoreSeatUserIds = [],
       orderNote = "",
       customerDetails = {},
@@ -1504,9 +1531,22 @@ export const createOrderHandler = async (req, res) => {
 
     let renewalSeatUserIdsToKeep = [];
     let renewalSeatRosterIds = [];
+    let renewalChannelForOrder = null;
     let restoreSeatUserIdsForOrder = [];
     if (purpose === "subscription" && billingOrganization?.tenantDbName) {
       const tenantModels = req.tenantModels || getTenantModels(billingOrganization.tenantDbName);
+      const connections = await getOrganizationChannelConnectionStatus(billingOrganization, tenantModels);
+      const includesExtraConnections = addonItems.some((item) => item.addonId === "extra_app_connections");
+      if (!includesExtraConnections) {
+        if (connections.whatsappConnected && connections.instagramConnected) {
+          if (!["whatsapp", "instagram"].includes(renewalChannel)) {
+            throw new Error("Choose WhatsApp or Instagram to keep active for the renewed plan.");
+          }
+          renewalChannelForOrder = renewalChannel;
+        } else {
+          renewalChannelForOrder = connections.whatsappConnected ? "whatsapp" : connections.instagramConnected ? "instagram" : null;
+        }
+      }
       const roster = await tenantModels.User.find({
         role: "sales person",
         status: { $ne: "inactive" },
@@ -1689,6 +1729,7 @@ export const createOrderHandler = async (req, res) => {
         : subscriptionSeatEntitlement || undefined,
       renewalSeatUserIds: renewalSeatUserIdsToKeep,
       renewalSeatRosterIds,
+      renewalChannel: renewalChannelForOrder,
       restoreSeatUserIds: restoreSeatUserIdsForOrder,
       totalSeats:
         purpose === "extra_reps"
