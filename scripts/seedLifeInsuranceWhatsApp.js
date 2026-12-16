@@ -144,12 +144,54 @@ async function run() {
     await org.save();
   }
 
-  // 2. Clean orphaned CallRecords (from deleted old leads) & recompute TelecallerAnalytics from CallRecord
-  const leads = await Lead.find({}).sort({ createdAt: 1 }).lean();
+  // 2. Clean orphaned CallRecords (from deleted old leads), align call/recording dates to today (>= lead.createdAt), & rebuild TelecallerAnalytics
+  const leads = await Lead.find({}).sort({ createdAt: 1 });
   const validLeadIds = leads.map((l) => l._id);
 
   const orphanDel = await CallRecord.deleteMany({ leadId: { $nin: validLeadIds } });
   console.log(`[SeedLifeInsurance] Removed ${orphanDel.deletedCount} orphaned CallRecord(s).`);
+
+  const nowMs = Date.now();
+  for (let i = 0; i < leads.length; i++) {
+    const lead = leads[i];
+    const createdMs = new Date(lead.createdAt || nowMs).getTime();
+    const spanMs = Math.max(60000, nowMs - createdMs - 30000);
+    const firstCallMs = Math.min(nowMs - 20000, createdMs + 15000 + Math.floor(((i % 10) / 10) * spanMs * 0.6));
+    const secondCallMs = Math.min(nowMs - 5000, firstCallMs + 90000);
+
+    if (Array.isArray(lead.recordings) && lead.recordings.length > 0) {
+      lead.recordings.forEach((rec) => {
+        rec.uploadedAt = new Date(firstCallMs);
+      });
+    }
+
+    const callRecords = await CallRecord.find({ leadId: lead._id }).sort({ calledAt: 1 });
+    for (let cIdx = 0; cIdx < callRecords.length; cIdx++) {
+      const targetTs = new Date(cIdx === 0 ? firstCallMs : secondCallMs);
+      callRecords[cIdx].calledAt = targetTs;
+      await callRecords[cIdx].save();
+    }
+
+    if (Array.isArray(lead.callHistory) && lead.callHistory.length > 0) {
+      lead.callHistory.forEach((ch, cIdx) => {
+        ch.calledAt = new Date(cIdx === 0 ? firstCallMs : secondCallMs);
+      });
+    }
+
+    const latestCallDate = new Date(
+      (callRecords.length > 1 || (lead.callHistory && lead.callHistory.length > 1))
+        ? secondCallMs
+        : firstCallMs
+    );
+    lead.lastCallAt = latestCallDate;
+    if (Array.isArray(lead.repCallCounts)) {
+      lead.repCallCounts.forEach((rc) => {
+        rc.lastCalledAt = latestCallDate;
+      });
+    }
+    await lead.save();
+  }
+  console.log(`[SeedLifeInsurance] Aligned call & recording timestamps to today (>= lead.createdAt) for ${leads.length} leads.`);
 
   await TelecallerAnalytics.deleteMany({});
   const allCalls = await CallRecord.find({}).lean();
