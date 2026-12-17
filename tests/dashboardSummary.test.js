@@ -218,6 +218,14 @@ describe("getDashboardSummary role scoping and range metadata", () => {
     const data = res.body.data;
     assert.equal(data.range, "30d");
     assert.equal(data.periodLabel, "Last 30 Days");
+    assert.equal(data.periodTotalLeads, 5);
+    assert.equal(data.periodConvertedCount, 2);
+    assert.equal(data.periodConversionRate, 40);
+    assert.equal(data.periodNewInquiriesCount, 3);
+    assert.deepEqual(data.statusBreakdown, [
+      { name: "New", value: 3 },
+      { name: "Converted", value: 2 },
+    ]);
     assert.equal(data.unassignedCount, 2);
     assert.equal(data.unassignedLeadsList.length, 1);
     assert.equal(data.performersList.length, 1);

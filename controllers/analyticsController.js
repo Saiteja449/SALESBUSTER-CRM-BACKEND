@@ -784,6 +784,9 @@ export const getDashboardSummary = async (req, res) => {
                   converted: {
                     $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
                   },
+                  newInquiries: {
+                    $sum: { $cond: [{ $eq: ["$status", "New"] }, 1, 0] },
+                  },
                 },
               },
             ],
@@ -839,6 +842,17 @@ export const getDashboardSummary = async (req, res) => {
     // Period Lead Trends
     const periodFacet = periodLeadAggResult?.[0] || {};
     const periodOverall = periodFacet.overall?.[0] || { total: 0, converted: 0 };
+    const periodTotalLeads = periodOverall.total || 0;
+    const periodConvertedCount = periodOverall.converted || 0;
+    const periodConversionRate =
+      periodTotalLeads > 0 ? Math.round((periodConvertedCount / periodTotalLeads) * 100) : 0;
+    const periodNewStatusCount = (periodFacet.byStatus || []).find(
+      (item) => String(item?._id || "").toLowerCase() === "new"
+    )?.count;
+    const periodNewInquiriesCount =
+      typeof periodOverall.newInquiries === "number"
+        ? periodOverall.newInquiries
+        : periodNewStatusCount || 0;
 
     const statusBreakdown = (periodFacet.byStatus || leadFacet.byStatusAll || []).map((item) => ({
       name: item._id || "New",
@@ -1003,8 +1017,10 @@ export const getDashboardSummary = async (req, res) => {
         jobsAssignedCount: convertedCount,
         unassignedCount,
         activePipelineCount,
-        periodTotalLeads: periodOverall.total || 0,
-        periodConvertedCount: periodOverall.converted || 0,
+        periodTotalLeads,
+        periodConvertedCount,
+        periodConversionRate,
+        periodNewInquiriesCount,
         statusBreakdown,
         allTimeStatusBreakdown,
         leadsByServiceData,
