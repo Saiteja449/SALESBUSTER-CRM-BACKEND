@@ -828,6 +828,17 @@ export const getDashboardSummary = async (req, res) => {
                 },
               },
             ],
+            byAssignedToPeriod: [
+              {
+                $group: {
+                  _id: "$assignedTo",
+                  assigned: { $sum: 1 },
+                  won: {
+                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                  },
+                },
+              },
+            ],
           },
         },
       ]),
@@ -949,7 +960,7 @@ export const getDashboardSummary = async (req, res) => {
     let performersList = [];
     if (!isSalesPerson) {
       const assignedMap = {};
-      (leadFacet.byAssignedTo || []).forEach((item) => {
+      (periodFacet.byAssignedToPeriod || leadFacet.byAssignedTo || []).forEach((item) => {
         if (item._id) {
           assignedMap[String(item._id)] = {
             assigned: item.assigned || 0,
@@ -1017,9 +1028,13 @@ export const getDashboardSummary = async (req, res) => {
             callsMadePeriod: callsPeriod,
             completedFollowups,
             conversionRate: convPct,
-            activityScore: Math.min(
-              100,
-              Math.round(convPct * 0.7 + Math.min(callsCount * 2, 30))
+            activityScore: Number(
+              (
+                Math.min(
+                  100,
+                  Math.round(convPct * 0.7 + Math.min(callsPeriod * 2, 30))
+                ) / 20
+              ).toFixed(1)
             ),
           };
         })
