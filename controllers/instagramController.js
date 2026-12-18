@@ -4,6 +4,7 @@ import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { isOrganizationSubscriptionActive } from "../services/addonEntitlementService.js";
 import { assertCanConnectChannel, canUseChannel } from "../services/channelConnectionService.js";
+import { toInternationalPhone } from "../utils/phoneUtils.js";
 import {
   sendInstagramMessage,
   replyToInstagramComment,
@@ -14,6 +15,98 @@ import {
 
 const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () => `https://graph.facebook.com/${getGraphApiVersion()}`;
+const verifyInstagramMetaSignature = (req) => {
+  const secret = process.env.META_APP_SECRET;
+  if (!secret) return (process.env.NODE_ENV || "").toLowerCase() !== "production";
+  const supplied = req.headers["x-hub-signature-256"];
+  if (!supplied) return false;
+  const rawBody = req.rawBody || JSON.stringify(req.body);
+  const expected = Buffer.from(`sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`);
+  const actual = Buffer.from(String(supplied));
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+};
+
+const fieldValue = (fields, ...names) => {
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  const field = (fields || []).find((item) => wanted.has(String(item.name || "").toLowerCase()));
+  return Array.isArray(field?.values) ? String(field.values[0] || "").trim() : "";
+};
+
+const syncMetaLead = async ({ change, pageId, account, tenantModels }) => {
+  const leadgenId = String(change?.value?.leadgen_id || "").trim();
+  if (!leadgenId || !tenantModels?.Lead || !account?.pageAccessTokenEncrypted) return;
+  const pageToken = decryptApiKey(account.pageAccessTokenEncrypted);
+  if (!pageToken) throw new Error("Connected Meta Page token is unavailable");
+
+  const url = new URL(`${getGraphApiBaseUrl()}/${encodeURIComponent(leadgenId)}`);
+  url.searchParams.set("fields", "id,created_time,field_data,form_id,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name");
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${pageToken}` } });
+  const payload = await response.json();
+  if (!response.ok || !payload?.id) {
+    throw new Error(payload?.error?.message || `Meta lead retrieval failed (${response.status})`);
+  }
+
+  const fields = payload.field_data || [];
+  const name = fieldValue(fields, "full_name", "name") ||
+    [fieldValue(fields, "first_name", "firstname"), fieldValue(fields, "last_name", "lastname")].filter(Boolean).join(" ");
+  const phone = fieldValue(fields, "phone_number", "phone", "mobile", "mobile_number");
+  const email = fieldValue(fields, "email", "email_address").toLowerCase();
+  const campaignName = String(payload.campaign_name || payload.ad_name || "Meta Lead Ads").trim();
+  const campaignTag = `Campaign: ${campaignName}`;
+  const metaFields = {
+    metaLeadId: String(payload.id), metaPageId: String(pageId || ""),
+    metaFormId: String(payload.form_id || change?.value?.form_id || ""),
+    metaCampaignId: String(payload.campaign_id || ""), metaAdId: String(payload.ad_id || change?.value?.ad_id || ""),
+    campaignName, source: "Meta Ads",
+  };
+
+  // Meta lead ID dedupes redelivered webhook events. Phone/email matching also
+  // prevents a second CRM contact when that person already exists from another source.
+  const identity = [];
+  let normalizedPhone = "";
+  if (phone) {
+    normalizedPhone = toInternationalPhone(phone);
+    if (normalizedPhone) identity.push({ $or: [{ phoneNormalized: normalizedPhone }, { phone }] });
+  }
+  if (email) identity.push({ email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+  const metaIdentityKey = normalizedPhone ? `phone:${normalizedPhone}` : email ? `email:${email}` : `lead:${payload.id}`;
+  const existing = await tenantModels.Lead.findOne({ $or: [{ metaLeadId: String(payload.id) }, { metaIdentityKey }] }).select("+metaLeadId +metaIdentityKey");
+  const duplicate = existing || (identity.length ? await tenantModels.Lead.findOne({ $or: identity }).select("+metaLeadId +metaIdentityKey") : null);
+  if (duplicate) {
+    const set = { ...metaFields };
+    if (duplicate.metaLeadId) delete set.metaLeadId;
+    if (duplicate.metaIdentityKey) delete set.metaIdentityKey;
+    else set.metaIdentityKey = metaIdentityKey;
+    if (!duplicate.name && name) set.name = name;
+    if (!duplicate.email && email) set.email = email;
+    if (!duplicate.phone && phone) set.phone = phone;
+    await tenantModels.Lead.updateOne({ _id: duplicate._id }, { $set: set, $addToSet: { tags: campaignTag } });
+    return { created: false, leadId: duplicate._id };
+  }
+
+  const otherFields = {};
+  for (const item of fields) {
+    const key = String(item.name || "").toLowerCase();
+    const value = Array.isArray(item.values) ? String(item.values[0] || "") : "";
+    if (value && ["city", "company", "state", "zip_code", "postal_code"].includes(key)) {
+      otherFields[key === "zip_code" || key === "postal_code" ? "notes" : key] = value;
+    }
+  }
+  try {
+    const lead = await tenantModels.Lead.create({
+      ...metaFields, ...otherFields, metaIdentityKey, name, phone, email,
+      service: "General Enquiry", status: "New", assignedTo: "Unassigned",
+      joinedAt: payload.created_time ? new Date(payload.created_time) : new Date(),
+      tags: ["Meta Ads", campaignTag],
+    });
+    return { created: true, leadId: lead._id };
+  } catch (err) {
+    // Concurrent delivery of the same Meta lead can race at insert time; the
+    // unique tenant index turns the losing insert into a harmless duplicate.
+    if (err?.code === 11000) return { created: false, duplicate: true };
+    throw err;
+  }
+};
 
 /**
  * Webhook Verification (GET /api/instagram/webhook)
@@ -41,15 +134,13 @@ export const verifyInstagramWebhook = (req, res) => {
  * Webhook Ingestion (POST /api/instagram/webhook)
  */
 export const handleInstagramWebhook = async (req, res) => {
-  // Acknowledge Meta immediately
-  res.status(200).send("EVENT_RECEIVED");
-
   const body = req.body;
-  console.log("[InstagramWebhook] Incoming event:", JSON.stringify(body));
-
   if (body?.object !== "instagram" && body?.object !== "page") {
-    return;
+    return res.status(200).send("EVENT_RECEIVED");
   }
+  const hasLeadgen = (body.entry || []).some((entry) => (entry.changes || []).some((change) => change.field === "leadgen"));
+  if (hasLeadgen && !verifyInstagramMetaSignature(req)) return res.sendStatus(401);
+  console.log("[InstagramWebhook] Incoming event:", JSON.stringify(body));
 
   const io = req.app.get("io");
 
@@ -80,6 +171,7 @@ export const handleInstagramWebhook = async (req, res) => {
               tenantModels = getTenantModels(org.tenantDbName);
               matchedAccount = await tenantModels.InstagramAccount.findOne({
                 organizationId: org._id,
+                facebookPageId: pageOrIgId,
                 status: "connected",
               });
             }
@@ -145,6 +237,11 @@ export const handleInstagramWebhook = async (req, res) => {
       if (Array.isArray(entry.changes)) {
         for (const change of entry.changes) {
           console.log(`[InstagramWebhook] Change received (field: '${change.field}'):`, JSON.stringify(change.value));
+          if (change.field === "leadgen") {
+            const result = await syncMetaLead({ change, pageId: pageOrIgId, account: matchedAccount, tenantModels });
+            console.log("[MetaLeadAds] Lead processed", { leadId: String(result?.leadId || ""), created: Boolean(result?.created) });
+            continue;
+          }
           const isComment =
             change.field === "comments" ||
             change.field === "comment" ||
@@ -169,7 +266,9 @@ export const handleInstagramWebhook = async (req, res) => {
     }
   } catch (err) {
     console.error("[InstagramWebhook] Event processing error:", err);
+    if (!res.headersSent) return res.sendStatus(500);
   }
+  if (!res.headersSent) return res.status(200).send("EVENT_RECEIVED");
 };
 
 /**
@@ -283,7 +382,7 @@ export const onboardInstagramAccount = async (req, res) => {
     // 2. Subscribe Page and Instagram Account to Webhooks
     let subscribedPageFields = [];
     try {
-      const requestedFields = ["feed", "messages", "messaging_postbacks", "conversations"];
+      const requestedFields = ["feed", "messages", "messaging_postbacks", "conversations", "leadgen"];
       const pageSubUrl = `${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=${requestedFields.join(",")}`;
       const pageRes = await fetch(pageSubUrl, {
         method: "POST",
@@ -310,6 +409,19 @@ export const onboardInstagramAccount = async (req, res) => {
         } catch (_) {}
       }
       console.log("[InstagramOnboard] Page subscribed_apps response:", pageSubData);
+
+      // Lead Ads access is sometimes granted separately from Instagram/Page messaging.
+      // Attempt leadgen subscription independently so a permission gap doesn't break onboarding.
+      try {
+        const leadSubRes = await fetch(`${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=leadgen`, {
+          method: "POST", headers: { Authorization: `Bearer ${pageToken}` },
+        });
+        const leadSubData = await leadSubRes.json();
+        if (leadSubData?.success) subscribedPageFields = [...new Set([...subscribedPageFields, "leadgen"])];
+        else console.warn("[MetaLeadAds] Page leadgen subscription unavailable:", leadSubData?.error?.message || "permission required");
+      } catch (leadSubErr) {
+        console.warn("[MetaLeadAds] Page leadgen subscription failed:", leadSubErr.message);
+      }
 
       if (igId) {
         const igSubUrl = `${getGraphApiBaseUrl()}/${igId}/subscribed_apps?subscribed_fields=comments,messages,messaging_postbacks,live_comments`;
@@ -446,7 +558,7 @@ export const resubscribeInstagramWebhooks = async (req, res) => {
     const pageName = account.facebookPageName || "";
     const igId = account.instagramBusinessId;
 
-    const allowedPageFields = ["feed", "messages", "messaging_postbacks", "conversations"];
+    const allowedPageFields = ["feed", "messages", "messaging_postbacks", "conversations", "leadgen"];
     const requestedFields =
       Array.isArray(req.body?.subscribedFields) && req.body.subscribedFields.length > 0
         ? req.body.subscribedFields.filter((f) => allowedPageFields.includes(f))
@@ -482,6 +594,16 @@ export const resubscribeInstagramWebhooks = async (req, res) => {
             savedPageFields = ["feed"];
           }
         } catch (_) {}
+      }
+      try {
+        const leadSubRes = await fetch(`${getGraphApiBaseUrl()}/${pageId}/subscribed_apps?subscribed_fields=leadgen`, {
+          method: "POST", headers: { Authorization: `Bearer ${pageToken}` },
+        });
+        const leadSubData = await leadSubRes.json();
+        if (leadSubData?.success) savedPageFields = [...new Set([...savedPageFields, "leadgen"])];
+        else console.warn("[MetaLeadAds] Page leadgen subscription unavailable:", leadSubData?.error?.message || "permission required");
+      } catch (leadSubErr) {
+        console.warn("[MetaLeadAds] Page leadgen subscription failed:", leadSubErr.message);
       }
     }
 

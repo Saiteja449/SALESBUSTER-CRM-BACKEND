@@ -11,7 +11,7 @@ const leadSchema = new mongoose.Schema(
     phone: {
       type: String,
       required: function () {
-        return this.source !== "Instagram";
+        return this.source !== "Instagram" && this.source !== "Meta Ads";
       },
       default: "",
       index: true,
@@ -78,6 +78,13 @@ const leadSchema = new mongoose.Schema(
       default: "",
       index: true,
     },
+    // Meta lead IDs are unique per CRM tenant and make webhook retries idempotent.
+    metaLeadId: { type: String, default: undefined, select: false },
+    metaIdentityKey: { type: String, default: undefined, select: false },
+    metaPageId: { type: String, default: "", select: false },
+    metaFormId: { type: String, default: "", index: true },
+    metaCampaignId: { type: String, default: "", index: true },
+    metaAdId: { type: String, default: "", index: true },
     utmSource: {
       type: String,
       trim: true,
@@ -386,6 +393,8 @@ leadSchema.index({ assignedTo: 1, status: 1 });
 leadSchema.index({ status: 1, createdAt: -1 });
 leadSchema.index({ "recordings.uploadedAt": 1 });
 leadSchema.index({ "callHistory.recordingUrl": 1 }, { sparse: true });
+leadSchema.index({ metaLeadId: 1 }, { unique: true, sparse: true });
+leadSchema.index({ metaIdentityKey: 1 }, { unique: true, sparse: true });
 
 const normalizeLeadPhone = function () {
   if (this.phone) {
