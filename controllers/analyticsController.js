@@ -320,14 +320,24 @@ export const getAnalyticsBySalesperson = async (req, res) => {
     }
 
     const { AnalyticsModel, LeadModel, UserModel, CallRecordModel } = getModels(req);
+    const rangeParam = String(req.query?.range || "7d").toLowerCase().trim();
+    const todayStr = getISTDateString(new Date());
+    const startStr =
+      rangeParam === "today"
+        ? todayStr
+        : rangeParam === "30d"
+        ? subtractDaysFromDateStr(todayStr, 29)
+        : rangeParam === "all"
+        ? null
+        : subtractDaysFromDateStr(todayStr, 6);
 
-    // Derive the 7-day IST summary from Lead + valid CallRecord entries so
+    // Derive the IST summary from Lead + valid CallRecord entries so
     // Daily Reports totals always match the expanded Leads Called dropdown
     // and exclude anonymous Unknown pings (both historical and future).
     if (canQueryModel(LeadModel) && typeof LeadModel.find === "function") {
-      const todayStr = getISTDateString(new Date());
-      const startStr = subtractDaysFromDateStr(todayStr, 6);
-      const rangeStart = new Date(`${startStr}T00:00:00.000+05:30`);
+      const rangeStart = startStr
+        ? new Date(`${startStr}T00:00:00.000+05:30`)
+        : new Date(0);
       const rangeEnd = new Date(`${todayStr}T23:59:59.999+05:30`);
 
       const { groups } = await collectSalespersonLeadCallsInRange({
@@ -344,7 +354,7 @@ export const getAnalyticsBySalesperson = async (req, res) => {
         for (const call of group.calls) {
           if (!call.calledAt) continue;
           const dateStr = getISTDateString(new Date(call.calledAt));
-          if (dateStr < startStr || dateStr > todayStr) continue;
+          if ((startStr && dateStr < startStr) || dateStr > todayStr) continue;
 
           if (!byDate.has(dateStr)) {
             byDate.set(dateStr, {
@@ -379,9 +389,16 @@ export const getAnalyticsBySalesperson = async (req, res) => {
         }
       }
 
-      const analytics = Array.from(byDate.values())
-        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
-        .slice(0, 7);
+      const sortedAnalytics = Array.from(byDate.values()).sort((a, b) =>
+        String(b.date || "").localeCompare(String(a.date || ""))
+      );
+      const analytics =
+        rangeParam === "all"
+          ? sortedAnalytics
+          : sortedAnalytics.slice(
+              0,
+              rangeParam === "today" ? 1 : rangeParam === "30d" ? 30 : 7
+            );
 
       return res.status(200).json({ success: true, data: analytics });
     }
@@ -393,14 +410,19 @@ export const getAnalyticsBySalesperson = async (req, res) => {
     }
 
     // Fallback when LeadModel is unavailable (e.g. isolated unit tests)
-    const rawAnalytics = await AnalyticsModel.find({ $or: orConditions })
+    const fallbackLimit =
+      rangeParam === "today" ? 1 : rangeParam === "30d" ? 30 : rangeParam === "all" ? 365 : 7;
+    const rawAnalytics = await AnalyticsModel.find({
+      $or: orConditions,
+      ...(startStr ? { date: { $gte: startStr, $lte: todayStr } } : {}),
+    })
       .sort({ date: -1 })
-      .limit(30)
+      .limit(fallbackLimit)
       .lean();
 
     const analytics = mergeAnalyticsDocs(rawAnalytics, (d) => d.date || String(d._id))
       .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
-      .slice(0, 7);
+      .slice(0, fallbackLimit);
 
     res.status(200).json({ success: true, data: analytics });
   } catch (error) {
