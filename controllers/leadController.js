@@ -28,6 +28,7 @@ import CallRecord from "../models/CallRecord.js";
 import TelecallerAnalytics from "../models/TelecallerAnalytics.js";
 import { TRIAL_LIMITS } from "../middleware/trialLimitMiddleware.js";
 import { createCallLead, isAndroidCallEvent, recordAndroidCall, recordCallEvent } from "../services/callEventService.js";
+import { EXCEL_IMPORT_MARKER_TAG, IMPORTED_LEAD_MATCH, NON_IMPORTED_LEAD_MATCH } from "../utils/leadFilters.js";
 import { getISTDateString } from "../ai/assistant/dateUtils.js";
 import { getAssignableSalesReps, getLeadAssigneeError, isAssignableSalesRep } from "../services/seatAssignmentService.js";
 
@@ -439,11 +440,11 @@ export const getPaginatedLeads = async (req, res) => {
 
     const applyTabFilter = (q, tab) => {
       if (tab === "OldLeads") {
-        q.isOldLead = true;
+        q.$and = [...(q.$and || []), IMPORTED_LEAD_MATCH];
         q.status = { $regex: new RegExp("^new$", "i") };
       } else {
         if (tab === "New") {
-          q.isOldLead = { $ne: true };
+          Object.assign(q, NON_IMPORTED_LEAD_MATCH);
           q.status = { $regex: new RegExp("^new$", "i") };
         } else if (tab === "TodayFollowup") {
           q.status = { $regex: new RegExp("^follow up$", "i") };
@@ -548,7 +549,7 @@ export const getPaginatedLeads = async (req, res) => {
           OldLeads: [
             {
               $match: {
-                isOldLead: true,
+                ...IMPORTED_LEAD_MATCH,
                 status: { $regex: new RegExp("^new$", "i") },
               },
             },
@@ -557,7 +558,7 @@ export const getPaginatedLeads = async (req, res) => {
           New: [
             {
               $match: {
-                isOldLead: { $ne: true },
+                ...NON_IMPORTED_LEAD_MATCH,
                 status: { $regex: new RegExp("^new$", "i") },
               },
             },
@@ -1956,9 +1957,29 @@ export const importExcelLeads = async (req, res) => {
       });
     }
 
-    const batchTag =
-      req.body.batchTag?.trim() ||
-      `Excel-Import-${new Date().toISOString().slice(0, 10)}`;
+    const batchTag = String(req.body.batchTag || req.body.batchName || "").trim();
+    if (!batchTag) {
+      return res.status(400).json({
+        success: false,
+        message: "Batch name is mandatory for Excel imports.",
+      });
+    }
+
+    const allowedSources = LeadModel.schema?.path("source")?.enumValues || [];
+    const requestedSource = String(req.body.source || "").trim();
+    if (!requestedSource) {
+      return res.status(400).json({
+        success: false,
+        message: "Lead source is mandatory for Excel imports.",
+      });
+    }
+    if (allowedSources.length > 0 && !allowedSources.includes(requestedSource)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid lead source "${requestedSource}". Allowed values: ${allowedSources.join(", ")}`,
+      });
+    }
+
     const skipDuplicates = req.body.skipDuplicates !== false;
     const defaultService = req.body.defaultService || "General Enquiry";
 
@@ -2041,8 +2062,7 @@ export const importExcelLeads = async (req, res) => {
       seenPhonesInFile.add(formattedPhone);
       candidatePhones.push(formattedPhone);
 
-      const allowedSources = LeadModel.schema?.path("source")?.enumValues || [];
-      const leadSource = allowedSources.includes("Excel Import") ? "Excel Import" : "Manual Entry";
+      const leadTags = Array.from(new Set([EXCEL_IMPORT_MARKER_TAG, batchTag]));
 
       validDocs.push({
         name: rawName || `Lead ${formattedPhone.slice(-4)}`,
@@ -2052,13 +2072,13 @@ export const importExcelLeads = async (req, res) => {
         city: rawCity,
         company: rawCompany,
         notes: rawNotes,
-        source: leadSource,
+        source: requestedSource,
         status: "New",
-        isOldLead: true, // Key requirement: added to Old Leads
+        isOldLead: false,
         hasWhatsAppConsent: true,
-        consentSource: "Excel Import",
+        consentSource: requestedSource,
         assignedTo: req.body.assignedTo || "Unassigned",
-        tags: ["Excel Import", batchTag],
+        tags: leadTags,
         joinedAt: new Date(),
         lastActivity: new Date(),
       });
@@ -2170,13 +2190,14 @@ export const importExcelLeads = async (req, res) => {
     if (io && req.organization?._id) {
       io.to(`org_${req.organization._id}`).emit("leads_imported", {
         count: insertedDocs.length,
-        isOldLead: true,
+        batchTag,
+        source: requestedSource,
       });
     }
 
     res.status(200).json({
       success: true,
-      message: `Successfully imported ${insertedDocs.length} leads into Old Leads (${duplicateRows.length} duplicates skipped, ${invalidRows.length} invalid).`,
+      message: `Successfully imported ${insertedDocs.length} leads into Imported / Old Leads (${duplicateRows.length} duplicates skipped, ${invalidRows.length} invalid).`,
       importedCount: insertedDocs.length,
       skippedDuplicates: duplicateRows.length,
       invalidCount: invalidRows.length,
@@ -2909,6 +2930,73 @@ export const handleInboundCall = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: `Failed to process inbound call reassignment: ${error.message}`,
+    });
+  }
+};
+
+/**
+ * @desc    Idempotently migrates legacy isOldLead: true leads to the tag/source-based flow
+ * @route   POST /api/leads/migrate-old-leads
+ * @access  Protected (Manager / Admin)
+ */
+export const migrateLegacyOldLeads = async (req, res) => {
+  if (req.user?.role === "sales person" && !req.user?.isOrgOwner) {
+    return res.status(403).json({
+      success: false,
+      message: "Access forbidden: Only managers and administrators can migrate legacy leads",
+    });
+  }
+
+  try {
+    const { LeadModel } = getModels(req);
+    const legacyLeads = await LeadModel.find({ isOldLead: true }).select("_id tags source");
+
+    if (legacyLeads.length === 0) {
+      return res.status(200).json({
+        success: true,
+        migratedCount: 0,
+        message: "No legacy isOldLead records found to migrate.",
+      });
+    }
+
+    const bulkOps = legacyLeads.map((lead) => {
+      const existingTags = Array.isArray(lead.tags) ? lead.tags.filter(Boolean) : [];
+      const hasCustomBatch = existingTags.some(
+        (t) => t !== EXCEL_IMPORT_MARKER_TAG && t !== "Excel Imports"
+      );
+      const nextTags = Array.from(
+        new Set([
+          EXCEL_IMPORT_MARKER_TAG,
+          ...existingTags,
+          ...(hasCustomBatch ? [] : ["Legacy-Import"]),
+        ])
+      );
+
+      return {
+        updateOne: {
+          filter: { _id: lead._id },
+          update: {
+            $set: {
+              isOldLead: false,
+              tags: nextTags,
+              source: lead.source || EXCEL_IMPORT_MARKER_TAG,
+            },
+          },
+        },
+      };
+    });
+
+    const result = await LeadModel.bulkWrite(bulkOps);
+    return res.status(200).json({
+      success: true,
+      migratedCount: result.modifiedCount || legacyLeads.length,
+      message: `Successfully migrated ${result.modifiedCount || legacyLeads.length} legacy leads to tag-based flow.`,
+    });
+  } catch (error) {
+    console.error("[migrateLegacyOldLeads] Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to migrate legacy leads: ${error.message}`,
     });
   }
 };

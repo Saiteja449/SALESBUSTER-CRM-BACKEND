@@ -11,6 +11,11 @@ import {
 import { getMasterModels } from "../services/tenantManager.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
+import {
+  EXCEL_IMPORT_SOURCES,
+  IMPORTED_LEAD_MATCH,
+  NON_IMPORTED_LEAD_MATCH,
+} from "../utils/leadFilters.js";
 
 /**
  * Normalizes phone string to clean digits only.
@@ -574,14 +579,14 @@ export const getAudienceBatches = async (req, res) => {
     const batches = await Lead.aggregate([
       {
         $match: {
-          isOldLead: true,
+          ...IMPORTED_LEAD_MATCH,
           tags: { $exists: true, $ne: [] },
         },
       },
       { $unwind: "$tags" },
       {
         $match: {
-          tags: { $nin: ["Excel Import", "", null] },
+          tags: { $nin: [...EXCEL_IMPORT_SOURCES, "", null] },
         },
       },
       {
@@ -602,13 +607,16 @@ export const getAudienceBatches = async (req, res) => {
       { $sort: { lastImported: -1, count: -1 } },
     ]);
 
-    const totalOldLeadsCount = await Lead.countDocuments({ isOldLead: true });
+    const totalOldLeadsCount = await Lead.countDocuments(IMPORTED_LEAD_MATCH);
+    const rawSources = await Lead.distinct("source");
+    const availableSources = (rawSources || []).filter(Boolean).sort();
 
     res.status(200).json({
       success: true,
       data: {
         totalOldLeadsCount,
         batches,
+        availableSources,
       },
     });
   } catch (error) {
@@ -640,10 +648,18 @@ export const buildLeadAudienceQuery = (criteria = {}) => {
     return query;
   }
 
+  if (criteria.leadType === "none") {
+    return { _id: { $in: [] } };
+  }
+
   if (criteria.leadType === "old_leads_only") {
-    query.isOldLead = true;
+    query.$and = [...(query.$and || []), IMPORTED_LEAD_MATCH];
   } else if (criteria.leadType === "new_leads_only") {
-    query.isOldLead = { $ne: true };
+    query.$and = [...(query.$and || []), NON_IMPORTED_LEAD_MATCH];
+  }
+
+  if (Array.isArray(criteria.sources) && criteria.sources.length > 0) {
+    query.source = { $in: criteria.sources };
   }
 
   if (Array.isArray(criteria.leadStatus) && criteria.leadStatus.length > 0) {

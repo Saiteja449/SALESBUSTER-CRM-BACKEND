@@ -67,6 +67,7 @@ const leadSchema = new mongoose.Schema(
         "Manual Entry",
         "Mobile App",
         "Excel Import",
+        "Excel Imports",
         // "Target Intelligence",
       ],
       default: "Manual Entry",
@@ -376,6 +377,8 @@ leadSchema.index({ assignedTo: 1, createdAt: -1, _id: -1 });
 leadSchema.index({ createdAt: -1, _id: -1 });
 leadSchema.index({ status: 1 });
 leadSchema.index({ status: 1, isOldLead: 1, joinedAt: 1, createdAt: 1 });
+leadSchema.index({ tags: 1 });
+leadSchema.index({ status: 1, source: 1, createdAt: -1 });
 leadSchema.index({ service: 1 });
 leadSchema.index({ source: 1 });
 leadSchema.index({ phoneNormalized: 1, source: 1 });

@@ -16,6 +16,7 @@ import {
   importExcelLeads,
   handleMissedCall,
   handleInboundCall,
+  migrateLegacyOldLeads,
 } from "../controllers/leadController.js";
 import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
 import { validateRequest } from "../middleware/validateRequest.js";
@@ -147,8 +148,9 @@ const handleExcelUpload = (req, res, next) => {
   });
 };
 
-// 1. Bulk import (Protected)
+// 1. Bulk import & legacy migration (Protected)
 router.post("/import-excel", protect, requireCrmAccount, enforceTrialLimits("leads"), handleExcelUpload, importExcelLeads);
+router.post("/migrate-old-leads", protect, requireCrmAccount, migrateLegacyOldLeads);
 
 // 2. Leads listing & creation (Protected)
 router

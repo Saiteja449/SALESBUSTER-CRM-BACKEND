@@ -13,6 +13,7 @@ import {
   getConversationMessages,
   summarizeWhatsAppConversation,
 } from "./whatsappAnalyticsService.js";
+import { IMPORTED_LEAD_MATCH, NON_IMPORTED_LEAD_MATCH } from "../../../utils/leadFilters.js";
 import { formatDuration, getISTDateBoundaries } from "../dateUtils.js";
 import { buildOwnerDirectory } from "./ownerResolver.js";
 
@@ -90,11 +91,11 @@ export const getCRMOverview = async ({
               { $sort: { count: -1 } },
             ],
             oldTab: [
-              { $match: { isOldLead: true, status: { $regex: /^new$/i } } },
+              { $match: { ...IMPORTED_LEAD_MATCH, status: { $regex: /^new$/i } } },
               { $count: "count" },
             ],
             newTab: [
-              { $match: { isOldLead: { $ne: true }, status: { $regex: /^new$/i } } },
+              { $match: { ...NON_IMPORTED_LEAD_MATCH, status: { $regex: /^new$/i } } },
               { $count: "count" },
             ],
             totals: [

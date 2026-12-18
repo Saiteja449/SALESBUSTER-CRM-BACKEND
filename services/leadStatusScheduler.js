@@ -1,4 +1,5 @@
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
+import { NON_IMPORTED_LEAD_MATCH } from "../utils/leadFilters.js";
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 let schedulerInterval = null;
@@ -15,7 +16,7 @@ export const expireNewLeadsToNotAttendedForTenant = async (LeadModel, now = new 
   const result = await LeadModel.updateMany(
     {
       status: { $regex: /^new$/i },
-      isOldLead: { $ne: true },
+      ...NON_IMPORTED_LEAD_MATCH,
       $or: [
         { joinedAt: { $ne: null, $lte: cutoff } },
         { joinedAt: null, createdAt: { $lte: cutoff } },

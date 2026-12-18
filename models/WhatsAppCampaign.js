@@ -59,6 +59,15 @@ const audienceCriteriaSubSchema = new mongoose.Schema(
         type: String,
       },
     ],
+    sources: [
+      {
+        type: String,
+      },
+    ],
+    leadType: {
+      type: String,
+      default: "all",
+    },
     dateRange: {
       start: { type: Date, default: null },
       end: { type: Date, default: null },
