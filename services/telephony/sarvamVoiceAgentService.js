@@ -266,10 +266,19 @@ export async function triggerSarvamOutboundCall({
   }
 
   if (!res.ok) {
+    console.error("[SarvamOutbound] API error:", res.status, data);
     throw new Error(
       data?.message || data?.detail || data?.error || `Sarvam outbound API error (${res.status})`
     );
   }
+
+  console.log("[SarvamOutbound] Queued:", {
+    appId: resolvedAppId,
+    appVersion: resolvedAppVersion,
+    targetPhone,
+    webhookUrl,
+    response: data,
+  });
 
   const attemptId = String(
     data?.attempt_id || data?.id || data?.call_id || `sarvam_${Date.now()}`
@@ -297,7 +306,10 @@ export async function triggerSarvamOutboundCall({
           callStatus: "not-connected",
           calledAt: new Date(),
           source: "SarvamVoiceAgent",
-          metadata: { sarvamStatus: "queued" },
+          metadata: {
+            sarvamStatus: data?.status || "queued",
+            sarvamOutboundResponse: data,
+          },
         },
       },
       { upsert: true, returnDocument: "after" }
