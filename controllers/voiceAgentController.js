@@ -47,10 +47,40 @@ function mapLeadSource(rawSource = "") {
   return "Call";
 }
 
-function getTodayISTDate() {
-  const now = new Date();
+function getTodayISTDate(offsetDays = 0) {
+  const now = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
   const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
   return ist.toISOString().slice(0, 10);
+}
+
+function normalizeVoiceDate(rawDate = "") {
+  const raw = String(rawDate || "").trim();
+  if (!raw || /^today$/i.test(raw)) return getTodayISTDate(0);
+  if (/^tomorrow$/i.test(raw)) return getTodayISTDate(1);
+  const isoPrefix = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoPrefix) return isoPrefix[1];
+  const dmy = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return raw;
+}
+
+function normalizeVoiceTime(rawTime = "") {
+  const raw = String(rawTime || "").trim();
+  if (!raw) return "";
+  const ampm = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (ampm) {
+    let hour = Number(ampm[1]);
+    const min = ampm[2];
+    const meridiem = ampm[3].toUpperCase();
+    if (meridiem === "PM" && hour < 12) hour += 12;
+    if (meridiem === "AM" && hour === 12) hour = 0;
+    return `${String(hour).padStart(2, "0")}:${min}`;
+  }
+  const h24 = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24) {
+    return `${String(Number(h24[1])).padStart(2, "0")}:${h24[2]}`;
+  }
+  return raw;
 }
 
 function parseDateAndTime(datetimeStr = "") {
@@ -322,10 +352,11 @@ export const updateLead = async (req, res) => {
   }
 };
 
-// 4. check_demo_availability -> GET /api/voice/demo/availability
+// 4. check_demo_availability -> GET/POST /api/voice/demo/availability
 export const checkDemoAvailability = async (req, res) => {
   try {
-    const date = String(req.query?.date || getTodayISTDate()).trim();
+    const rawDate = req.query?.date ?? req.body?.date ?? "";
+    const date = normalizeVoiceDate(rawDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return res.status(400).json({
         success: false,
@@ -362,8 +393,21 @@ const bookDemoSchema = z.object({
 
 export const bookDemo = async (req, res) => {
   try {
-    const parsed = bookDemoSchema.safeParse(req.body || {});
+    const raw = req.body || {};
+    const normalizedInput = {
+      leadId: raw.leadId,
+      customerName: raw.customerName ?? raw.name ?? "",
+      customerPhone: raw.customerPhone ?? raw.phone ?? "",
+      company: raw.company ?? raw.companyName ?? "",
+      email: raw.email ?? "",
+      date: normalizeVoiceDate(raw.date ?? raw.datetime ?? ""),
+      time: normalizeVoiceTime(raw.time ?? (String(raw.datetime || "").match(/T(\d{2}:\d{2})/)?.[1] || "")),
+      notes: raw.notes ?? "",
+    };
+
+    const parsed = bookDemoSchema.safeParse(normalizedInput);
     if (!parsed.success) {
+      console.warn("[VoiceDemoBook] Validation failed:", normalizedInput, parsed.error.issues);
       return res.status(400).json({
         success: false,
         confirmed: false,

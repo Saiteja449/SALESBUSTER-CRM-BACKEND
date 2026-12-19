@@ -26,6 +26,7 @@ router.get("/contacts/lookup", findContact);
 router.post("/leads", createLead);
 router.patch("/leads/:id", updateLead);
 router.get("/demo/availability", checkDemoAvailability);
+router.post("/demo/availability", checkDemoAvailability);
 router.post("/demo/book", bookDemo);
 router.post("/callbacks", scheduleCallback);
 router.post("/whatsapp/send", sendWhatsapp);

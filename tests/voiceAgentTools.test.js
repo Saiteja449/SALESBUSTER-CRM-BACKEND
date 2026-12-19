@@ -256,6 +256,21 @@ test("checkDemoAvailability and bookDemo prevent double-booking", async () => {
   assert.equal(doubleBookRes.statusCode, 409);
   assert.equal(doubleBookRes.data.confirmed, false);
   assert.ok(!doubleBookRes.data.availableSlots.includes("11:00"));
+
+  // Also accepts `phone` / `name` aliases, DD-MM-YYYY date, and 12-hour AM/PM time
+  const aliasBookRes = createMockRes();
+  await bookDemo(
+    {
+      organizationId: ORG_ID,
+      tenantModels: models,
+      body: { name: "Arjun", phone: "9777766666", date: "21-12-2026", time: "2:30 PM" },
+    },
+    aliasBookRes
+  );
+  assert.equal(aliasBookRes.statusCode, 201);
+  assert.equal(aliasBookRes.data.confirmed, true);
+  assert.equal(aliasBookRes.data.date, "2026-12-21");
+  assert.equal(aliasBookRes.data.time, "14:30");
 });
 
 test("sendWhatsapp enforces explicit consent and DNC opt-out", async () => {
