@@ -26,6 +26,32 @@ function mapSarvamOutcome(outcome = "") {
   return "missed";
 }
 
+function formatVariableValue(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map(formatVariableValue).filter(Boolean).join(", ");
+  }
+  if (typeof val === "object") {
+    return Object.entries(val)
+      .filter(([, v]) => v !== null && v !== undefined && v !== "")
+      .map(([k, v]) => `${k}: ${formatVariableValue(v)}`)
+      .join(", ");
+  }
+  return String(val);
+}
+
+function formatVariablesSummary(rawVars) {
+  if (!rawVars || typeof rawVars !== "object") return "";
+  return Object.entries(rawVars)
+    .filter(([, v]) => v !== null && v !== undefined && v !== "")
+    .map(([k, v]) => `${k}: ${formatVariableValue(v)}`)
+    .filter((s) => !s.endsWith(": "))
+    .join(" | ");
+}
+
 function formatSarvamTranscript(transcript) {
   if (!transcript) return "";
   if (typeof transcript === "string") return transcript;
@@ -362,12 +388,7 @@ export async function handleSarvamWebhook(payload = {}) {
   const callStatus = mapSarvamOutcome(payload?.outcome || payload?.status);
   const durationSeconds = Math.round(Number(payload?.duration_seconds || payload?.duration || 0) || 0);
   const transcriptText = formatSarvamTranscript(payload?.transcript);
-  const variablesSummary =
-    payload?.variables && typeof payload.variables === "object"
-      ? Object.entries(payload.variables)
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(" | ")
-      : "";
+  const variablesSummary = formatVariablesSummary(payload?.agent_variables || payload?.variables);
 
   const customerPhone =
     payload?.user_config?.user_phone_number ||
@@ -633,14 +654,7 @@ export async function syncSarvamInteractions({
     }
 
     const durationSeconds = Math.round(Number(item?.duration_in_seconds || item?.duration || 0) || 0);
-    const rawVars = item?.agent_variables || item?.variables;
-    const variablesSummary =
-      rawVars && typeof rawVars === "object"
-        ? Object.entries(rawVars)
-            .filter(([, v]) => v !== null && v !== undefined && v !== "")
-            .map(([k, v]) => `${k}: ${v}`)
-            .join(" | ")
-        : "";
+    const variablesSummary = formatVariablesSummary(item?.agent_variables || item?.variables);
     const customerPhone = String(
       item?.user_contact ||
         item?.user_phone_number ||
@@ -930,14 +944,9 @@ export async function fetchSarvamTranscript({ organizationId, tenantModels, inte
       tData?.data;
   const transcript = formatSarvamTranscript(rawTurns);
 
-  const rawVars = matchedItem?.agent_variables || matchedItem?.variables || tData?.agent_variables || tData?.variables;
-  const variablesSummary =
-    rawVars && typeof rawVars === "object"
-      ? Object.entries(rawVars)
-          .filter(([, v]) => v !== null && v !== undefined && v !== "")
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(" | ")
-      : "";
+  const variablesSummary = formatVariablesSummary(
+    matchedItem?.agent_variables || matchedItem?.variables || tData?.agent_variables || tData?.variables
+  );
   const aiSummary =
     tData?.summary ||
     tData?.ai_summary ||
