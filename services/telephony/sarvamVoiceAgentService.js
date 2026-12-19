@@ -360,7 +360,7 @@ export async function handleSarvamWebhook(payload = {}) {
   const { CallRecord, Lead } = tenantModels;
 
   const callStatus = mapSarvamOutcome(payload?.outcome || payload?.status);
-  const durationSeconds = Number(payload?.duration_seconds || payload?.duration || 0) || 0;
+  const durationSeconds = Math.round(Number(payload?.duration_seconds || payload?.duration || 0) || 0);
   const transcriptText = formatSarvamTranscript(payload?.transcript);
   const variablesSummary =
     payload?.variables && typeof payload.variables === "object"
@@ -607,7 +607,24 @@ export async function syncSarvamInteractions({
         });
         if (tRes.ok) {
           const tData = await tRes.json().catch(() => ({}));
-          transcriptText = formatSarvamTranscript(tData?.messages || tData?.transcript);
+          const rawTurns = Array.isArray(tData)
+            ? tData
+            : tData?.messages ||
+              tData?.transcript ||
+              tData?.turns ||
+              tData?.conversation ||
+              tData?.data?.messages ||
+              tData?.data?.transcript ||
+              tData?.data;
+          transcriptText = formatSarvamTranscript(rawTurns);
+          if (!transcriptText) {
+            console.log("[SarvamSync] Empty transcript payload:", {
+              interactionId,
+              keys: tData && typeof tData === "object" ? Object.keys(tData) : typeof tData,
+            });
+          }
+        } else {
+          console.warn("[SarvamSync] Transcript HTTP error:", interactionId, tRes.status);
         }
       } catch {
         // Ignore transcript fetch error for individual item
@@ -721,6 +738,7 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
   });
 
   if (!res.ok) {
+    console.warn("[SarvamRecording] Fetch failed:", { url, status: res.status });
     throw new Error(`Sarvam recording not available (${res.status})`);
   }
 
