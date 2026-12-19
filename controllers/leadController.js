@@ -1950,10 +1950,10 @@ export const importExcelLeads = async (req, res) => {
       }
     }
 
-    if (rows.length > 500) {
+    if (rows.length > 1000) {
       return res.status(400).json({
         success: false,
-        message: `Maximum batch limit exceeded: Only up to 500 leads can be imported at once (found ${rows.length} rows). Please split your file and try again.`,
+        message: `Maximum batch limit exceeded: Only up to 1000 leads can be imported at once (found ${rows.length} rows). Please split your file and try again.`,
       });
     }
 
@@ -2219,6 +2219,109 @@ export const importExcelLeads = async (req, res) => {
         // Ignored
       }
     }
+  }
+};
+
+/**
+ * @desc    Bulk assign multiple leads to a sales representative (sales manager only)
+ * @route   PATCH /api/leads/bulk-assign
+ * @access  Protected / Sales Manager only
+ */
+export const bulkAssignLeads = async (req, res) => {
+  const normalizedRole = String(req.user?.role || "").trim().toLowerCase();
+  if (normalizedRole !== "sales manager") {
+    return res.status(403).json({
+      success: false,
+      message: "Access forbidden: Only sales managers can bulk assign leads",
+    });
+  }
+
+  try {
+    const { LeadModel, UserModel } = getModels(req);
+    const { leadIds, assignedTo } = req.body || {};
+
+    if (!Array.isArray(leadIds) || leadIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one lead to assign.",
+      });
+    }
+
+    if (leadIds.length > 1000) {
+      return res.status(400).json({
+        success: false,
+        message: "You can bulk assign up to 1000 leads at a time.",
+      });
+    }
+
+    const validIds = Array.from(
+      new Set(
+        leadIds
+          .map((id) => String(id || "").trim())
+          .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      )
+    );
+
+    if (validIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No valid lead IDs provided.",
+      });
+    }
+
+    const targetAssignee = String(assignedTo || "").trim();
+    if (!targetAssignee) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a sales representative to assign the leads to.",
+      });
+    }
+
+    if (targetAssignee !== "Unassigned") {
+      const assignmentError = await getLeadAssigneeError(
+        UserModel,
+        req.organization,
+        targetAssignee
+      );
+      if (assignmentError) {
+        return res.status(400).json({
+          success: false,
+          message: assignmentError,
+        });
+      }
+    }
+
+    const result = await LeadModel.updateMany(
+      { _id: { $in: validIds } },
+      { $set: { assignedTo: targetAssignee, lastActivity: new Date() } }
+    );
+
+    const io = getIO();
+    const orgId = req.organization?._id || req.user?.organizationId;
+    if (io && orgId) {
+      io.to(`org_${orgId}`).emit("leads_bulk_assigned", {
+        leadIds: validIds,
+        assignedTo: targetAssignee,
+        count: result.modifiedCount ?? result.nModified ?? 0,
+      });
+    }
+
+    const modifiedCount = result.modifiedCount ?? result.nModified ?? 0;
+    const matchedCount = result.matchedCount ?? result.n ?? 0;
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully assigned ${modifiedCount} lead${modifiedCount === 1 ? "" : "s"}.`,
+      modifiedCount,
+      matchedCount,
+      assignedTo: targetAssignee,
+    });
+  } catch (error) {
+    console.error("[LeadController] Error bulk assigning leads:", error);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to bulk assign leads: ${error.message}`,
+    });
   }
 };
 

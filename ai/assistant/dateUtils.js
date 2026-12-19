@@ -120,15 +120,23 @@ export const getISTDateBoundaries = () => {
 export const resolveDateRange = (period = "today", customStart = null, customEnd = null) => {
   const boundaries = getISTDateBoundaries();
 
-  if (period === "custom" && customStart) {
-    const sStr = customStart.includes("T") ? customStart.split("T")[0] : customStart;
-    const eStr = customEnd ? (customEnd.includes("T") ? customEnd.split("T")[0] : customEnd) : sStr;
+  if (customStart || (period === "custom" && (customStart || customEnd))) {
+    const rawStart = customStart || customEnd;
+    const rawEnd = customEnd || customStart;
+    let sStr = String(rawStart).includes("T") ? String(rawStart).split("T")[0] : String(rawStart).trim();
+    let eStr = String(rawEnd).includes("T") ? String(rawEnd).split("T")[0] : String(rawEnd).trim();
+    if (sStr > eStr) {
+      const tmp = sStr;
+      sStr = eStr;
+      eStr = tmp;
+    }
+    const label = sStr === eStr ? `Date (${sStr})` : `Custom Range (${sStr} to ${eStr})`;
     return {
       start: new Date(`${sStr}T00:00:00+05:30`),
       end: new Date(`${eStr}T23:59:59.999+05:30`),
       startStr: sStr,
       endStr: eStr,
-      label: `Custom Range (${sStr} to ${eStr})`,
+      label,
       isAllTime: false,
     };
   }
@@ -139,6 +147,7 @@ export const resolveDateRange = (period = "today", customStart = null, customEnd
   // Comprehensive lookup dictionary mapping all representations
   const periodMap = {
     today: boundaries.today,
+    daily: boundaries.today,
     yesterday: boundaries.yesterday,
 
     // Mornings / Times of day
@@ -153,8 +162,10 @@ export const resolveDateRange = (period = "today", customStart = null, customEnd
     // Weeks
     this_week: boundaries.thisWeek,
     thisweek: boundaries.thisWeek,
+    weekly: boundaries.thisWeek,
     last_week: boundaries.lastWeek,
     lastweek: boundaries.lastWeek,
+    past_week: boundaries.lastWeek,
 
     // Rolling days
     last_7_days: boundaries.last7Days,
@@ -165,8 +176,10 @@ export const resolveDateRange = (period = "today", customStart = null, customEnd
     // Months
     this_month: boundaries.thisMonth,
     thismonth: boundaries.thisMonth,
+    monthly: boundaries.thisMonth,
     last_month: boundaries.lastMonth,
     lastmonth: boundaries.lastMonth,
+    past_month: boundaries.lastMonth,
 
     // All Time / Overall / Complete
     all_time: boundaries.allTime,

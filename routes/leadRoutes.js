@@ -14,6 +14,7 @@ import {
   analyzeRecording,
   uploadRecordingForLead,
   importExcelLeads,
+  bulkAssignLeads,
   handleMissedCall,
   handleInboundCall,
   migrateLegacyOldLeads,
@@ -148,8 +149,9 @@ const handleExcelUpload = (req, res, next) => {
   });
 };
 
-// 1. Bulk import & legacy migration (Protected)
+// 1. Bulk import, bulk assign & legacy migration (Protected)
 router.post("/import-excel", protect, requireCrmAccount, enforceTrialLimits("leads"), handleExcelUpload, importExcelLeads);
+router.patch("/bulk-assign", protect, requireCrmAccount, bulkAssignLeads);
 router.post("/migrate-old-leads", protect, requireCrmAccount, migrateLegacyOldLeads);
 
 // 2. Leads listing & creation (Protected)

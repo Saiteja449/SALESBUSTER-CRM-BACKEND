@@ -48,6 +48,10 @@ export const errorHandler = (err, req, res, next) => {
     statusCode = 413;
     code = "FILE_TOO_LARGE";
     message = "Uploaded file exceeds maximum allowed size limit.";
+  } else if (err.type === "entity.too.large" || err.status === 413) {
+    statusCode = 413;
+    code = "PAYLOAD_TOO_LARGE";
+    message = "Request payload is too large. Please split the import into smaller batches.";
   }
 
   // 6. Logging

@@ -131,6 +131,128 @@ export const buildReportHtmlEmail = ({
 </html>`;
 };
 
+export const executeConfirmEmailReport = async ({ draftId, confirmed, socket = null }) => {
+  let claimedDraftId = null;
+  try {
+    pruneExpiredDrafts();
+
+    // If draftId not provided, pick latest pending draft
+    let draft = null;
+    if (draftId && pendingEmailDrafts.has(draftId)) {
+      draft = pendingEmailDrafts.get(draftId);
+    } else if (pendingEmailDrafts.size > 0) {
+      draft = Array.from(pendingEmailDrafts.values()).pop();
+    }
+
+    if (!draft) {
+      if (!confirmed) {
+        if (socket) {
+          socket.emit("email_report_cancelled", {
+            draftId: draftId || null,
+            message: "Report email draft was already discarded or expired.",
+          });
+        }
+        return {
+          status: "cancelled",
+          success: true,
+          message: "The report email draft has been discarded.",
+        };
+      }
+      return {
+        status: "error",
+        success: false,
+        message: "No active report email draft found awaiting confirmation. Please ask to compose a new report.",
+      };
+    }
+
+    const effectiveDraftId = draft.draftId;
+    if (processingEmailDraftIds.has(effectiveDraftId)) {
+      return {
+        status: "error",
+        success: false,
+        message: "This report email is already being processed. Please wait for the result.",
+      };
+    }
+    processingEmailDraftIds.add(effectiveDraftId);
+    claimedDraftId = effectiveDraftId;
+
+    // If user cancelled
+    if (!confirmed) {
+      pendingEmailDrafts.delete(effectiveDraftId);
+      if (socket) {
+        socket.emit("email_report_cancelled", {
+          draftId: effectiveDraftId,
+          message: "Report email dispatch was cancelled.",
+        });
+      }
+      return {
+        status: "cancelled",
+        success: true,
+        message: "Understood. The report email has been cancelled and was not sent.",
+      };
+    }
+
+    // User confirmed -> Dispatch emails
+    console.log(`[EmailReportTool] Dispatching ${draft.compiledDrafts.length} report email(s)...`);
+
+    const sendResults = [];
+    for (const item of draft.compiledDrafts) {
+      if (!item.email) {
+        sendResults.push({ rep: item.name, success: false, reason: "No email address" });
+        continue;
+      }
+
+      const sent = await sendEmail({
+        email: item.email,
+        subject: item.subject,
+        message: `Sales Performance Report for ${item.name} (${draft.periodLabel}). Total Leads: ${item.stats?.totalLeads || 0}, Converted: ${item.stats?.convertedLeads || 0}`,
+        htmlMessage: item.htmlMessage,
+      });
+
+      sendResults.push({ rep: item.name, email: item.email, success: sent });
+    }
+
+    pendingEmailDrafts.delete(effectiveDraftId);
+
+    const allSucceeded = sendResults.every((r) => r.success);
+    const successCount = sendResults.filter((r) => r.success).length;
+
+    if (socket) {
+      socket.emit("email_report_sent", {
+        draftId: effectiveDraftId,
+        success: allSucceeded,
+        sentCount: successCount,
+        totalCount: sendResults.length,
+        details: sendResults,
+      });
+    }
+
+    return {
+      status: allSucceeded ? "sent" : successCount > 0 ? "partial" : "error",
+      success: allSucceeded,
+      sentCount: successCount,
+      totalCount: sendResults.length,
+      recipients: sendResults.map((r) => `${r.rep} (${r.email})`),
+      message: allSucceeded
+        ? successCount === 1
+          ? `The report email has been successfully sent to ${sendResults[0].rep} at ${sendResults[0].email}.`
+          : `Successfully sent report emails to ${successCount} sales team member(s).`
+        : successCount > 0
+          ? `The report was sent to ${successCount} of ${sendResults.length} recipients. Some deliveries failed.`
+          : "The report email could not be delivered to any recipient.",
+    };
+  } catch (err) {
+    console.error("[EmailReportTool] Error confirming and sending report email:", err);
+    return {
+      status: "error",
+      success: false,
+      error: `Failed to deliver email: ${err.message}`,
+    };
+  } finally {
+    if (claimedDraftId) processingEmailDraftIds.delete(claimedDraftId);
+  }
+};
+
 /**
  * Creates the two tools required for the Voice Agent email report workflow:
  * 1. compose_salesperson_report_email (Draft creation & HITL confirmation prompt)
@@ -161,7 +283,8 @@ export const createEmailReportTools = ({ tenantModels, organization, user, socke
           });
         }
 
-        const range = resolveDateRange(period, customStart, customEnd);
+        const normalizedPeriod = customStart ? "custom" : period;
+        const range = resolveDateRange(normalizedPeriod, customStart, customEnd);
         const { start, end, label, startStr, endStr } = range;
         const orgName = organization?.name || "Our Organization";
 
@@ -298,15 +421,26 @@ export const createEmailReportTools = ({ tenantModels, organization, user, socke
             talkTime: formatDuration(talkSec),
           };
 
-          const subject = `[SalesBuster] Performance Report - ${uname} (${label})`;
+          const periodKey = String(normalizedPeriod || "today").toLowerCase().replace(/[\s\-]/g, "_");
+          const periodDescriptor = periodKey.includes("week") || periodKey === "last_7_days"
+            ? "Weekly"
+            : periodKey.includes("month") || periodKey === "last_30_days"
+              ? "Monthly"
+              : periodKey === "custom"
+                ? "Custom Date"
+                : periodKey === "all_time"
+                  ? "All-Time"
+                  : "Daily";
+
+          const subject = `[SalesBuster] ${periodDescriptor} Performance Report - ${uname} (${label})`;
           const htmlMessage = buildReportHtmlEmail({
             organizationName: orgName,
             recipientName: uname,
             periodLabel: label,
             stats: statsObj,
             reportType: isAll
-              ? "Team Sales Performance Report"
-              : "Sales Representative Performance Report",
+              ? `${periodDescriptor} Team Sales Performance Report`
+              : `${periodDescriptor} Sales Performance Report`,
           });
 
           return {
@@ -383,20 +517,10 @@ export const createEmailReportTools = ({ tenantModels, organization, user, socke
         "Composes a comprehensive daily, weekly, monthly, or custom date range sales performance report email for one or all sales representatives, and stages it for mandatory user confirmation before sending.",
       schema: z.object({
         period: z
-          .enum([
-            "today",
-            "yesterday",
-            "this_week",
-            "last_week",
-            "this_month",
-            "last_month",
-            "last_7_days",
-            "last_30_days",
-            "custom",
-            "all_time",
-          ])
+          .string()
+          .optional()
           .default("today")
-          .describe("Time period for the report (e.g. today for daily, this_week for weekly, this_month for monthly, or custom)"),
+          .describe("Time period for the report: 'today'/'daily', 'yesterday', 'this_week'/'weekly', 'last_week', 'this_month'/'monthly', 'last_month', 'last_7_days', 'last_30_days', 'custom' (for specific or random dates), or 'all_time'."),
         salespersonNameOrId: z
           .string()
           .optional()
@@ -408,123 +532,14 @@ export const createEmailReportTools = ({ tenantModels, organization, user, socke
         customStart: z
           .string()
           .optional()
-          .describe("YYYY-MM-DD custom start date when period is 'custom'"),
+          .describe("YYYY-MM-DD start date (or single random date if customEnd is omitted) when requesting custom/specific dates"),
         customEnd: z
           .string()
           .optional()
-          .describe("YYYY-MM-DD custom end date when period is 'custom'"),
+          .describe("YYYY-MM-DD end date for a custom date range (defaults to customStart for a single date)"),
       }),
     }
   );
-
- const executeConfirmEmailReport = async ({ draftId, confirmed, socket = null }) => {
-  let claimedDraftId = null;
-  try {
-    pruneExpiredDrafts();
-
-    // If draftId not provided, pick latest pending draft
-    let draft = null;
-    if (draftId && pendingEmailDrafts.has(draftId)) {
-      draft = pendingEmailDrafts.get(draftId);
-    } else if (pendingEmailDrafts.size > 0) {
-      draft = Array.from(pendingEmailDrafts.values()).pop();
-    }
-
-    if (!draft) {
-      return {
-        status: "error",
-        success: false,
-        message: "No active report email draft found awaiting confirmation. Please ask to compose a new report.",
-      };
-    }
-
-    const effectiveDraftId = draft.draftId;
-    if (processingEmailDraftIds.has(effectiveDraftId)) {
-      return {
-        status: "error",
-        success: false,
-        message: "This report email is already being processed. Please wait for the result.",
-      };
-    }
-    processingEmailDraftIds.add(effectiveDraftId);
-    claimedDraftId = effectiveDraftId;
-
-    // If user cancelled
-    if (!confirmed) {
-      pendingEmailDrafts.delete(effectiveDraftId);
-      if (socket) {
-        socket.emit("email_report_cancelled", {
-          draftId: effectiveDraftId,
-          message: "Report email dispatch was cancelled.",
-        });
-      }
-      return {
-        status: "cancelled",
-        success: true,
-        message: "Understood. The report email has been cancelled and was not sent.",
-      };
-    }
-
-    // User confirmed -> Dispatch emails
-    console.log(`[EmailReportTool] Dispatching ${draft.compiledDrafts.length} report email(s)...`);
-
-    const sendResults = [];
-    for (const item of draft.compiledDrafts) {
-      if (!item.email) {
-        sendResults.push({ rep: item.name, success: false, reason: "No email address" });
-        continue;
-      }
-
-      const sent = await sendEmail({
-        email: item.email,
-        subject: item.subject,
-        message: `Sales Performance Report for ${item.name} (${draft.periodLabel}). Total Leads: ${item.stats?.totalLeads || 0}, Converted: ${item.stats?.convertedLeads || 0}`,
-        htmlMessage: item.htmlMessage,
-      });
-
-      sendResults.push({ rep: item.name, email: item.email, success: sent });
-    }
-
-    pendingEmailDrafts.delete(effectiveDraftId);
-
-    const allSucceeded = sendResults.every((r) => r.success);
-    const successCount = sendResults.filter((r) => r.success).length;
-
-    if (socket) {
-      socket.emit("email_report_sent", {
-        draftId: effectiveDraftId,
-        success: allSucceeded,
-        sentCount: successCount,
-        totalCount: sendResults.length,
-        details: sendResults,
-      });
-    }
-
-    return {
-      status: allSucceeded ? "sent" : successCount > 0 ? "partial" : "error",
-      success: allSucceeded,
-      sentCount: successCount,
-      totalCount: sendResults.length,
-      recipients: sendResults.map((r) => `${r.rep} (${r.email})`),
-      message: allSucceeded
-        ? successCount === 1
-          ? `The report email has been successfully sent to ${sendResults[0].rep} at ${sendResults[0].email}.`
-          : `Successfully sent report emails to ${successCount} sales team member(s).`
-        : successCount > 0
-          ? `The report was sent to ${successCount} of ${sendResults.length} recipients. Some deliveries failed.`
-          : "The report email could not be delivered to any recipient.",
-    };
-  } catch (err) {
-    console.error("[EmailReportTool] Error confirming and sending report email:", err);
-    return {
-      status: "error",
-      success: false,
-      error: `Failed to deliver email: ${err.message}`,
-    };
-  } finally {
-    if (claimedDraftId) processingEmailDraftIds.delete(claimedDraftId);
-  }
-};
 
   const confirmTool = tool(
     async ({ draftId, confirmed }) => {

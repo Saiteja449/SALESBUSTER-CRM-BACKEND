@@ -182,7 +182,7 @@ export const CRM_LIVE_FUNCTION_DECLARATIONS = [
       properties: {
         period: {
           type: "STRING",
-          description: "Report period: 'today' (daily), 'yesterday', 'this_week' (weekly), 'this_month' (monthly), 'last_month', 'last_7_days', 'last_30_days', 'custom', or 'all_time'",
+          description: "Report period: 'today'/'daily', 'yesterday', 'this_week'/'weekly', 'last_week', 'this_month'/'monthly', 'last_month', 'last_7_days', 'last_30_days', 'custom' (for specific or random dates), or 'all_time'",
         },
         salespersonNameOrId: {
           type: "STRING",
@@ -194,11 +194,11 @@ export const CRM_LIVE_FUNCTION_DECLARATIONS = [
         },
         customStart: {
           type: "STRING",
-          description: "YYYY-MM-DD custom start date when period is 'custom'",
+          description: "YYYY-MM-DD start date (or single random date when customEnd is omitted) for custom/specific dates",
         },
         customEnd: {
           type: "STRING",
-          description: "YYYY-MM-DD custom end date when period is 'custom'",
+          description: "YYYY-MM-DD end date for custom date ranges (defaults to customStart for a single date)",
         },
       },
       required: ["period"],
