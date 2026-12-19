@@ -14,6 +14,8 @@ import {
   saveCallSummary,
   sarvamOnStartHook,
   sarvamOnEndHook,
+  searchKnowledgeBase,
+  checkFeatureAvailability,
 } from "../controllers/voiceAgentController.js";
 
 const router = express.Router();
@@ -36,5 +38,9 @@ router.post("/call-summary", saveCallSummary);
 router.get("/hooks/on-start", sarvamOnStartHook);
 router.post("/hooks/on-start", sarvamOnStartHook);
 router.post("/hooks/on-end", sarvamOnEndHook);
+router.get("/knowledge-base/search", searchKnowledgeBase);
+router.post("/knowledge-base/search", searchKnowledgeBase);
+router.get("/features/check", checkFeatureAvailability);
+router.post("/features/check", checkFeatureAvailability);
 
 export default router;

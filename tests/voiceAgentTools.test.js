@@ -15,6 +15,8 @@ import {
   saveCallSummary,
   sarvamOnStartHook,
   sarvamOnEndHook,
+  searchKnowledgeBase,
+  checkFeatureAvailability,
 } from "../controllers/voiceAgentController.js";
 import { voiceAuthMiddleware } from "../middleware/voiceAuthMiddleware.js";
 import {
@@ -223,17 +225,24 @@ test("createLead prevents duplicate leads across phone formats", async () => {
 test("checkDemoAvailability and bookDemo prevent double-booking", async () => {
   const { models } = createInMemoryTenantModels();
 
-  const availReq = { tenantModels: models, query: { date: "2026-12-20" } };
+  // 2026-12-21 is a Monday (2026-12-20 is Sunday, closed)
+  const sundayRes = createMockRes();
+  await checkDemoAvailability({ tenantModels: models, query: { date: "2026-12-20" } }, sundayRes);
+  assert.equal(sundayRes.statusCode, 200);
+  assert.equal(sundayRes.data.availableSlots.length, 0);
+
+  const availReq = { tenantModels: models, query: { date: "2026-12-21" } };
   const availRes = createMockRes();
   await checkDemoAvailability(availReq, availRes);
 
   assert.equal(availRes.statusCode, 200);
   assert.ok(availRes.data.availableSlots.includes("11:00"));
+  assert.ok(!availRes.data.availableSlots.includes("12:00"));
 
   const bookReq = {
     organizationId: ORG_ID,
     tenantModels: models,
-    body: { customerName: "Priya", customerPhone: "9888877777", date: "2026-12-20", time: "11:00" },
+    body: { customerName: "Priya", customerPhone: "9888877777", date: "2026-12-21", time: "11:00" },
   };
   const bookRes = createMockRes();
   await bookDemo(bookReq, bookRes);
@@ -367,10 +376,28 @@ test("createSupportTicket, scheduleCallback, transferToHuman, updateLead, and fi
   assert.equal(trRes.data.supportContact.email, "info@salesbuster.ai");
 });
 
-test("Sarvam spec exports 11 custom tools and 29 post-call schema fields", () => {
+test("Sarvam spec exports 13 custom tools and 29 post-call schema fields", () => {
   assert.equal(SARVAM_AGENT_CONFIG.persona, "Ananya");
-  assert.equal(SARVAM_CUSTOM_TOOLS.length, 11);
+  assert.equal(SARVAM_CUSTOM_TOOLS.length, 13);
   assert.equal(Object.keys(SARVAM_POST_CALL_SCHEMA).length, 29);
+});
+
+test("searchKnowledgeBase and checkFeatureAvailability return grounded responses", async () => {
+  const kbRes = createMockRes();
+  await searchKnowledgeBase({ query: { query: "lead management" } }, kbRes);
+  assert.equal(kbRes.statusCode, 200);
+  assert.ok(kbRes.data.results.length > 0);
+
+  const supRes = createMockRes();
+  await checkFeatureAvailability({ query: { feature: "follow-up reminders" } }, supRes);
+  assert.equal(supRes.statusCode, 200);
+  assert.equal(supRes.data.supported, true);
+
+  const unsupRes = createMockRes();
+  await checkFeatureAvailability({ query: { feature: "in-built invoicing" } }, unsupRes);
+  assert.equal(unsupRes.statusCode, 200);
+  assert.equal(unsupRes.data.supported, false);
+  assert.equal(unsupRes.data.status, "unsupported");
 });
 
 test("Sarvam On-Start and On-End lifecycle hooks return personalization variables and persist call summary", async () => {

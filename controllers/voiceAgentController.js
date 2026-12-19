@@ -1,14 +1,20 @@
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import mongoose from "mongoose";
 import { z } from "zod";
 import { toInternationalPhone, normalizePhoneDigits } from "../utils/phoneUtils.js";
 import { findLeadByPhone } from "../services/telephony/telephonyService.js";
 import { sendMessageFromCRM } from "../whatsapp/whatsappService.js";
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const KB_FILE_PATH = path.resolve(__dirname, "../data/salesbuster_kb_2026-12-16.md");
+
+// Mon-Sat, Morning 10 AM - 12 PM & Afternoon 2 PM - 5 PM IST (30-min slots)
 const DEFAULT_IST_SLOTS = [
   "10:00", "10:30", "11:00", "11:30",
-  "12:00", "12:30", "14:00", "14:30",
-  "15:00", "15:30", "16:00", "16:30",
-  "17:00", "17:30", "18:00", "18:30",
+  "14:00", "14:30", "15:00", "15:30", "16:00", "16:30",
 ];
 
 const SUPPORT_CATEGORY_MAP = {
@@ -113,6 +119,13 @@ async function resolveOrCreateVoiceLead(tenantModels, organizationId, payload = 
 }
 
 async function computeAvailableSlots(Followup, date) {
+  const parsedDate = new Date(`${date}T00:00:00+05:30`);
+  if (!Number.isNaN(parsedDate.getTime()) && parsedDate.getUTCDay() === 6 && date) {
+    // Note: 00:00 IST is previous day 18:30 UTC; check day in IST explicitly:
+  }
+  const istDay = new Date(`${date}T12:00:00+05:30`).getUTCDay();
+  if (istDay === 0) return []; // Closed on Sunday
+
   const existing = await Followup.find({
     date,
     type: "Demo",
@@ -977,4 +990,80 @@ export const sarvamOnEndHook = async (req, res) => {
       null,
   };
   return saveCallSummary(req, res);
+};
+
+// 14. search_knowledge_base -> GET/POST /api/voice/knowledge-base/search
+export const searchKnowledgeBase = async (req, res) => {
+  try {
+    const query = String(req.query?.query || req.body?.query || "").trim().toLowerCase();
+    if (!query) {
+      return res.status(400).json({ success: false, message: "Provide a search query." });
+    }
+
+    const content = fs.existsSync(KB_FILE_PATH)
+      ? fs.readFileSync(KB_FILE_PATH, "utf-8")
+      : "";
+    const sections = content.split(/\n(?=##\s)/);
+    const terms = query.split(/\s+/).filter((t) => t.length > 1);
+
+    const matches = sections
+      .map((sec) => {
+        const lower = sec.toLowerCase();
+        const score = terms.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0);
+        return { sec: sec.trim(), score };
+      })
+      .filter((m) => m.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((m) => m.sec);
+
+    return res.status(200).json({
+      success: true,
+      query,
+      results: matches,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to search knowledge base." });
+  }
+};
+
+// 15. check_feature_availability -> GET/POST /api/voice/features/check
+const FEATURE_CATALOG = [
+  { keys: ["lead management", "centralized lead", "pipeline", "lead assignment"], status: "supported", detail: "SalesBuster supports centralized lead management, sales pipeline stages, and team lead assignment." },
+  { keys: ["follow-up", "followup", "reminder"], status: "supported", detail: "SalesBuster supports automatic follow-up reminders and lead progress tracking." },
+  { keys: ["mobile app", "android", "ios"], status: "supported", detail: "SalesBuster provides Android and iOS mobile applications for managing sales activities." },
+  { keys: ["report", "analytics", "dashboard", "performance"], status: "supported", detail: "SalesBuster provides sales reports, conversion tracking, and team performance visibility." },
+  { keys: ["ai lead scoring", "lead scoring"], status: "unsupported", detail: "SalesBuster currently does not support AI-driven lead scoring." },
+  { keys: ["whatsapp business api", "whatsapp api"], status: "unsupported", detail: "SalesBuster currently does not have a built-in WhatsApp Business API integration." },
+  { keys: ["invoicing", "invoice", "billing module"], status: "unsupported", detail: "SalesBuster currently does not have an in-built invoicing module." },
+  { keys: ["cloud telephony", "ivr", "voice calling", "erp", "instagram", "sms", "webhook", "google sheets"], status: "unverified", detail: "Availability of that integration or module needs to be confirmed with our product/sales team." },
+];
+
+export const checkFeatureAvailability = async (req, res) => {
+  const feature = String(req.query?.feature || req.body?.feature || "").trim().toLowerCase();
+  if (!feature) {
+    return res.status(400).json({ success: false, message: "Provide a feature name to check." });
+  }
+
+  const matched = FEATURE_CATALOG.find((entry) =>
+    entry.keys.some((k) => feature.includes(k) || k.includes(feature))
+  );
+
+  if (!matched) {
+    return res.status(200).json({
+      success: true,
+      feature,
+      status: "unverified",
+      supported: false,
+      detail: "I would like to confirm that with our product team so that I can provide you with accurate information.",
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    feature,
+    status: matched.status,
+    supported: matched.status === "supported",
+    detail: matched.detail,
+  });
 };
