@@ -15,6 +15,7 @@ import {
   handleSarvamWebhook,
   syncSarvamInteractions,
   fetchSarvamRecording,
+  fetchSarvamTranscript,
 } from "../services/telephony/sarvamVoiceAgentService.js";
 import {
   SARVAM_AGENT_CONFIG,
@@ -1569,6 +1570,23 @@ export const streamSarvamRecording = async (req, res) => {
     return res.status(200).send(buffer);
   } catch (err) {
     return res.status(404).json({ success: false, message: err.message || "Recording not found" });
+  }
+};
+
+export const getSarvamTranscript = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const interactionId = String(req.query.interactionId || "").trim();
+    const callRecordId = String(req.query.callRecordId || "").trim();
+    const data = await fetchSarvamTranscript({
+      organizationId,
+      tenantModels: req.tenantModels,
+      interactionId,
+      callRecordId,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return res.status(404).json({ success: false, message: err.message || "Transcript not found" });
   }
 };
 

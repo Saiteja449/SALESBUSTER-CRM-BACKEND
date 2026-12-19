@@ -856,3 +856,113 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
     contentType: res.headers.get("content-type") || "audio/wav",
   };
 }
+
+export async function fetchSarvamTranscript({ organizationId, tenantModels, interactionId, callRecordId = "" }) {
+  const { TelephonyConfig } = getMasterModels();
+  const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+  const sarvam = cfg?.sarvam || {};
+
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !sarvam.appId) {
+    throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
+  }
+
+  let cleanId = String(interactionId || "").replace(/^sarvam:\/\//, "").trim();
+  const extracted = extractInteractionIdFromSarvamUrl(cleanId);
+  if (extracted) cleanId = extracted;
+
+  if (!cleanId) {
+    throw new Error("interactionId is required.");
+  }
+
+  const base = `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
+    sarvam.orgId
+  )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(sarvam.appId)}`;
+
+  let matchedItem = null;
+  if (!/^\d{8}\//.test(cleanId)) {
+    const end = new Date();
+    const start = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const listUrl = `${base}/interactions?start_datetime=${encodeURIComponent(
+      start.toISOString()
+    )}&end_datetime=${encodeURIComponent(end.toISOString())}`;
+    const listRes = await fetch(listUrl, {
+      method: "GET",
+      headers: { "X-API-Key": String(sarvam.apiKey).trim(), Accept: "application/json" },
+    });
+    if (listRes.ok) {
+      const listData = await listRes.json().catch(() => ({}));
+      const items = Array.isArray(listData)
+        ? listData
+        : listData?.interactions || listData?.items || listData?.data || [];
+      matchedItem = items.find(
+        (x) =>
+          String(x?.job_id || "") === cleanId ||
+          String(x?.attempt_id || "") === cleanId ||
+          String(x?.interaction_id || "") === cleanId
+      );
+      if (matchedItem?.interaction_id) {
+        cleanId = String(matchedItem.interaction_id);
+      }
+    }
+  }
+
+  const encodedId = cleanId.split("/").map(encodeURIComponent).join("/");
+  const tRes = await fetch(`${base}/transcripts/${encodedId}`, {
+    method: "GET",
+    headers: { "X-API-Key": String(sarvam.apiKey).trim(), Accept: "application/json" },
+  });
+
+  if (!tRes.ok) {
+    const errBody = await tRes.text().catch(() => "");
+    console.warn("[SarvamTranscript] Fetch failed:", { cleanId, status: tRes.status, body: errBody.slice(0, 300) });
+    throw new Error(`Sarvam transcript not available (${tRes.status})`);
+  }
+
+  const tData = await tRes.json().catch(() => ({}));
+  const rawTurns = Array.isArray(tData)
+    ? tData
+    : tData?.messages ||
+      tData?.transcript ||
+      tData?.turns ||
+      tData?.conversation ||
+      tData?.data?.messages ||
+      tData?.data?.transcript ||
+      tData?.data;
+  const transcript = formatSarvamTranscript(rawTurns);
+
+  const rawVars = matchedItem?.agent_variables || matchedItem?.variables || tData?.agent_variables || tData?.variables;
+  const variablesSummary =
+    rawVars && typeof rawVars === "object"
+      ? Object.entries(rawVars)
+          .filter(([, v]) => v !== null && v !== undefined && v !== "")
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(" | ")
+      : "";
+  const aiSummary =
+    tData?.summary ||
+    tData?.ai_summary ||
+    matchedItem?.summary ||
+    variablesSummary ||
+    (transcript ? transcript.slice(0, 400) : "");
+
+  const { CallRecord } = tenantModels || {};
+  if (CallRecord && callRecordId) {
+    const upd = {
+      recordingUrl: `sarvam://${cleanId}`,
+      providerCallId: cleanId,
+    };
+    if (transcript) upd.notes = transcript;
+    if (aiSummary) {
+      upd.aiSummary = aiSummary;
+      upd.aiAnalyzedAt = new Date();
+    }
+    await CallRecord.findByIdAndUpdate(callRecordId, { $set: upd }).catch(() => {});
+  }
+
+  return {
+    interactionId: cleanId,
+    transcript,
+    aiSummary,
+    recordingUrl: `sarvam://${cleanId}`,
+  };
+}
