@@ -322,14 +322,31 @@ export const getAnalyticsBySalesperson = async (req, res) => {
     const { AnalyticsModel, LeadModel, UserModel, CallRecordModel } = getModels(req);
     const rangeParam = String(req.query?.range || "7d").toLowerCase().trim();
     const todayStr = getISTDateString(new Date());
-    const startStr =
-      rangeParam === "today"
-        ? todayStr
-        : rangeParam === "30d"
-        ? subtractDaysFromDateStr(todayStr, 29)
-        : rangeParam === "all"
-        ? null
-        : subtractDaysFromDateStr(todayStr, 6);
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const customFromRaw = String(req.query?.from || "").trim();
+    const customToRaw = String(req.query?.to || "").trim();
+    const isCustomRange =
+      rangeParam === "custom" && dateRe.test(customFromRaw) && dateRe.test(customToRaw);
+    const customStartStr = isCustomRange
+      ? customFromRaw <= customToRaw
+        ? customFromRaw
+        : customToRaw
+      : null;
+    const customEndStr = isCustomRange
+      ? customFromRaw <= customToRaw
+        ? customToRaw
+        : customFromRaw
+      : null;
+    const startStr = isCustomRange
+      ? customStartStr
+      : rangeParam === "today"
+      ? todayStr
+      : rangeParam === "30d"
+      ? subtractDaysFromDateStr(todayStr, 29)
+      : rangeParam === "all"
+      ? null
+      : subtractDaysFromDateStr(todayStr, 6);
+    const endStr = isCustomRange ? customEndStr : todayStr;
 
     // Derive the IST summary from Lead + valid CallRecord entries so
     // Daily Reports totals always match the expanded Leads Called dropdown
@@ -338,7 +355,7 @@ export const getAnalyticsBySalesperson = async (req, res) => {
       const rangeStart = startStr
         ? new Date(`${startStr}T00:00:00.000+05:30`)
         : new Date(0);
-      const rangeEnd = new Date(`${todayStr}T23:59:59.999+05:30`);
+      const rangeEnd = new Date(`${endStr}T23:59:59.999+05:30`);
 
       const { groups } = await collectSalespersonLeadCallsInRange({
         LeadModel,
@@ -354,7 +371,7 @@ export const getAnalyticsBySalesperson = async (req, res) => {
         for (const call of group.calls) {
           if (!call.calledAt) continue;
           const dateStr = getISTDateString(new Date(call.calledAt));
-          if ((startStr && dateStr < startStr) || dateStr > todayStr) continue;
+          if ((startStr && dateStr < startStr) || dateStr > endStr) continue;
 
           if (!byDate.has(dateStr)) {
             byDate.set(dateStr, {
@@ -393,7 +410,7 @@ export const getAnalyticsBySalesperson = async (req, res) => {
         String(b.date || "").localeCompare(String(a.date || ""))
       );
       const analytics =
-        rangeParam === "all"
+        rangeParam === "all" || isCustomRange
           ? sortedAnalytics
           : sortedAnalytics.slice(
               0,
@@ -411,10 +428,16 @@ export const getAnalyticsBySalesperson = async (req, res) => {
 
     // Fallback when LeadModel is unavailable (e.g. isolated unit tests)
     const fallbackLimit =
-      rangeParam === "today" ? 1 : rangeParam === "30d" ? 30 : rangeParam === "all" ? 365 : 7;
+      rangeParam === "today"
+        ? 1
+        : rangeParam === "30d"
+        ? 30
+        : rangeParam === "all" || isCustomRange
+        ? 365
+        : 7;
     const rawAnalytics = await AnalyticsModel.find({
       $or: orConditions,
-      ...(startStr ? { date: { $gte: startStr, $lte: todayStr } } : {}),
+      ...(startStr ? { date: { $gte: startStr, $lte: endStr } } : {}),
     })
       .sort({ date: -1 })
       .limit(fallbackLimit)
@@ -454,14 +477,29 @@ export const getTodayAnalyticsForAll = async (req, res) => {
   }
 };
 
-const getRangeMetadata = (rangeParam, clientDate) => {
+const getRangeMetadata = (rangeParam, clientDate, fromParam, toParam) => {
   const normalized = String(rangeParam || "all").toLowerCase().trim();
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (normalized === "custom" && dateRe.test(String(fromParam || "")) && dateRe.test(String(toParam || ""))) {
+    const startDateStr = fromParam <= toParam ? fromParam : toParam;
+    const endDateStr = fromParam <= toParam ? toParam : fromParam;
+    return {
+      range: "custom",
+      periodLabel: `${startDateStr} to ${endDateStr}`,
+      startDateStr,
+      endDateStr,
+      startDateObj: new Date(`${startDateStr}T00:00:00.000Z`),
+      endDateObj: new Date(`${endDateStr}T23:59:59.999Z`),
+    };
+  }
   if (normalized === "today") {
     return {
       range: "today",
       periodLabel: "Today",
       startDateStr: clientDate,
+      endDateStr: clientDate,
       startDateObj: new Date(`${clientDate}T00:00:00.000Z`),
+      endDateObj: null,
     };
   }
   if (normalized === "7d") {
@@ -470,7 +508,9 @@ const getRangeMetadata = (rangeParam, clientDate) => {
       range: "7d",
       periodLabel: "Last 7 Days",
       startDateStr: startStr,
+      endDateStr: clientDate,
       startDateObj: new Date(`${startStr}T00:00:00.000Z`),
+      endDateObj: null,
     };
   }
   if (normalized === "30d") {
@@ -479,14 +519,18 @@ const getRangeMetadata = (rangeParam, clientDate) => {
       range: "30d",
       periodLabel: "Last 30 Days",
       startDateStr: startStr,
+      endDateStr: clientDate,
       startDateObj: new Date(`${startStr}T00:00:00.000Z`),
+      endDateObj: null,
     };
   }
   return {
     range: "all",
     periodLabel: "All Time",
     startDateStr: null,
+    endDateStr: clientDate,
     startDateObj: null,
+    endDateObj: null,
   };
 };
 
@@ -523,9 +567,18 @@ export const getDashboardSummary = async (req, res) => {
     }
 
     const clientDate = req.query.clientDate || new Date().toISOString().split("T")[0];
-    const { range, periodLabel, startDateStr, startDateObj } = getRangeMetadata(
+    const {
+      range,
+      periodLabel,
+      startDateStr,
+      endDateStr,
+      startDateObj,
+      endDateObj,
+    } = getRangeMetadata(
       req.query.range,
-      clientDate
+      clientDate,
+      req.query.from,
+      req.query.to
     );
 
     // Build salesperson-scoped followup filter when caller is a sales representative
@@ -556,11 +609,16 @@ export const getDashboardSummary = async (req, res) => {
     }
 
     const periodLeadMatch = startDateObj
-      ? { ...leadFilter, createdAt: { $gte: startDateObj } }
+      ? {
+          ...leadFilter,
+          createdAt: endDateObj
+            ? { $gte: startDateObj, $lte: endDateObj }
+            : { $gte: startDateObj },
+        }
       : leadFilter;
 
     const analyticsFilter = startDateStr
-      ? { date: { $gte: startDateStr, $lte: clientDate } }
+      ? { date: { $gte: startDateStr, $lte: endDateStr || clientDate } }
       : {};
     if (isSalesPerson && repMatchConditions.length > 0) {
       const repAnalyticsOr = [];
@@ -599,7 +657,7 @@ export const getDashboardSummary = async (req, res) => {
           {
             $match: {
               done: true,
-              ...(startDateStr ? { date: { $gte: startDateStr, $lte: clientDate } } : {}),
+              ...(startDateStr ? { date: { $gte: startDateStr, $lte: endDateStr || clientDate } } : {}),
             },
           },
           { $count: "count" },
@@ -647,7 +705,7 @@ export const getDashboardSummary = async (req, res) => {
           {
             $match: {
               done: true,
-              ...(startDateStr ? { date: { $gte: startDateStr, $lte: clientDate } } : {}),
+              ...(startDateStr ? { date: { $gte: startDateStr, $lte: endDateStr || clientDate } } : {}),
             },
           },
           { $group: { _id: "$author", count: { $sum: 1 } } },
