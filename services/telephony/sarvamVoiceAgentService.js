@@ -221,9 +221,10 @@ export async function triggerSarvamOutboundCall({
     app_version: resolvedAppVersion,
   };
   if (resolvedConnectionId && resolvedAgentPhone) {
+    const normalizedCaller = normalizeSarvamPhone(resolvedAgentPhone);
     appConfig.connection_config = {
       connection_id: resolvedConnectionId,
-      agent_phone_number: normalizeSarvamPhone(resolvedAgentPhone),
+      phone_numbers: [normalizedCaller],
     };
   }
 
