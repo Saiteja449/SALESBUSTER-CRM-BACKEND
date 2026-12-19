@@ -1511,9 +1511,11 @@ export const launchSarvamOutbound = async (req, res) => {
   try {
     const organizationId = req.organization?._id || req.user?.organizationId;
     const { leadId = null, customerPhone = "", customerName = "" } = req.body || {};
+    const host = req.get("host") || "";
+    const fallbackProto = /localhost|127\.0\.0\.1/.test(host) ? req.protocol : "https";
     const baseWebhookUrl = (
       process.env.WEBHOOK_BASE_URL ||
-      `${req.protocol}://${req.get("host")}`
+      `${fallbackProto}://${host}`
     ).replace(/\/$/, "");
     const webhookUrl = `${baseWebhookUrl}/api/telephony/webhooks/sarvam/status`;
 
