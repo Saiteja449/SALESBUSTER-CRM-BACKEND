@@ -328,7 +328,11 @@ export async function triggerSarvamOutboundCall({
 
 export async function handleSarvamWebhook(payload = {}) {
   const attemptId = String(
-    payload?.attempt_id || payload?.call_id || payload?.id || ""
+    payload?.attempt_id ||
+      payload?.interaction_id ||
+      payload?.call_id ||
+      payload?.id ||
+      ""
   ).trim();
   const meta = payload?.webhook_config?.metadata || payload?.metadata || {};
   let orgId = meta?.orgId || "";
@@ -577,6 +581,12 @@ export async function syncSarvamInteractions({
     : Array.isArray(data?.data)
     ? data.data
     : [];
+
+  console.log("[SarvamSync] Interactions response:", {
+    appId: sarvam.appId,
+    count: interactions.length,
+    sampleKeys: interactions[0] ? Object.keys(interactions[0]) : [],
+  });
 
   const { CallRecord } = tenantModels;
   let synced = 0;
