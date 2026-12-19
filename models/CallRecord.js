@@ -58,6 +58,26 @@ const callRecordSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    durationSeconds: {
+      type: Number,
+      default: 0,
+    },
+    talkDurationSeconds: {
+      type: Number,
+      default: 0,
+    },
+    notes: {
+      type: String,
+      default: "",
+    },
+    aiSummary: {
+      type: String,
+      default: "",
+    },
+    aiAnalyzedAt: {
+      type: Date,
+      default: null,
+    },
     calledAt: {
       type: Date,
       default: Date.now,

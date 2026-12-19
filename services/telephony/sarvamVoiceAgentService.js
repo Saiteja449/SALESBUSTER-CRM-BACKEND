@@ -395,7 +395,11 @@ export async function handleSarvamWebhook(payload = {}) {
     updateSet.aiSummary = variablesSummary || transcriptText.slice(0, 400);
     updateSet.aiAnalyzedAt = new Date();
   }
-  if (payload?.recording_url) updateSet.recordingUrl = String(payload.recording_url);
+  if (payload?.recording_url) {
+    updateSet.recordingUrl = String(payload.recording_url);
+  } else if (payload?.interaction_id) {
+    updateSet.recordingUrl = `sarvam://${String(payload.interaction_id).trim()}`;
+  }
   if (lead?._id) updateSet.leadId = lead._id;
   if (meta?.customerName || lead?.name) updateSet.customerName = meta.customerName || lead.name;
 
@@ -421,6 +425,10 @@ export async function handleSarvamWebhook(payload = {}) {
       preferredLanguage: postCall.preferred_language || "en-IN",
       analyzedAt: new Date(),
     };
+    if (updateSet.aiAnalysis.summary) {
+      updateSet.aiSummary = updateSet.aiAnalysis.summary;
+      updateSet.aiAnalyzedAt = new Date();
+    }
 
     if (postCall.do_not_call && lead?._id) {
       await Lead.findByIdAndUpdate(lead._id, {
@@ -618,14 +626,16 @@ export async function syncSarvamInteractions({
       provider: "sarvam",
       source: "SarvamVoiceAgent",
       callStatus: durationSeconds > 0 ? "connected" : "missed",
+      duration: durationSeconds,
       durationSeconds,
       talkDurationSeconds: durationSeconds,
       salespersonName: "Sarvam AI Agent",
-      recordingUrl: `sarvam://${interactionId}`,
+      recordingUrl: item?.recording_url ? String(item.recording_url) : `sarvam://${interactionId}`,
     };
     if (transcriptText) updateSet.notes = transcriptText;
-    if (variablesSummary || transcriptText) {
-      updateSet.aiSummary = variablesSummary || transcriptText.slice(0, 400);
+    const syncedSummary = item?.summary || item?.ai_summary || variablesSummary || (transcriptText ? transcriptText.slice(0, 400) : "");
+    if (syncedSummary) {
+      updateSet.aiSummary = syncedSummary;
       updateSet.aiAnalyzedAt = new Date();
     }
 
@@ -665,17 +675,18 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
     throw new Error("interactionId is required.");
   }
 
-  const url = `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
-    sarvam.orgId
-  )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(
-    sarvam.appId
-  )}/recordings/${encodeURIComponent(cleanId)}`;
+  const isDirectUrl = /^https?:\/\//i.test(cleanId);
+  const url = isDirectUrl
+    ? cleanId
+    : `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
+        sarvam.orgId
+      )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(
+        sarvam.appId
+      )}/recordings/${encodeURIComponent(cleanId)}`;
 
   const res = await fetch(url, {
     method: "GET",
-    headers: {
-      "X-API-Key": String(sarvam.apiKey).trim(),
-    },
+    headers: isDirectUrl ? {} : { "X-API-Key": String(sarvam.apiKey).trim() },
   });
 
   if (!res.ok) {
