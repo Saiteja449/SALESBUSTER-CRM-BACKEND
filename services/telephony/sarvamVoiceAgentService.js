@@ -615,21 +615,27 @@ export async function syncSarvamInteractions({
     }
 
     const durationSeconds = Math.round(Number(item?.duration_in_seconds || item?.duration || 0) || 0);
+    const rawVars = item?.agent_variables || item?.variables;
     const variablesSummary =
-      item?.variables && typeof item.variables === "object"
-        ? Object.entries(item.variables)
+      rawVars && typeof rawVars === "object"
+        ? Object.entries(rawVars)
+            .filter(([, v]) => v !== null && v !== undefined && v !== "")
             .map(([k, v]) => `${k}: ${v}`)
             .join(" | ")
         : "";
     const customerPhone = String(
-      item?.user_contact_masked || item?.user_phone_number || item?.user_identifier || "Unknown"
+      item?.user_contact ||
+        item?.user_phone_number ||
+        item?.user_contact_masked ||
+        item?.user_identifier ||
+        "Unknown"
     ).trim();
-    const calledAtRaw = item?.start_datetime || item?.created_at || item?.timestamp;
+    const calledAtRaw = item?.start_datetime || item?.attempted_at || item?.created_at || item?.timestamp;
     const calledAt = calledAtRaw && !Number.isNaN(new Date(calledAtRaw).getTime())
       ? new Date(calledAtRaw)
       : new Date();
 
-    const dirRaw = String(item?.direction || item?.call_type || "").toLowerCase();
+    const dirRaw = String(item?.channel_direction || item?.direction || item?.call_type || "").toLowerCase();
     const callType = dirRaw.includes("in") ? "incoming" : "outgoing";
 
     const updateSet = {
@@ -640,10 +646,25 @@ export async function syncSarvamInteractions({
       durationSeconds,
       talkDurationSeconds: durationSeconds,
       salespersonName: "Sarvam AI Agent",
-      recordingUrl: item?.recording_url ? String(item.recording_url) : `sarvam://${interactionId}`,
+      recordingUrl: item?.audio_url
+        ? String(item.audio_url)
+        : item?.recording_url
+        ? String(item.recording_url)
+        : `sarvam://${interactionId}`,
+      calledAt,
+      callType,
     };
     if (transcriptText) updateSet.notes = transcriptText;
-    const syncedSummary = item?.summary || item?.ai_summary || variablesSummary || (transcriptText ? transcriptText.slice(0, 400) : "");
+    const statusNote = item?.failure_reason
+      ? `Failure: ${item.failure_reason}`
+      : item?.goal_overall_status
+      ? `Goal: ${item.goal_overall_status}`
+      : "";
+    const syncedSummary =
+      item?.summary ||
+      item?.ai_summary ||
+      variablesSummary ||
+      (transcriptText ? transcriptText.slice(0, 400) : statusNote);
     if (syncedSummary) {
       updateSet.aiSummary = syncedSummary;
       updateSet.aiAnalyzedAt = new Date();
