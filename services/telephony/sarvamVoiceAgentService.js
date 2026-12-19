@@ -181,9 +181,6 @@ export async function triggerSarvamOutboundCall({
   if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId || !resolvedAppId) {
     throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
   }
-  if (!resolvedConnectionId) {
-    throw new Error("Sarvam Connection ID is required.");
-  }
 
   await assertVoiceQuotaAvailable({ organizationId });
 
@@ -219,19 +216,19 @@ export async function triggerSarvamOutboundCall({
     sarvam.orgId
   )}/workspaces/${encodeURIComponent(sarvam.workspaceId)}/outbounds`;
 
-  const connectionConfig = {
-    connection_id: resolvedConnectionId,
+  const appConfig = {
+    app_id: resolvedAppId,
+    app_version: resolvedAppVersion,
   };
-  if (resolvedAgentPhone) {
-    connectionConfig.agent_phone_number = normalizeSarvamPhone(resolvedAgentPhone);
+  if (resolvedConnectionId && resolvedAgentPhone) {
+    appConfig.connection_config = {
+      connection_id: resolvedConnectionId,
+      agent_phone_number: normalizeSarvamPhone(resolvedAgentPhone),
+    };
   }
 
   const body = {
-    app_config: {
-      app_id: resolvedAppId,
-      app_version: resolvedAppVersion,
-      connection_config: connectionConfig,
-    },
+    app_config: appConfig,
     user_config: {
       user_phone_number: targetPhone,
     },
