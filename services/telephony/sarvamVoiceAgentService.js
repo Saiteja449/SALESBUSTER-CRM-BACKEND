@@ -598,7 +598,8 @@ export async function syncSarvamInteractions({
     let transcriptText = formatSarvamTranscript(item?.transcript || item?.messages);
     if (!transcriptText) {
       try {
-        const tRes = await fetch(`${base}/transcripts/${encodeURIComponent(interactionId)}`, {
+        const encodedId = interactionId.split("/").map(encodeURIComponent).join("/");
+        const tRes = await fetch(`${base}/transcripts/${encodedId}`, {
           method: "GET",
           headers: {
             "X-API-Key": String(sarvam.apiKey).trim(),
@@ -655,6 +656,13 @@ export async function syncSarvamInteractions({
     const dirRaw = String(item?.channel_direction || item?.direction || item?.call_type || "").toLowerCase();
     const callType = dirRaw.includes("in") ? "incoming" : "outgoing";
 
+    const rawAudioUrl = item?.audio_url || item?.recording_url || "";
+    const resolvedRecordingUrl = rawAudioUrl
+      ? String(rawAudioUrl).startsWith("/")
+        ? `https://apps.sarvam.ai${rawAudioUrl}`
+        : String(rawAudioUrl)
+      : `sarvam://${interactionId}`;
+
     const updateSet = {
       provider: "sarvam",
       source: "SarvamVoiceAgent",
@@ -663,11 +671,7 @@ export async function syncSarvamInteractions({
       durationSeconds,
       talkDurationSeconds: durationSeconds,
       salespersonName: "Sarvam AI Agent",
-      recordingUrl: item?.audio_url
-        ? String(item.audio_url)
-        : item?.recording_url
-        ? String(item.recording_url)
-        : `sarvam://${interactionId}`,
+      recordingUrl: resolvedRecordingUrl,
       calledAt,
       callType,
     };
@@ -724,17 +728,19 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
   }
 
   const isDirectUrl = /^https?:\/\//i.test(cleanId);
+  const encodedCleanId = cleanId.split("/").map(encodeURIComponent).join("/");
   const url = isDirectUrl
     ? cleanId
     : `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
         sarvam.orgId
       )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(
         sarvam.appId
-      )}/recordings/${encodeURIComponent(cleanId)}`;
+      )}/recordings/${encodedCleanId}`;
 
+  const needsApiKey = !isDirectUrl || /sarvam\.ai/i.test(url);
   const res = await fetch(url, {
     method: "GET",
-    headers: isDirectUrl ? {} : { "X-API-Key": String(sarvam.apiKey).trim() },
+    headers: needsApiKey ? { "X-API-Key": String(sarvam.apiKey).trim() } : {},
   });
 
   if (!res.ok) {
