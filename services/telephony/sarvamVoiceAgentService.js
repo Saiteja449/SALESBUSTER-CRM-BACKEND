@@ -294,9 +294,10 @@ export async function triggerSarvamOutboundCall({
           customerName: customerName || lead?.name || "",
           customerPhone: targetPhone,
           callType: "outgoing",
-          callStatus: "connected",
+          callStatus: "not-connected",
           calledAt: new Date(),
           source: "SarvamVoiceAgent",
+          metadata: { sarvamStatus: "queued" },
         },
       },
       { upsert: true, returnDocument: "after" }

@@ -1511,8 +1511,11 @@ export const launchSarvamOutbound = async (req, res) => {
   try {
     const organizationId = req.organization?._id || req.user?.organizationId;
     const { leadId = null, customerPhone = "", customerName = "" } = req.body || {};
-    const baseWebhookUrl = `${req.protocol}://${req.get("host")}`;
-    const webhookUrl = `${baseWebhookUrl.replace(/\/$/, "")}/api/telephony/webhooks/sarvam/status`;
+    const baseWebhookUrl = (
+      process.env.WEBHOOK_BASE_URL ||
+      `${req.protocol}://${req.get("host")}`
+    ).replace(/\/$/, "");
+    const webhookUrl = `${baseWebhookUrl}/api/telephony/webhooks/sarvam/status`;
 
     const result = await triggerSarvamOutboundCall({
       organizationId,
