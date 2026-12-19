@@ -656,12 +656,14 @@ export async function syncSarvamInteractions({
     const dirRaw = String(item?.channel_direction || item?.direction || item?.call_type || "").toLowerCase();
     const callType = dirRaw.includes("in") ? "incoming" : "outgoing";
 
-    const rawAudioUrl = item?.audio_url || item?.recording_url || "";
-    const resolvedRecordingUrl = rawAudioUrl
-      ? String(rawAudioUrl).startsWith("/")
-        ? `https://apps.sarvam.ai${rawAudioUrl}`
-        : String(rawAudioUrl)
-      : `sarvam://${interactionId}`;
+    const rawAudioUrl = String(item?.audio_url || item?.recording_url || "").trim();
+    const isDashboardUrl = /^https?:\/\/indus\.sarvam\.ai/i.test(rawAudioUrl);
+    const resolvedRecordingUrl =
+      rawAudioUrl && !isDashboardUrl
+        ? rawAudioUrl.startsWith("/")
+          ? `https://apps.sarvam.ai${rawAudioUrl}`
+          : rawAudioUrl
+        : `sarvam://${interactionId}`;
 
     const updateSet = {
       provider: "sarvam",
@@ -744,6 +746,17 @@ export async function syncSarvamInteractions({
   return { fetched: interactions.length, synced };
 }
 
+function extractInteractionIdFromSarvamUrl(raw = "") {
+  const s = String(raw || "").trim();
+  if (!/^https?:\/\/indus\.sarvam\.ai/i.test(s)) return "";
+  try {
+    const parsed = new URL(s);
+    return parsed.searchParams.get("interaction_id") || "";
+  } catch {
+    return "";
+  }
+}
+
 export async function fetchSarvamRecording({ organizationId, interactionId }) {
   const { TelephonyConfig } = getMasterModels();
   const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
@@ -756,6 +769,13 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
   let cleanId = String(interactionId || "").replace(/^sarvam:\/\//, "").trim();
   if (!cleanId) {
     throw new Error("interactionId is required.");
+  }
+
+  // Never fetch the Cloudflare-protected indus.sarvam.ai dashboard URL from the backend;
+  // extract interaction_id and use the official apps.sarvam.ai Analytics API endpoint.
+  const extractedFromIndus = extractInteractionIdFromSarvamUrl(cleanId);
+  if (extractedFromIndus) {
+    cleanId = extractedFromIndus;
   }
 
   let isDirectUrl = /^https?:\/\//i.test(cleanId);
@@ -787,14 +807,16 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
             String(x?.interaction_id || "") === cleanId
         );
         if (match) {
-          const resolvedAudio = match.audio_url || match.recording_url || "";
-          if (resolvedAudio) {
-            cleanId = String(resolvedAudio).startsWith("/")
+          const resolvedAudio = String(match.audio_url || match.recording_url || "").trim();
+          const isDashboardUrl = /^https?:\/\/indus\.sarvam\.ai/i.test(resolvedAudio);
+          if (resolvedAudio && !isDashboardUrl) {
+            cleanId = resolvedAudio.startsWith("/")
               ? `https://apps.sarvam.ai${resolvedAudio}`
-              : String(resolvedAudio);
+              : resolvedAudio;
             isDirectUrl = /^https?:\/\//i.test(cleanId);
           } else if (match.interaction_id) {
             cleanId = String(match.interaction_id);
+            isDirectUrl = false;
           }
         }
       }
@@ -820,7 +842,11 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => "");
-    console.warn("[SarvamRecording] Fetch failed:", { url, status: res.status, body: errBody });
+    console.warn("[SarvamRecording] Fetch failed:", {
+      url,
+      status: res.status,
+      body: errBody.slice(0, 300),
+    });
     throw new Error(`Sarvam recording not available (${res.status})`);
   }
 
