@@ -753,12 +753,56 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
     throw new Error("Sarvam API Key, Org ID, Workspace ID, and App ID are required.");
   }
 
-  const cleanId = String(interactionId || "").replace(/^sarvam:\/\//, "").trim();
+  let cleanId = String(interactionId || "").replace(/^sarvam:\/\//, "").trim();
   if (!cleanId) {
     throw new Error("interactionId is required.");
   }
 
-  const isDirectUrl = /^https?:\/\//i.test(cleanId);
+  let isDirectUrl = /^https?:\/\//i.test(cleanId);
+
+  // If caller passed a UUID attempt_id/job_id instead of "YYYYMMDD/id", resolve it via /interactions
+  if (!isDirectUrl && !/^\d{8}\//.test(cleanId)) {
+    try {
+      const end = new Date();
+      const start = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const listUrl = `${SARVAM_ANALYTICS_BASE}/v1/${encodeURIComponent(
+        sarvam.orgId
+      )}/${encodeURIComponent(sarvam.workspaceId)}/${encodeURIComponent(
+        sarvam.appId
+      )}/interactions?start_datetime=${encodeURIComponent(start.toISOString())}&end_datetime=${encodeURIComponent(end.toISOString())}`;
+
+      const listRes = await fetch(listUrl, {
+        method: "GET",
+        headers: { "X-API-Key": String(sarvam.apiKey).trim(), Accept: "application/json" },
+      });
+      if (listRes.ok) {
+        const listData = await listRes.json().catch(() => ({}));
+        const items = Array.isArray(listData)
+          ? listData
+          : listData?.interactions || listData?.items || listData?.data || [];
+        const match = items.find(
+          (x) =>
+            String(x?.job_id || "") === cleanId ||
+            String(x?.attempt_id || "") === cleanId ||
+            String(x?.interaction_id || "") === cleanId
+        );
+        if (match) {
+          const resolvedAudio = match.audio_url || match.recording_url || "";
+          if (resolvedAudio) {
+            cleanId = String(resolvedAudio).startsWith("/")
+              ? `https://apps.sarvam.ai${resolvedAudio}`
+              : String(resolvedAudio);
+            isDirectUrl = /^https?:\/\//i.test(cleanId);
+          } else if (match.interaction_id) {
+            cleanId = String(match.interaction_id);
+          }
+        }
+      }
+    } catch {
+      // Fall through to standard recording fetch
+    }
+  }
+
   const encodedCleanId = cleanId.split("/").map(encodeURIComponent).join("/");
   const url = isDirectUrl
     ? cleanId
