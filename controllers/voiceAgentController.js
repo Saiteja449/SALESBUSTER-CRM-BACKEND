@@ -372,6 +372,7 @@ export const checkDemoAvailability = async (req, res) => {
       date,
       timezone: "Asia/Kolkata",
       availableSlots,
+      slots: availableSlots,
       hasAvailability: availableSlots.length > 0,
     });
   } catch (error) {
