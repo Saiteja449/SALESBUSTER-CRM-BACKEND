@@ -691,22 +691,53 @@ export async function syncSarvamInteractions({
       updateSet.aiAnalyzedAt = new Date();
     }
 
-    await CallRecord.findOneAndUpdate(
-      { callEventId: interactionId },
-      {
-        $set: updateSet,
-        $setOnInsert: {
-          callEventId: interactionId,
+    let existingRecord = await CallRecord.findOne({ callEventId: interactionId }).lean();
+    if (!existingRecord && (item?.job_id || item?.attempt_id)) {
+      const jobOrAttempt = String(item.job_id || item.attempt_id).trim();
+      existingRecord = await CallRecord.findOne({
+        $or: [{ callEventId: jobOrAttempt }, { providerCallId: jobOrAttempt }],
+      }).lean();
+    }
+    if (!existingRecord && customerPhone && customerPhone !== "Unknown") {
+      const last10 = normalizePhoneDigits(customerPhone).slice(-10);
+      if (last10.length === 10) {
+        const winStart = new Date(calledAt.getTime() - 10 * 60 * 1000);
+        const winEnd = new Date(calledAt.getTime() + 10 * 60 * 1000);
+        existingRecord = await CallRecord.findOne({
+          provider: "sarvam",
+          customerPhone: { $regex: `${last10}$` },
+          calledAt: { $gte: winStart, $lte: winEnd },
+        })
+          .sort({ calledAt: -1 })
+          .lean();
+      }
+    }
+
+    if (existingRecord) {
+      await CallRecord.findByIdAndUpdate(existingRecord._id, {
+        $set: {
+          ...updateSet,
           providerCallId: interactionId,
-          organizationId,
-          customerPhone,
-          customerName: item?.user_identifier || "",
-          callType,
-          calledAt,
         },
-      },
-      { upsert: true, returnDocument: "after" }
-    );
+      });
+    } else {
+      await CallRecord.findOneAndUpdate(
+        { callEventId: interactionId },
+        {
+          $set: updateSet,
+          $setOnInsert: {
+            callEventId: interactionId,
+            providerCallId: interactionId,
+            organizationId,
+            customerPhone,
+            customerName: item?.user_identifier || "",
+            callType,
+            calledAt,
+          },
+        },
+        { upsert: true, returnDocument: "after" }
+      );
+    }
     synced += 1;
   }
 
@@ -744,7 +775,8 @@ export async function fetchSarvamRecording({ organizationId, interactionId }) {
   });
 
   if (!res.ok) {
-    console.warn("[SarvamRecording] Fetch failed:", { url, status: res.status });
+    const errBody = await res.text().catch(() => "");
+    console.warn("[SarvamRecording] Fetch failed:", { url, status: res.status, body: errBody });
     throw new Error(`Sarvam recording not available (${res.status})`);
   }
 
