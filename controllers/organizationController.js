@@ -1242,14 +1242,24 @@ export const updateMyAISettings = async (req, res) => {
       org.markModified("aiSettings");
     }
     if (qdrantCollection !== undefined) {
-      const safeCollection = sanitizeOrgCollectionName(qdrantCollection, org._id);
-      if (typeof qdrantCollection === "string" && qdrantCollection.trim() && !safeCollection) {
-        return res.status(400).json({
-          success: false,
-          message: "qdrantCollection cannot reference another organization's knowledge base.",
-        });
+      const requested =
+        typeof qdrantCollection === "string" ? qdrantCollection.trim() : "";
+      const existing =
+        typeof org.aiSettings.qdrantCollection === "string"
+          ? org.aiSettings.qdrantCollection.trim()
+          : "";
+
+      if (requested !== existing) {
+        const safeCollection = sanitizeOrgCollectionName(requested, org._id);
+        if (requested && !safeCollection) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "qdrantCollection cannot reference another organization's knowledge base.",
+          });
+        }
+        org.aiSettings.qdrantCollection = safeCollection;
       }
-      org.aiSettings.qdrantCollection = safeCollection;
     }
     if (dailyQuotaLimit !== undefined) {
       // Daily quota is fixed at 500 for organizations
@@ -1732,14 +1742,24 @@ export const updateOrgAISettings = async (req, res) => {
       org.markModified("aiSettings");
     }
     if (qdrantCollection !== undefined) {
-      const safeCollection = sanitizeOrgCollectionName(qdrantCollection, org._id);
-      if (typeof qdrantCollection === "string" && qdrantCollection.trim() && !safeCollection) {
-        return res.status(400).json({
-          success: false,
-          message: "qdrantCollection cannot reference another organization's knowledge base.",
-        });
+      const requested =
+        typeof qdrantCollection === "string" ? qdrantCollection.trim() : "";
+      const existing =
+        typeof org.aiSettings.qdrantCollection === "string"
+          ? org.aiSettings.qdrantCollection.trim()
+          : "";
+
+      if (requested !== existing) {
+        const safeCollection = sanitizeOrgCollectionName(requested, org._id);
+        if (requested && !safeCollection) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "qdrantCollection cannot reference another organization's knowledge base.",
+          });
+        }
+        org.aiSettings.qdrantCollection = safeCollection;
       }
-      org.aiSettings.qdrantCollection = safeCollection;
     }
     if (dailyQuotaLimit !== undefined) {
       const parsedLimit = parseInt(dailyQuotaLimit, 10);

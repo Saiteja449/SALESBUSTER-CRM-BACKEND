@@ -218,7 +218,7 @@ export const ingestDocumentForOrg = async ({ organization, filePath, originalNam
   // 6. Record document in Organization aiSettings
   if (!organization.aiSettings) organization.aiSettings = {};
   if (!organization.aiSettings.knowledgeDocs) organization.aiSettings.knowledgeDocs = [];
-  if (!organization.aiSettings.qdrantCollection) {
+  if (organization.aiSettings.qdrantCollection !== collectionName) {
     organization.aiSettings.qdrantCollection = collectionName;
   }
 
