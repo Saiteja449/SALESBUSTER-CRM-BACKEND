@@ -1,3 +1,6 @@
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import {
   listVoiceAgents,
   createVoiceAgent,
@@ -6,6 +9,15 @@ import {
   connectAgentToNumber,
   disconnectAgentNumber,
 } from "../services/telephony/voiceAgentManagementService.js";
+import {
+  listSarvamKnowledgeBases,
+  createSarvamKnowledgeBase,
+  uploadSarvamKnowledgeBaseFile,
+} from "../services/telephony/sarvamVoiceAgentService.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const LOCAL_KB_PATH = path.resolve(__dirname, "../data/salesbuster_kb_2026-12-16.md");
 import {
   createVoiceCampaign,
   listVoiceCampaigns,
@@ -184,5 +196,87 @@ export const getUsage = async (req, res) => {
     return res.status(200).json({ success: true, data });
   } catch (err) {
     return handleControllerError(res, err, "Failed to fetch voice usage summary.");
+  }
+};
+
+// --- Knowledge Base (CRM + Sarvam KB API) ---
+export const getLocalKnowledgeBase = async (req, res) => {
+  try {
+    const content = fs.existsSync(LOCAL_KB_PATH)
+      ? fs.readFileSync(LOCAL_KB_PATH, "utf-8")
+      : "";
+    return res.status(200).json({
+      success: true,
+      data: {
+        filename: "salesbuster_kb_2026-12-16.md",
+        content,
+      },
+    });
+  } catch (err) {
+    return handleControllerError(res, err, "Failed to read knowledge base.");
+  }
+};
+
+export const saveLocalKnowledgeBase = async (req, res) => {
+  try {
+    const content = String(req.body?.content || "");
+    if (!content.trim()) {
+      return res.status(400).json({ success: false, message: "Knowledge base content cannot be empty." });
+    }
+    fs.mkdirSync(path.dirname(LOCAL_KB_PATH), { recursive: true });
+    fs.writeFileSync(LOCAL_KB_PATH, content, "utf-8");
+    return res.status(200).json({
+      success: true,
+      message: "CRM knowledge base updated. Live tool searches now use the new content.",
+      data: { filename: "salesbuster_kb_2026-12-16.md", size: content.length },
+    });
+  } catch (err) {
+    return handleControllerError(res, err, "Failed to save knowledge base.");
+  }
+};
+
+export const listKnowledgeBases = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const data = await listSarvamKnowledgeBases({ organizationId });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return handleControllerError(res, err, "Failed to list Sarvam knowledge bases.");
+  }
+};
+
+export const createKnowledgeBase = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const data = await createSarvamKnowledgeBase({
+      organizationId,
+      kbName: req.body?.kbName || req.body?.kb_name,
+      description: req.body?.description || "",
+    });
+    return res.status(201).json({ success: true, data });
+  } catch (err) {
+    return handleControllerError(res, err, "Failed to create Sarvam knowledge base.");
+  }
+};
+
+export const syncLocalKbToSarvam = async (req, res) => {
+  try {
+    const organizationId = req.organization?._id || req.user?.organizationId;
+    const kbId = req.params.kbId;
+    const content =
+      req.body?.content !== undefined
+        ? String(req.body.content)
+        : fs.existsSync(LOCAL_KB_PATH)
+        ? fs.readFileSync(LOCAL_KB_PATH, "utf-8")
+        : "";
+    const data = await uploadSarvamKnowledgeBaseFile({
+      organizationId,
+      kbId,
+      filename: "salesbuster_kb_2026-12-16.md",
+      content,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return handleControllerError(res, err, "Failed to sync knowledge base to Sarvam.");
   }
 };

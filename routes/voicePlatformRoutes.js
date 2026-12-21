@@ -14,6 +14,11 @@ import {
   cancelCampaign,
   getAnalytics,
   getUsage,
+  getLocalKnowledgeBase,
+  saveLocalKnowledgeBase,
+  listKnowledgeBases,
+  createKnowledgeBase,
+  syncLocalKbToSarvam,
 } from "../controllers/voicePlatformController.js";
 
 const router = express.Router();
@@ -37,5 +42,12 @@ router.post("/campaigns/:id/cancel", cancelCampaign);
 // Analytics & Usage Metering
 router.get("/analytics", getAnalytics);
 router.get("/usage", getUsage);
+
+// Knowledge Base (CRM + Sarvam KB API)
+router.get("/kb/local", getLocalKnowledgeBase);
+router.put("/kb/local", saveLocalKnowledgeBase);
+router.get("/kb", listKnowledgeBases);
+router.post("/kb", createKnowledgeBase);
+router.post("/kb/:kbId/sync", syncLocalKbToSarvam);
 
 export default router;

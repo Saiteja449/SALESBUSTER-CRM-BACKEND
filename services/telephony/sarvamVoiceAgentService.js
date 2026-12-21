@@ -6,6 +6,7 @@ import { assertVoiceQuotaAvailable, recordVoiceUsage } from "./voiceAnalyticsSer
 const SARVAM_APP_AUTHORING_BASE = "https://apps.sarvam.ai/api/app-authoring";
 const SARVAM_OUTBOUNDS_BASE = "https://apps.sarvam.ai/api/outbounds";
 const SARVAM_ANALYTICS_BASE = "https://apps.sarvam.ai/api/analytics";
+const SARVAM_KB_BASE = "https://apps.sarvam.ai/api/sarvam-kb";
 
 function normalizeSarvamPhone(phone = "") {
   const raw = String(phone || "").trim();
@@ -974,4 +975,110 @@ export async function fetchSarvamTranscript({ organizationId, tenantModels, inte
     aiSummary,
     recordingUrl: `sarvam://${cleanId}`,
   };
+}
+
+// --- Sarvam Knowledge Base (sarvam-kb) API ---
+async function getSarvamKbCredentials(organizationId) {
+  const { TelephonyConfig } = getMasterModels();
+  const cfg = await TelephonyConfig.findOne({ organizationId }).lean();
+  const sarvam = cfg?.sarvam || {};
+  if (!sarvam.apiKey || !sarvam.orgId || !sarvam.workspaceId) {
+    throw new Error("Sarvam API Key, Org ID, and Workspace ID are required.");
+  }
+  return {
+    apiKey: String(sarvam.apiKey).trim(),
+    orgId: String(sarvam.orgId).trim(),
+    workspaceId: String(sarvam.workspaceId).trim(),
+  };
+}
+
+export async function listSarvamKnowledgeBases({ organizationId }) {
+  const { apiKey, orgId, workspaceId } = await getSarvamKbCredentials(organizationId);
+  const url = `${SARVAM_KB_BASE}/v1/orgs/${encodeURIComponent(
+    orgId
+  )}/workspaces/${encodeURIComponent(workspaceId)}/kb`;
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { "X-API-Key": apiKey, Accept: "application/json" },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam KB API error (${res.status})`
+    );
+  }
+
+  return Array.isArray(data)
+    ? data
+    : data?.knowledge_bases || data?.kbs || data?.items || data?.data || [];
+}
+
+export async function createSarvamKnowledgeBase({ organizationId, kbName, description = "" }) {
+  const name = String(kbName || "").trim();
+  if (!name) throw new Error("Knowledge base name is required.");
+
+  const { apiKey, orgId, workspaceId } = await getSarvamKbCredentials(organizationId);
+  const url = `${SARVAM_KB_BASE}/v1/orgs/${encodeURIComponent(
+    orgId
+  )}/workspaces/${encodeURIComponent(workspaceId)}/kb`;
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "X-API-Key": apiKey,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      kb_name: name,
+      description: String(description || "SalesBuster CRM product knowledge base").trim(),
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam KB create error (${res.status})`
+    );
+  }
+  return data;
+}
+
+export async function uploadSarvamKnowledgeBaseFile({
+  organizationId,
+  kbId,
+  filename = "salesbuster_kb_2026-12-16.md",
+  content = "",
+}) {
+  const cleanKbId = String(kbId || "").trim();
+  if (!cleanKbId) throw new Error("kbId is required.");
+  if (!String(content || "").trim()) throw new Error("Knowledge base content is empty.");
+
+  const { apiKey, orgId, workspaceId } = await getSarvamKbCredentials(organizationId);
+  const url = `${SARVAM_KB_BASE}/v1/orgs/${encodeURIComponent(
+    orgId
+  )}/workspaces/${encodeURIComponent(workspaceId)}/kb/${encodeURIComponent(cleanKbId)}/files`;
+
+  const form = new FormData();
+  const blob = new Blob([String(content)], { type: "text/markdown" });
+  form.append("file", blob, filename);
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "X-API-Key": apiKey,
+      Accept: "application/json",
+    },
+    body: form,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.message || data?.detail || data?.error || `Sarvam KB upload error (${res.status})`
+    );
+  }
+  return data;
 }
