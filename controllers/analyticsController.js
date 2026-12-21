@@ -9,6 +9,7 @@ import CallRecord from "../models/CallRecord.js";
 import { getIO } from "../socket/socket.js";
 import { recordLeadCallAtomic } from "../services/leadCallService.js";
 import { getISTDateString } from "../ai/assistant/dateUtils.js";
+import { computeRootCauseAnalytics } from "../services/rootCauseAnalyticsService.js";
 
 const subtractDaysFromDateStr = (dateStr, days) => {
   const [y, m, d] = String(dateStr).split("-").map(Number);
@@ -1659,5 +1660,60 @@ export const getSalespersonDailyLeadCalls = async (req, res) => {
   } catch (error) {
     console.error("[getSalespersonDailyLeadCalls] Error:", error);
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Gets manager-only root cause analytics & diagnostic insights
+export const getRootCauseAnalytics = async (req, res) => {
+  try {
+    const normalizedRole = String(req.user?.role || "").toLowerCase().trim();
+    const isSalesPerson = [
+      "sales person",
+      "sales representative",
+      "sales_person",
+    ].includes(normalizedRole);
+
+    if (isSalesPerson) {
+      return res.status(403).json({
+        success: false,
+        message: "Access forbidden: Root cause analytics is restricted to managers and admins.",
+      });
+    }
+
+    const { LeadModel, CallRecordModel, FollowupModel, UserModel } = getModels(req);
+    const clientDate = req.query.clientDate || new Date().toISOString().split("T")[0];
+    const {
+      range,
+      periodLabel,
+      startDateObj,
+      endDateObj,
+    } = getRangeMetadata(
+      req.query.range,
+      clientDate,
+      req.query.from,
+      req.query.to,
+    );
+
+    const data = await computeRootCauseAnalytics({
+      LeadModel,
+      CallRecordModel,
+      FollowupModel,
+      UserModel,
+      clientDate,
+      startDateObj,
+      endDateObj,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        range,
+        periodLabel,
+        ...data,
+      },
+    });
+  } catch (error) {
+    console.error("[getRootCauseAnalytics] Error:", error);
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
