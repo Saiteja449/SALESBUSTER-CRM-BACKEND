@@ -3,7 +3,6 @@ import { resolveSalesperson } from "./salespersonResolver.js";
 import { resolveAnalyticsDateRange } from "./dateRangeResolver.js";
 import { validateAnalyticsQuery, formatPaginatedResponse } from "./analyticsQueryValidator.js";
 import { escapeRegex, wrapUntrustedData } from "../securityUtils.js";
-import { getISTDateBoundaries } from "../dateUtils.js";
 import { composeMongoQuery } from "./queryComposer.js";
 import { buildOwnerDirectory } from "./ownerResolver.js";
 
@@ -110,12 +109,8 @@ export const searchLeadsAdvanced = async ({
   }
 
   // 2. CreatedAt Date Range
-  if (period || startDate || endDate) {
-    const dRange = resolveAnalyticsDateRange({ period: period || "all_time", startDate, endDate, timezone: filters.timezone || "Asia/Kolkata" });
-    if (!dRange.isAllTime) {
-      queryConditions.push({ createdAt: { $gte: dRange.start, $lte: dRange.end } });
-    }
-  }
+  const dRange = resolveAnalyticsDateRange({ period: period || "all_time", startDate, endDate, timezone: filters.timezone || "Asia/Kolkata" });
+  if (!dRange.isAllTime) queryConditions.push(dRange.dateMatchStage());
 
   // 3. Last Activity Date Range
   if (lastActivityPeriod) {
@@ -190,7 +185,7 @@ export const searchLeadsAdvanced = async ({
   // 7. Call status filter
   if (callStatusFilter === "never_called") {
     queryConditions.push({
-      $or: [{ callCount: 0 }, { callCount: { $exists: false } }, { callHistory: { $size: 0 } }],
+      $nor: [{ callCount: { $gt: 0 } }, { "callHistory.0": { $exists: true } }],
     });
   } else if (callStatusFilter === "has_calls") {
     queryConditions.push({
@@ -226,8 +221,8 @@ export const searchLeadsAdvanced = async ({
       });
     }
 
-    const boundaries = getISTDateBoundaries();
-    const todayStr = boundaries.todayStr;
+    const boundaries = resolveAnalyticsDateRange({ timezone: filters.timezone || "Asia/Kolkata" });
+    const todayStr = boundaries.startStr;
     try {
       if (followupStatusFilter === "overdue") {
         const overdueLeadIds = await FollowupModel.distinct("leadId", {
@@ -284,7 +279,7 @@ export const searchLeadsAdvanced = async ({
 
   let queryBuilder = LeadModel.find(finalMatch);
   if (typeof queryBuilder.sort === "function") {
-    queryBuilder = queryBuilder.sort({ createdAt: -1 });
+    queryBuilder = queryBuilder.sort({ createdAt: -1, _id: -1 });
   }
   if (skip > 0 && typeof queryBuilder.skip === "function") {
     queryBuilder = queryBuilder.skip(skip);
@@ -321,6 +316,7 @@ export const searchLeadsAdvanced = async ({
       lastCallDateIST: l.lastCallAt
         ? new Date(l.lastCallAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })
         : "Never Called",
+      lastActivity: l.lastActivity || null,
       createdDateIST: new Date(l.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }),
       notesSnippet: l.notes ? wrapUntrustedData(l.notes.slice(0, 100)) : undefined,
     };
@@ -331,8 +327,11 @@ export const searchLeadsAdvanced = async ({
     page,
     limit,
     records: formatted,
+    timezone: filters.timezone || "Asia/Kolkata",
     filtersApplied: {
       salesperson: salespersonNameOrId || (unassignedOnly ? "Unassigned Only" : "All"),
+      period: dRange.label,
+      lastActivityPeriod,
       status: status || "All",
       service: service || "All",
       inactiveDays: inactiveDays ? `${inactiveDays} days` : "None",

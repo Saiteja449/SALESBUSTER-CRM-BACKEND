@@ -102,7 +102,7 @@ export const createWhatsAppConnectionStatusTool = ({ tenantModels, organization 
 /**
  * Creates Search WhatsApp Conversations tool bound to authenticated tenant context
  */
-export const createSearchConversationsTool = ({ tenantModels }) => {
+export const createSearchConversationsTool = ({ tenantModels, organization }) => {
   return tool(
     async ({
       customerName,
@@ -127,6 +127,7 @@ export const createSearchConversationsTool = ({ tenantModels }) => {
             salespersonNameOrId,
             unreadOnly,
             searchTerm,
+            timezone: organization?.timezone || "Asia/Kolkata",
             period,
             startDate,
             endDate,

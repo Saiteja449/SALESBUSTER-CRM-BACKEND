@@ -12,11 +12,13 @@ export const createConversionAnalyticsTool = ({ tenantModels, organization }) =>
       startDate,
       endDate,
       salespersonNameOrId,
+      page, limit,
       dateBasis = "created_date",
     }) => {
       try {
         const result = await getConversionAnalytics({
           tenantModels,
+          pagination: { page, limit },
           filters: { period, startDate, endDate, salespersonNameOrId, dateBasis, timezone: organization?.timezone || "Asia/Kolkata" },
         });
         return JSON.stringify(result);
@@ -27,12 +29,14 @@ export const createConversionAnalyticsTool = ({ tenantModels, organization }) =>
     {
       name: "get_conversion_analytics",
       description:
-        "Analyzes conversion rates, won deals, salesperson-wise conversion rankings, lead source conversion efficiency, service-wise conversions, lost-lead reasons, and comparative performance. Answers: 'Which rep has the best conversion rate?', 'What is our conversion rate by source?', or 'Which rep has highest missed calls but lowest conversions?'. Internal IDs are for tooling only; never expose MongoDB ObjectIds to the user. Always use resolved human names.",
+        "Reports cohort conversion rates by lead creation date, won revenue, pipeline and paginated salesperson breakdowns. Use conversion_date for wins in a period, created_date for conversion rates. Never expose internal IDs.",
       schema: z.object({
         period: z.string().default("all_time").describe("Period identifier: 'all_time', 'this_month', 'last_month', 'this_week', 'today', 'custom'"),
         startDate: z.string().optional().describe("Start date in YYYY-MM-DD format"),
         endDate: z.string().optional().describe("End date in YYYY-MM-DD format"),
         salespersonNameOrId: z.string().optional().describe("Filter down to a specific salesperson"),
+        page: z.number().int().positive().optional(),
+        limit: z.number().int().positive().max(100).optional(),
         dateBasis: z.enum(["created_date", "conversion_date"]).default("created_date").describe("Use conversion_date to attribute wins by the recorded conversion timestamp."),
       }),
     }

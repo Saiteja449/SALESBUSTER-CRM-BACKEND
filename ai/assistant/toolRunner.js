@@ -80,13 +80,26 @@ export const executeToolCall = async ({
     const rawOutput = await Promise.race([execPromise, timeoutPromise]);
     clearTimeout(timeoutId);
 
-    const safeOutput = truncatePayload(rawOutput, maxPayloadChars);
+    let safeOutput = truncatePayload(rawOutput, maxPayloadChars);
+    let ok = true;
+    try {
+      const data = JSON.parse(safeOutput);
+      if (data?.success === false || data?.ok === false || data?.error ||
+          data?.dataCoverage === "unavailable" || data?.coverage === "unavailable") {
+        ok = false;
+        safeOutput = JSON.stringify({
+          ...data, ok: false, error_code: data.error_code || data.errorCode || "TOOL_ERROR",
+        });
+      }
+    } catch {
+      // Plain text results do not use a status envelope.
+    }
     return {
       output: safeOutput,
       durationMs: Date.now() - startTime,
       toolName,
       toolCallId,
-      ok: true,
+      ok,
     };
   } catch (err) {
     clearTimeout(timeoutId);

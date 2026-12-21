@@ -1,3 +1,4 @@
+import { resolveChatRange } from "../ai/assistant/analytics/dateRangeResolver.js";
 import mongoose from "mongoose";
 import AIAssistantChat from "../models/AIAssistantChat.js";
 import { runSalesManagerAssistant, extractTextFromAiContent } from "../ai/assistant/aiAssistantService.js";
@@ -23,6 +24,13 @@ export const sendMessage = async (req, res) => {
         success: false,
         message: "Message text is required.",
       });
+    }
+
+    let selectedRange;
+    try {
+      selectedRange = resolveChatRange(req.body.timeRange, req.organization?.timezone);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
     }
 
     const orgId = req.organization?._id || req.user?.organizationId;
@@ -69,6 +77,7 @@ export const sendMessage = async (req, res) => {
     // 3. Execute LangChain Agent
     const { reply, options, toolsUsed, modelUsed, executionTimeMs } = await runSalesManagerAssistant({
       userMessage: cleanMessage,
+      selectedRange,
       history,
       tenantModels: req.tenantModels,
       organization: req.organization,

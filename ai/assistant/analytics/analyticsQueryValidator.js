@@ -70,8 +70,8 @@ export const formatPaginatedResponse = ({
     limit,
     hasMore,
     continuationHint: hasMore
-      ? `Showing page ${page} of ${totalPages}. Call the same tool with page: ${page + 1} to inspect additional records.`
-      : "All matching records have been retrieved.",
+      ? `Showing page ${page} of ${totalPages}. Call the same tool with page: ${page + 1} and limit: ${limit} to inspect additional records.`
+      : coverage === "complete" ? "Last page." : "Coverage is incomplete. Review warnings before reporting results.",
     filtersApplied,
     ...(summary ? { summary } : {}),
     records,

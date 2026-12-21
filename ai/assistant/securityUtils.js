@@ -45,48 +45,50 @@ export const truncatePayload = (payload, maxChars = 12000) => {
   if (payload.length <= maxChars) {
     return payload;
   }
-  const excess = payload.length - maxChars;
-
-  // If payload is a JSON object, safely trim records array to maintain valid JSON
   try {
     const obj = JSON.parse(payload);
-    if (obj && typeof obj === "object") {
-      const arrayKey = ["records", "leads", "calls", "items", "data", "followups", "messages", "conversations"].find(
-        (k) => Array.isArray(obj[k]) && obj[k].length > 1
-      );
-      if (arrayKey && obj[arrayKey].length > 1) {
-        while (obj[arrayKey].length > 1 && JSON.stringify(obj).length > maxChars) {
-          obj[arrayKey].pop();
-        }
-        obj.isTruncated = true;
-        obj.hasMore = true;
-        obj.coverage = "partial";
-        obj.dataCoverage = "partial";
-        if (typeof obj.totalCount === "number" && obj.totalCount > 0) {
-          obj.totalMatchingCount = obj.totalCount;
-        }
-        obj.returnedCount = obj[arrayKey].length;
-        obj.showingCount = obj[arrayKey].length;
-        obj.truncationNotice = `[TRUNCATED ${excess} CHARS: Showing first ${obj[arrayKey].length} records to protect context window. Request next page to view remaining records.]`;
-        return JSON.stringify(obj);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      // The service envelope exposes a legacy alias for the same page.
+      if (Array.isArray(obj.records)) {
+        const records = JSON.stringify(obj.records);
+        if (JSON.stringify(obj.leads) === records) delete obj.leads;
+        if (JSON.stringify(obj.summary?.salespersonPerformance) === records) delete obj.summary.salespersonPerformance;
+        const compact = JSON.stringify(obj);
+        if (compact.length <= maxChars) return compact;
       }
-
-      // If no array or array length 1, truncate string fields within the JSON object to preserve valid JSON
-      for (const key of Object.keys(obj)) {
-        if (typeof obj[key] === "string" && obj[key].length > 200) {
-          obj[key] = obj[key].slice(0, 200) + "... [truncated]";
+      const key = ["records", "leads", "calls", "items", "data", "followups", "messages", "conversations"]
+        .find(k => Array.isArray(obj[k]) && obj[k].length > 1);
+      if (key) {
+        const rows = obj[key];
+        const offset = ((obj.page || 1) - 1) * (obj.limit || rows.length);
+        const total = obj.totalMatchingCount ?? obj.totalCount;
+        // Resize the page only when the same starting offset is representable.
+        // Subsequent requests must use the new limit as well as the new page.
+        for (let limit = rows.length - 1; limit > 0; limit--) {
+          if (offset % limit) continue;
+          const page = offset / limit + 1;
+          const hint = "Continue with page " + (page + 1) + " and limit " + limit + " using identical filters.";
+          const candidate = JSON.stringify({
+            ...obj, [key]: rows.slice(0, limit), page, limit,
+            totalMatchingCount: total, totalPages: total == null ? undefined : Math.ceil(total / limit),
+            isTruncated: true, hasMore: true, coverage: "partial", dataCoverage: "partial",
+            returnedCount: limit, showingCount: limit, continuationHint: hint,
+            truncationNotice: "Page shortened to fit the response budget.",
+          });
+          if (candidate.length <= maxChars) return candidate;
         }
       }
-      obj.isTruncated = true;
-      obj.coverage = "partial";
-      obj.dataCoverage = "partial";
-      obj.truncationNotice = `[TRUNCATED ${excess} CHARS: Content truncated to protect context window.]`;
-      return JSON.stringify(obj);
+      return JSON.stringify({
+        ok: false, error_code: "PAYLOAD_TOO_LARGE", coverage: "partial", isTruncated: true,
+        totalMatchingCount: obj.totalMatchingCount ?? obj.totalCount,
+        message: "Response too large. Narrow the filters or request fewer fields. No rows delivered.",
+      });
     }
-  } catch (_) {}
-
-  // Fallback for plain text or non-array JSON
-  return `${payload.slice(0, maxChars)}... [TRUNCATED ${excess} CHARS: Request more specific filters or lower limit to see remaining records]`;
+  } catch {
+    // Plain text tools do not have a structured page.
+  }
+  const suffix = "... [TRUNCATED: narrow the query]";
+  return payload.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
 };
 
 /**

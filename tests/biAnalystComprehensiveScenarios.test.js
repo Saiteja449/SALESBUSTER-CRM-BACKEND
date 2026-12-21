@@ -501,9 +501,7 @@ describe("BI Analyst Comprehensive Verification Suite", () => {
       const mockCallRecordModel = {
         find: () => ({
           sort: () => ({
-            limit: () => ({
-              lean: async () => [unlinkedCallRecord],
-            }),
+            lean: async () => [unlinkedCallRecord],
           }),
         }),
         countDocuments: async () => 1,
@@ -591,6 +589,7 @@ describe("BI Analyst Comprehensive Verification Suite", () => {
         customerName: "Kiran Kumar",
         phone: "+919876555555",
         chatSummary: {
+          messagesAnalyzed: 2,
           summary: "Customer inquired about pricing for CRM enterprise licenses.",
           keyPoints: ["Interested in 25 sales rep seats", "Requested discount on annual plan"],
           sentiment: "Positive",
@@ -618,6 +617,7 @@ describe("BI Analyst Comprehensive Verification Suite", () => {
       };
 
       const mockMsgModel = {
+        countDocuments: async () => mockMessages.length,
         find: () => ({
           sort: () => ({
             limit: () => ({
@@ -1088,9 +1088,11 @@ describe("BI Analyst Comprehensive Verification Suite", () => {
       assert.equal(res.summary.convertedLeads, 1);
       assert.equal(res.summary.convertedRevenueINR, "₹2,50,000");
 
-      // Verify that conversion_date basis checked updatedAt or createdAt
-      const matchStr = JSON.stringify(capturedAggregationMatch);
-      assert.ok(matchStr.includes("updatedAt"), "Must evaluate updatedAt for conversion_date basis");
+      assert.equal(res.summary.conversionRatePercent, null);
+      assert.equal(capturedAggregationMatch.convertedAt.$gte.toISOString(), "2026-10-31T18:30:00.000Z");
+      assert.equal(capturedAggregationMatch.convertedAt.$lte.toISOString(), "2026-11-30T18:29:59.999Z");
+      assert.equal(capturedAggregationMatch.createdAt, undefined);
+      assert.equal(capturedAggregationMatch.updatedAt, undefined);
     });
   });
 

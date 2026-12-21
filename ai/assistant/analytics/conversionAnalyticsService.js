@@ -89,6 +89,8 @@ export const getConversionAnalytics = async ({
     }
   }
 
+  // A win-date report selects only wins. It cannot measure cohort conversion.
+  const winsOnly = filters.dateBasis === "conversion_date" && !dateRange.isAllTime;
   const baseClauses = [];
   if (!dateRange.isAllTime) {
     if (filters.dateBasis === "conversion_date") {
@@ -173,8 +175,8 @@ export const getConversionAnalytics = async ({
     },
   ]);
 
-  const legacyConvertedCount = filters.dateBasis === "conversion_date" && typeof LeadModel.countDocuments === "function"
-    ? await LeadModel.countDocuments({ status: { $regex: /^converted$/i }, convertedAt: null })
+  const legacyConvertedCount = winsOnly && typeof LeadModel.countDocuments === "function"
+    ? await LeadModel.countDocuments(composeMongoQuery(repResolution?.leadAssignedFilter, { status: { $regex: /^converted$/i }, convertedAt: null }))
     : 0;
 
   const totals = facetResults?.totals[0] || {
@@ -208,7 +210,7 @@ export const getConversionAnalytics = async ({
       existing.totalLeads += rep.totalLeads;
       existing.convertedLeads += rep.convertedLeads;
       existing.lostLeads += rep.lostLeads;
-      existing.rawDealValue += (rep.dealValue || 0);
+      existing.rawDealValue += (rep.convertedRevenue ?? rep.dealValue ?? 0);
     } else {
       repMapMerged.set(repName, {
         salesperson: repName,
@@ -217,7 +219,7 @@ export const getConversionAnalytics = async ({
         totalLeads: rep.totalLeads,
         convertedLeads: rep.convertedLeads,
         lostLeads: rep.lostLeads,
-        rawDealValue: rep.dealValue || 0,
+        rawDealValue: rep.convertedRevenue ?? rep.dealValue ?? 0,
       });
     }
   }
@@ -231,13 +233,13 @@ export const getConversionAnalytics = async ({
       totalLeads: rep.totalLeads,
       convertedLeads: rep.convertedLeads,
       lostLeads: rep.lostLeads,
-      conversionRate: `${repRate}%`,
+      conversionRate: winsOnly ? null : `${repRate}%`,
       revenueINR: `₹${(rep.rawDealValue || 0).toLocaleString("en-IN")}`,
       rawDealValue: rep.rawDealValue || 0,
     };
   });
 
-  repList.sort((a, b) => b.convertedLeads - a.convertedLeads);
+  repList.sort((a, b) => b.convertedLeads - a.convertedLeads || a.salesperson.localeCompare(b.salesperson));
 
   const paginatedReps = repList.slice(skip, skip + limit);
 
@@ -246,7 +248,8 @@ export const getConversionAnalytics = async ({
     salespersonEvaluated: repResolution?.canonicalName || "All Sales Representatives",
     totalLeads,
     convertedLeads,
-    conversionRatePercent: `${conversionRate}%`,
+    conversionRateBasis: winsOnly ? "Unavailable for wins only. Query created_date for cohort conversion." : "Lead creation cohort",
+    conversionRatePercent: winsOnly ? null : `${conversionRate}%`,
     convertedRevenueINR: `₹${(totals.convertedRevenue !== undefined ? totals.convertedRevenue : totalDealValue).toLocaleString("en-IN")}`,
     activePipelineValueINR: `₹${(totals.activePipelineValue || 0).toLocaleString("en-IN")}`,
     pipelineValueINR: `₹${(totals.activePipelineValue !== undefined ? totals.activePipelineValue : totalDealValue).toLocaleString("en-IN")}`,

@@ -1,8 +1,9 @@
+import { queryRows } from "./queryRows.js";
 import mongoose from "mongoose";
 import { resolveSalesperson } from "./salespersonResolver.js";
 import { resolveAnalyticsDateRange } from "./dateRangeResolver.js";
 import { validateAnalyticsQuery, formatPaginatedResponse } from "./analyticsQueryValidator.js";
-import { formatDuration, getISTDateBoundaries, getISTDateString } from "../dateUtils.js";
+import { formatDuration } from "../dateUtils.js";
 import { escapeRegex } from "../securityUtils.js";
 import { composeMongoQuery } from "./queryComposer.js";
 import { buildOwnerDirectory } from "./ownerResolver.js";
@@ -28,6 +29,41 @@ const matchesSalesperson = (repRes, repId, repName) => {
   );
   return Boolean(idMatch || nameMatch);
 };
+
+function historyWindow(range) {
+  if (range.isAllTime) return {};
+  const bounds = { $gte: range.start, $lte: range.end };
+  // Legacy entries without a timestamp fall back to the lead creation date.
+  return { $or: [{ callHistory: { $elemMatch: { calledAt: bounds } } }, { createdAt: bounds }] };
+}
+
+function createCallIndex() {
+  const calls = new Map();
+  const times = new Map();
+  function keys(id, phone) {
+    const digits = String(phone || "").replace(/\D/g, "").slice(-10);
+    return [id && "id:" + id, digits && "phone:" + digits].filter(Boolean);
+  }
+  return {
+    calls,
+    add(eventId, call) {
+      calls.set(eventId, call);
+      const time = +new Date(call.calledAt);
+      for (const key of keys(call.leadId, call.customerPhone)) {
+        if (!times.has(key)) times.set(key, new Set());
+        times.get(key).add(time);
+      }
+    },
+    hasNearby(lead, date) {
+      return keys(lead._id, lead.phone).some(key => {
+        for (const time of times.get(key) || []) {
+          if (Math.abs(time - date.getTime()) < 3000) return true;
+        }
+        return false;
+      });
+    },
+  };
+}
 
 const matchesCustomerPhone = (filterPhone, recordPhone) => {
   if (!filterPhone) return true;
@@ -184,7 +220,7 @@ export const searchCallRecords = async ({
   const coverageWarnings = [];
   let isPartialCoverage = false;
 
-  const deduplicatedCalls = new Map();
+  const { calls: deduplicatedCalls, add, hasNearby } = createCallIndex();
   const seenCallEventIds = new Set();
 
   // Query CallRecord collection
@@ -193,18 +229,12 @@ export const searchCallRecords = async ({
     try {
       let q = CallRecordModel.find(callRecordMatch);
       if (typeof q.sort === "function") q = q.sort({ calledAt: -1 });
-      if (typeof q.limit === "function") q = q.limit(500); // bounded safe retrieval
-      const records = typeof q.lean === "function" ? await q.lean() : await q;
-      if (Array.isArray(records) && records.length >= 500) {
-        isPartialCoverage = true;
-        coverageWarnings.push("CallRecord query reached retrieval cap of 500 records; additional historical records exist.");
-      }
-      for (const rec of records || []) {
+      for await (const rec of queryRows(q)) {
         if (!matchesSalesperson(repResolution, rec.salespersonId, rec.salespersonName)) continue;
         if (!matchesCustomerPhone(customerPhone, rec.customerPhone)) continue;
         const eventId = rec.callEventId || `cr_${rec._id}`;
         seenCallEventIds.add(eventId);
-        deduplicatedCalls.set(eventId, {
+        add(eventId, {
           callEventId: rec.callEventId || eventId,
           leadId: rec.leadId,
           salespersonId: rec.salespersonId,
@@ -231,14 +261,12 @@ export const searchCallRecords = async ({
   let leadQuerySuccess = false;
   if (canQuery(LeadModel)) {
     try {
-      const leadMatch = composeMongoQuery(...leadClauses, { "callHistory.0": { $exists: true } });
+      const leadMatch = composeMongoQuery(historyWindow(dateRange), ...leadClauses, { "callHistory.0": { $exists: true } });
       let lq = LeadModel.find(leadMatch);
       if (typeof lq.select === "function") lq = lq.select("name phone status assignedTo callHistory createdAt");
-      if (typeof lq.limit === "function") lq = lq.limit(200);
-      const leadsWithCalls = typeof lq.lean === "function" ? await lq.lean() : await lq;
-
-      for (const lead of leadsWithCalls || []) {
+      for await (const lead of queryRows(lq)) {
         for (const ch of lead.callHistory || []) {
+          if (source && (ch.source || "Call").toLowerCase() !== source.trim().toLowerCase()) continue;
           const calledAtDate = ch.calledAt ? new Date(ch.calledAt) : new Date(lead.createdAt);
           if (!dateRange.isAllTime && (calledAtDate < dateRange.start || calledAtDate > dateRange.end)) {
             continue;
@@ -261,37 +289,9 @@ export const searchCallRecords = async ({
           if (seenCallEventIds.has(eventId)) continue;
 
           // Check if an identical call from the same lead was already registered
-          const compositeKey = `${lead._id}_${calledAtDate.getTime()}`;
-          let alreadySeen = false;
-          for (const existing of deduplicatedCalls.values()) {
-            if (
-              existing.leadId &&
-              existing.leadId.toString() === lead._id.toString() &&
-              Math.abs(new Date(existing.calledAt).getTime() - calledAtDate.getTime()) < 3000
-            ) {
-              alreadySeen = true;
-              break;
-            }
-          }
-          if (!alreadySeen && lead.phone) {
-            const lDigits = String(lead.phone).replace(/\D/g, "").slice(-10);
-            for (const existing of deduplicatedCalls.values()) {
-              const eDigits = String(existing.customerPhone || "").replace(/\D/g, "").slice(-10);
-              if (
-                lDigits &&
-                eDigits &&
-                lDigits === eDigits &&
-                Math.abs(new Date(existing.calledAt).getTime() - calledAtDate.getTime()) < 3000
-              ) {
-                alreadySeen = true;
-                break;
-              }
-            }
-          }
-          if (alreadySeen) continue;
-
+          if (hasNearby(lead, calledAtDate)) continue;
           seenCallEventIds.add(eventId);
-          deduplicatedCalls.set(eventId, {
+          add(eventId, {
             callEventId: ch.callEventId || eventId,
             leadId: lead._id,
             salespersonId: ch.salespersonId || lead.assignedTo,
@@ -303,7 +303,7 @@ export const searchCallRecords = async ({
             duration: ch.duration || 0,
             calledAt: calledAtDate,
             recordingUrl: ch.recordingUrl || null,
-            source: "Call",
+            source: ch.source || "Call",
           });
         }
       }
@@ -325,7 +325,7 @@ export const searchCallRecords = async ({
   }
 
   const allCalls = Array.from(deduplicatedCalls.values());
-  allCalls.sort((a, b) => new Date(b.calledAt) - new Date(a.calledAt));
+  allCalls.sort((a, b) => new Date(b.calledAt) - new Date(a.calledAt) || String(a.callEventId).localeCompare(String(b.callEventId)));
 
   const totalCount = allCalls.length;
   const pagedCalls = allCalls.slice(skip, skip + limit);
@@ -341,7 +341,10 @@ export const searchCallRecords = async ({
       for (const ld of leadDocs) {
         leadInfoMap.set(ld._id.toString(), ld);
       }
-    } catch (_) {}
+    } catch {
+      isPartialCoverage = true;
+      coverageWarnings.push("Could not retrieve related lead or follow-up details.");
+    }
   }
 
   const ownerDir = await buildOwnerDirectory({ tenantModels });
@@ -418,8 +421,10 @@ export const searchCallRecords = async ({
     limit,
     records: formattedRecords,
     summary,
+    timezone: filters.timezone || "Asia/Kolkata",
     coverage: finalCoverage,
     errorCode: finalCoverage === "unavailable" ? "CALL_QUERY_FAILED" : null,
+    coverageWarnings,
     message: coverageWarnings.length > 0 ? coverageWarnings.join("; ") : "",
     filtersApplied: {
       period: dateRange.label,
@@ -516,8 +521,9 @@ export const getMissedCallAnalytics = async ({
   }
   const FollowupModel = tenantModels.Followup;
 
-  const boundaries = getISTDateBoundaries();
-  const todayStr = boundaries.todayStr;
+  const timezone = filters.timezone || "Asia/Kolkata";
+  const todayStr = resolveAnalyticsDateRange({ timezone }).startStr;
+  const dayFormatter = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
 
   // Compose CallRecord match query safely
   const crClauses = [
@@ -537,7 +543,7 @@ export const getMissedCallAnalytics = async ({
 
   const missedMatch = composeMongoQuery(...crClauses);
 
-  const deduplicatedCalls = new Map();
+  const { calls: deduplicatedCalls, add, hasNearby } = createCallIndex();
   const seenCallEventIds = new Set();
   const coverageWarnings = [];
   let isPartialCoverage = false;
@@ -548,18 +554,12 @@ export const getMissedCallAnalytics = async ({
     try {
       let q = CallRecordModel.find(missedMatch);
       if (typeof q.sort === "function") q = q.sort({ calledAt: -1 });
-      if (typeof q.limit === "function") q = q.limit(1000); // bounded retrieval
-      const crRecords = typeof q.lean === "function" ? await q.lean() : await q;
-      if (Array.isArray(crRecords) && crRecords.length >= 1000) {
-        isPartialCoverage = true;
-        coverageWarnings.push("CallRecord query reached maximum retrieval cap of 1000 records; additional historical records exist.");
-      }
-      for (const rec of crRecords || []) {
+      for await (const rec of queryRows(q)) {
         if (!matchesSalesperson(repResolution, rec.salespersonId, rec.salespersonName)) continue;
         if (!matchesCustomerPhone(customerPhone, rec.customerPhone)) continue;
         const eventId = rec.callEventId || `cr_${rec._id}`;
         seenCallEventIds.add(eventId);
-        deduplicatedCalls.set(eventId, {
+        add(eventId, {
           callEventId: rec.callEventId || eventId,
           leadId: rec.leadId,
           salespersonId: rec.salespersonId,
@@ -602,13 +602,10 @@ export const getMissedCallAnalytics = async ({
         leadClauses.push({ phone: new RegExp(escapeRegex(last10) + "$") });
       }
 
-      const leadMatch = composeMongoQuery(...leadClauses);
+      const leadMatch = composeMongoQuery(historyWindow(dateRange), ...leadClauses);
       let lq = LeadModel.find(leadMatch);
       if (typeof lq.select === "function") lq = lq.select("name phone status assignedTo createdAt callHistory");
-      if (typeof lq.limit === "function") lq = lq.limit(500);
-      const matchingLeads = typeof lq.lean === "function" ? await lq.lean() : await lq;
-
-      for (const ld of matchingLeads || []) {
+      for await (const ld of queryRows(lq)) {
         const missedEntries = (ld.callHistory || []).filter(
           (c) => c.status === "missed" || c.callType === "missed"
         );
@@ -626,36 +623,9 @@ export const getMissedCallAnalytics = async ({
             if (seenCallEventIds.has(eventId)) continue;
 
             // Check if call already recorded from CallRecord for same lead & timestamp
-            let alreadySeen = false;
-            for (const existing of deduplicatedCalls.values()) {
-              if (
-                existing.leadId &&
-                existing.leadId.toString() === ld._id.toString() &&
-                Math.abs(new Date(existing.calledAt).getTime() - cDate.getTime()) < 3000
-              ) {
-                alreadySeen = true;
-                break;
-              }
-            }
-            if (!alreadySeen && ld.phone) {
-              const lDigits = String(ld.phone).replace(/\D/g, "").slice(-10);
-              for (const existing of deduplicatedCalls.values()) {
-                const eDigits = String(existing.customerPhone || "").replace(/\D/g, "").slice(-10);
-                if (
-                  lDigits &&
-                  eDigits &&
-                  lDigits === eDigits &&
-                  Math.abs(new Date(existing.calledAt).getTime() - cDate.getTime()) < 3000
-                ) {
-                  alreadySeen = true;
-                  break;
-                }
-              }
-            }
-            if (alreadySeen) continue;
-
+            if (hasNearby(ld, cDate)) continue;
             seenCallEventIds.add(eventId);
-            deduplicatedCalls.set(eventId, {
+            add(eventId, {
               callEventId: me.callEventId || eventId,
               leadId: ld._id,
               salespersonId: repId,
@@ -676,9 +646,9 @@ export const getMissedCallAnalytics = async ({
             if (!matchesSalesperson(repResolution, repId, repName)) continue;
             if (!matchesCustomerPhone(customerPhone, ld.phone)) continue;
             const eventId = `lead_missed_${ld._id}`;
-            if (!seenCallEventIds.has(eventId)) {
+            if (!seenCallEventIds.has(eventId) && !hasNearby(ld, cDate)) {
               seenCallEventIds.add(eventId);
-              deduplicatedCalls.set(eventId, {
+              add(eventId, {
                 callEventId: eventId,
                 leadId: ld._id,
                 salespersonId: ld.assignedTo,
@@ -726,7 +696,10 @@ export const getMissedCallAnalytics = async ({
       for (const l of leads || []) {
         leadDocMap.set(l._id.toString(), l);
       }
-    } catch (_) {}
+    } catch {
+      isPartialCoverage = true;
+      coverageWarnings.push("Could not retrieve related lead or follow-up details.");
+    }
   }
 
   if (canQuery(FollowupModel) && leadIdList.length > 0) {
@@ -741,7 +714,10 @@ export const getMissedCallAnalytics = async ({
         }
         followupMap.get(lid).push(fu);
       }
-    } catch (_) {}
+    } catch {
+      isPartialCoverage = true;
+      coverageWarnings.push("Could not retrieve related lead or follow-up details.");
+    }
   }
 
   // Filter and enrich
@@ -832,7 +808,7 @@ export const getMissedCallAnalytics = async ({
       unassignedCount++;
     }
 
-    const dStr = getISTDateString(c.rawCalledAt);
+    const dStr = dayFormatter.format(new Date(c.rawCalledAt));
     dateCounts[dStr] = (dateCounts[dStr] || 0) + 1;
 
     leadStatusCounts[c.leadStatus] = (leadStatusCounts[c.leadStatus] || 0) + 1;
@@ -844,7 +820,7 @@ export const getMissedCallAnalytics = async ({
   }
 
   // Paginated records
-  filteredCalls.sort((a, b) => new Date(b.rawCalledAt) - new Date(a.rawCalledAt));
+  filteredCalls.sort((a, b) => new Date(b.rawCalledAt) - new Date(a.rawCalledAt) || String(a.callEventId).localeCompare(String(b.callEventId)));
   const pagedRecords = filteredCalls.slice(skip, skip + limit).map((r) => {
     const { rawCalledAt, followupCategory, salespersonId, ...rest } = r;
     return rest;
@@ -891,8 +867,10 @@ export const getMissedCallAnalytics = async ({
     limit,
     records: pagedRecords,
     summary,
+    timezone: filters.timezone || "Asia/Kolkata",
     coverage: finalCoverage,
     errorCode: finalCoverage === "unavailable" ? "MISSED_CALL_QUERY_FAILED" : null,
+    coverageWarnings,
     message: coverageWarnings.length > 0 ? coverageWarnings.join("; ") : "",
     filtersApplied: {
       period: dateRange.label,

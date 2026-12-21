@@ -74,7 +74,7 @@ export const buildAssistantTools = ({ tenantModels, organization, user, socket }
     createRecordingAnalyticsTool({ tenantModels, organization }),
     createWhatsAppAnalyticsTool({ tenantModels, organization }),
     createWhatsAppConnectionStatusTool({ tenantModels, organization }),
-    createSearchConversationsTool({ tenantModels }),
+    createSearchConversationsTool({ tenantModels, organization }),
     createConversationMessagesTool({ tenantModels }),
     createSummarizeConversationTool({ tenantModels, organization }),
     createPhoneLookupTool({ tenantModels }),

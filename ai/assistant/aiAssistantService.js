@@ -6,7 +6,7 @@ import {
   ToolMessage,
 } from "@langchain/core/messages";
 import { buildAssistantTools } from "./tools/index.js";
-import { getISTDateBoundaries } from "./dateUtils.js";
+import { resolveAnalyticsDateRange } from "./analytics/dateRangeResolver.js";
 import { executeToolCall } from "./toolRunner.js";
 import { fingerprintToolCall } from "./securityUtils.js";
 import { recordAiUsage } from "../../services/aiUsageService.js";
@@ -109,6 +109,7 @@ const parseOptionsFromText = (text) => {
 export const runSalesManagerAssistant = async ({
   userMessage,
   history = [],
+  selectedRange,
   tenantModels,
   organization,
   user,
@@ -140,8 +141,9 @@ export const runSalesManagerAssistant = async ({
 
   const modelWithTools = model.bindTools(tools);
 
-  // 4. Construct System Prompt with Real-World IST Temporal Grounding
-  const boundaries = getISTDateBoundaries();
+  const timezone = organization?.timezone || "Asia/Kolkata";
+  const today = resolveAnalyticsDateRange({ timezone });
+  const yesterday = resolveAnalyticsDateRange({ period: "yesterday", timezone });
   const orgName = organization?.name || "Our Organization";
   const managerName = user?.name || "Sales Manager";
 
@@ -149,13 +151,14 @@ export const runSalesManagerAssistant = async ({
 You have real-time access to the live MongoDB database of the CRM via specialized analytics tools.
 
 =======================================================
-REAL-WORLD SYSTEM TEMPORAL CONTEXT (India Standard Time - IST):
-- Current Date: ${boundaries.todayStr} (${new Date().toLocaleDateString("en-IN", { weekday: "long", timeZone: "Asia/Kolkata" })})
-- Current Time: ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" })} IST
-- Today Window: ${boundaries.today.label}
-- This Morning Window: 06:00 AM to 12:00 PM IST
-- Yesterday: ${boundaries.yesterday.label}
-- Current Month: ${boundaries.thisMonth.label}
+ORGANIZATION CALENDAR (${timezone}):
+- Today: ${today.startStr}. Yesterday: ${yesterday.startStr}. Local time: ${new Date().toLocaleString("en-IN", { weekday: "long", hour: "2-digit", minute: "2-digit", timeZone: timezone })}.
+- ${selectedRange ? `Default reporting dates: ${selectedRange.startStr} through ${selectedRange.endStr} inclusive. Pass these as startDate and endDate for undated reports.` : "No reporting dates selected."}
+- Explicit dates, comparisons and all-time requests take priority. Preserve prior dates for follow-up refinements. Do not apply reporting dates to identity lookups.
+- Distinguish lead creation (period), activity (lastActivityPeriod), and wins (dateBasis conversion_date). Use created_date for cohort conversion rates. For both wins and rates query both bases.
+- Supported periods include this_year, last_year, this_quarter, last_quarter, last_90_days and last_N_days. For other windows supply exact dates.
+- Check every requested metric, entity and field against tool outputs. For full lists follow continuationHint with the same filters until complete or state exactly what remains. Never infer missing records or totals from a page.
+- On invalid arguments correct the query or ask for clarification. Treat ok:false, success:false or error as a failed lookup.
 =======================================================
 
 CORE CRM INTELLIGENCE TOOLS & USAGE:
@@ -178,10 +181,10 @@ CORE CRM INTELLIGENCE TOOLS & USAGE:
    - Supports active, inactive, and historical representatives.
    - Use for rep leaderboard, comparing salespeople (e.g. Shanmukh vs Jhansi), or rep activity.
 5. 'search_leads_advanced': Multi-filter lead search.
-   - Filters: assigned salesperson (including unassigned), creation date range, last activity date, status, source, service, priority, call status (has_calls, missed_calls, never_called), follow-up status (overdue, pending_today, no_followup, no_pending_followup), inactive days (e.g. not contacted for 7 days).
+   - Filters: assigned salesperson (including unassigned), creation date range, last activity date, status, source, service, priority, call status (has_calls, has_missed_calls, never_called), follow-up status (overdue, pending_today, no_followup, no_pending_followup), inactive days (e.g. not contacted for 7 days).
 6. 'get_followup_analytics': In-depth follow-up and task reports.
    - Pending, overdue, today, upcoming, completed follow-ups, priority breakdown, rep-wise follow-up load, missed-call follow-ups.
-7. 'get_conversion_analytics': Win rates, conversions by salesperson, by source, by service, lost-lead reasons, and comparing high-call vs low-conversion reps. Distinguishes Converted Revenue (realized from converted deals) from Active Pipeline Value (open deals).
+7. 'get_conversion_analytics': Win rates and conversions by salesperson. For source or service groups use filtered lead counts. Distinguishes Converted Revenue (realized from converted deals) from Active Pipeline Value (open deals).
 8. 'get_recording_analytics': Call audio recordings, transcriptions, analysis status, missing recordings for connected calls.
 9. 'get_whatsapp_analytics': Messages sent/received, response rate, unread customer messages, and messaging activity. Use for unread/volume metrics, not total chat/conversation counts.
 10. 'get_whatsapp_connection_status': WhatsApp session status across sales team members (connected, connecting, qr, disconnected), connection type, and last sync time.
@@ -240,7 +243,15 @@ QUERY PLANNING & EXECUTION INVARIANTS:
 
   // Add recent past turns (up to last 10 messages for context)
   if (Array.isArray(history) && history.length > 0) {
-    const recentHistory = history.slice(-10);
+    // Budget by content so short follow-up questions retain earlier filters.
+    let remaining = 32000;
+    let first = history.length;
+    while (first > 0) {
+      remaining -= String(history[first - 1]?.content || "").length + 100;
+      if (remaining < 0) break;
+      first--;
+    }
+    const recentHistory = history.slice(first);
     for (const h of recentHistory) {
       if (h.role === "user" && h.content) {
         messages.push(new HumanMessage(h.content));

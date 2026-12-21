@@ -1,3 +1,4 @@
+import { queryRows } from "./queryRows.js";
 import mongoose from "mongoose";
 import { resolveSalesperson, listAllSalespeople } from "./salespersonResolver.js";
 import { resolveAnalyticsDateRange } from "./dateRangeResolver.js";
@@ -36,12 +37,13 @@ export const getRecordingAnalytics = async ({
   const LeadModel = tenantModels.Lead;
   const CallRecordModel = tenantModels.CallRecord;
 
-  if (!canQuery(LeadModel)) {
+  const dateRange = resolveAnalyticsDateRange({ period, startDate, endDate, timezone: filters.timezone || "Asia/Kolkata" });
+  if (missingRecordingsOnly ? !canQuery(CallRecordModel) : !canQuery(LeadModel) && !canQuery(CallRecordModel)) {
     return formatPaginatedResponse({
       success: false,
       coverage: "unavailable",
-      errorCode: "LEAD_MODEL_UNAVAILABLE",
-      message: "Lead model is not available in tenant database.",
+      errorCode: "RECORDING_SOURCE_UNAVAILABLE",
+      message: "Required recording data is unavailable in the tenant database.",
       page,
       limit,
       totalCount: 0,
@@ -53,7 +55,6 @@ export const getRecordingAnalytics = async ({
     });
   }
 
-  const dateRange = resolveAnalyticsDateRange({ period, startDate, endDate, timezone: filters.timezone || "Asia/Kolkata" });
 
   let repResolution = null;
   if (salespersonNameOrId) {
@@ -92,6 +93,10 @@ export const getRecordingAnalytics = async ({
   }
 
   const allRecordings = [];
+  const coverageWarnings = [];
+  if (!missingRecordingsOnly && !canQuery(LeadModel)) {
+    coverageWarnings.push("Lead recordings unavailable. Only call records could be checked.");
+  }
 
   // Extract from Lead.recordings safely
   const leadClauses = [{ "recordings.0": { $exists: true } }];
@@ -101,13 +106,13 @@ export const getRecordingAnalytics = async ({
 
   const leadMatch = composeMongoQuery(...leadClauses);
 
-  const leadsWithRecordings = await LeadModel.find(leadMatch)
-    .select("name company phone status assignedTo recordings")
-    .lean();
+  const leadsWithRecordings = !missingRecordingsOnly && canQuery(LeadModel)
+    ? queryRows(LeadModel.find(leadMatch).select("name company phone status assignedTo recordings createdAt"))
+    : [];
 
   const ownerDir = await buildOwnerDirectory({ tenantModels });
 
-  for (const lead of leadsWithRecordings || []) {
+  for await (const lead of leadsWithRecordings) {
     for (const rec of lead.recordings || []) {
       const upDate = rec.uploadedAt ? new Date(rec.uploadedAt) : (lead.createdAt ? new Date(lead.createdAt) : new Date(0));
       if (!dateRange.isAllTime && (upDate < dateRange.start || upDate > dateRange.end)) {
@@ -144,7 +149,8 @@ export const getRecordingAnalytics = async ({
   }
 
   // Extract recordings from CallRecord collection where recordingUrl exists
-  if (!missingRecordingsOnly && canQuery(CallRecordModel)) {
+  if (!missingRecordingsOnly && (!analysisStatus || ["all", "completed"].includes(analysisStatus)) && canQuery(CallRecordModel)) {
+    const seenUrls = new Set(allRecordings.map(r => r.recordingUrl));
     const crClauses = [
       { recordingUrl: { $exists: true, $ne: null } },
     ];
@@ -156,16 +162,11 @@ export const getRecordingAnalytics = async ({
     }
     const crMatch = composeMongoQuery(...crClauses);
     try {
-      const crWithRecordings = await CallRecordModel.find(crMatch)
-        .sort({ calledAt: -1 })
-        .limit(300)
-        .lean();
-
-      for (const cr of crWithRecordings || []) {
+      const query = CallRecordModel.find(crMatch).sort({ calledAt: -1, _id: -1 });
+      for await (const cr of queryRows(query)) {
         const recUrl = cr.recordingUrl;
-        if (recUrl && allRecordings.some((r) => r.recordingUrl === recUrl)) {
-          continue;
-        }
+        if (!recUrl || seenUrls.has(recUrl)) continue;
+        seenUrls.add(recUrl);
 
         const calledDate = cr.calledAt ? new Date(cr.calledAt) : new Date(0);
         const owner = ownerDir.resolveOwner(cr.salespersonId || cr.salespersonName);
@@ -189,7 +190,10 @@ export const getRecordingAnalytics = async ({
           dealIntentScore: "N/A",
         });
       }
-    } catch (_) {}
+    } catch (error) {
+      if (!canQuery(LeadModel)) throw error;
+      coverageWarnings.push("Call recordings unavailable. Only retrieved recordings are included.");
+    }
   }
 
   // Missing recordings on connected calls (if requested)
@@ -208,15 +212,11 @@ export const getRecordingAnalytics = async ({
 
     const missingMatch = composeMongoQuery(...missingClauses);
 
-    const callsWithoutRecording = await CallRecordModel.find(missingMatch)
-      .sort({ calledAt: -1 })
-      .limit(100)
-      .lean();
-
-    const missingItems = (callsWithoutRecording || []).map((c) => {
+    const callsWithoutRecording = CallRecordModel.find(missingMatch).sort({ calledAt: -1, _id: -1 });
+    for await (const c of queryRows(callsWithoutRecording)) {
       const owner = ownerDir.resolveOwner(c.salespersonId || c.salespersonName);
       const displayName = (c.customerName && c.customerName.trim()) || c.customerPhone || "Customer";
-      return {
+      allRecordings.push({
         leadId: c.leadId ? c.leadId.toString() : "",
         displayName,
         customerName: (c.customerName && c.customerName.trim()) || displayName,
@@ -232,10 +232,8 @@ export const getRecordingAnalytics = async ({
         analysisStatus: "unrecorded",
         summarySnippet: "Connected call exceeding 15 seconds without an attached recording.",
         dealIntentScore: "N/A",
-      };
-    });
-
-    allRecordings.push(...missingItems);
+      });
+    }
   }
 
   // Summary calculated on the EXACT filtered population
@@ -269,6 +267,9 @@ export const getRecordingAnalytics = async ({
     page,
     limit,
     records: pagedRecords,
+    timezone: filters.timezone || "Asia/Kolkata",
+    coverageWarnings,
+    coverage: coverageWarnings.length ? "partial" : "complete",
     summary,
     filtersApplied: {
       salesperson: repResolution?.canonicalName || "All Salespeople",

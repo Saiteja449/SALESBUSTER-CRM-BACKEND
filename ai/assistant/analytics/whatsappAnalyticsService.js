@@ -215,7 +215,7 @@ export const getWhatsAppAnalytics = async ({
         : 0;
 
       let msgQuery = MessageModel.find(rMatch)
-        .sort({ timestamp: -1 })
+        .sort({ timestamp: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .select("messageId leadId contactPhone sender senderName direction messageType text timestamp status delivered read");
@@ -294,7 +294,7 @@ export const getWhatsAppAnalytics = async ({
 
   let unreadQuery = LeadModel.find(unreadFilter);
   if (typeof unreadQuery.sort === "function") {
-    unreadQuery = unreadQuery.sort({ lastActivity: -1, updatedAt: -1 });
+    unreadQuery = unreadQuery.sort({ lastActivity: -1, updatedAt: -1, _id: -1 });
   }
   if (skip > 0 && typeof unreadQuery.skip === "function") {
     unreadQuery = unreadQuery.skip(skip);
@@ -615,7 +615,7 @@ export const searchWhatsAppConversations = async ({
     : 0;
 
   let q = ConversationModel.find(queryMatch)
-    .sort({ lastMessageTime: -1, updatedAt: -1 })
+    .sort({ lastMessageTime: -1, updatedAt: -1, _id: -1 })
     .skip(skip)
     .limit(limit)
     .select("leadId phone customerName companyName unreadCount lastMessage lastMessageTime isLead chatSummary");
@@ -646,6 +646,7 @@ export const searchWhatsAppConversations = async ({
     page,
     limit,
     records: formatted,
+    timezone: filters.timezone || "Asia/Kolkata",
     filtersApplied: {
       customerName: customerName || undefined,
       customerPhone: customerPhone || undefined,
@@ -731,7 +732,7 @@ export const getConversationMessages = async ({
     : 0;
 
   let msgQuery = MessageModel.find(matchQuery)
-    .sort({ timestamp: 1 }) // Chronological order
+    .sort({ timestamp: 1, _id: 1 }) // Chronological order
     .skip(skip)
     .limit(limit)
     .select("messageId sender senderName direction messageType text mediaUrl timestamp status delivered read");
@@ -903,7 +904,7 @@ export const summarizeWhatsAppConversation = async ({
           ? await MessageModel.countDocuments(messageQuery)
           : 0;
         const recent = await MessageModel.find(messageQuery)
-          .sort({ timestamp: -1 })
+          .sort({ timestamp: -1, _id: -1 })
           .limit(40)
           .lean();
         messages = (recent || []).reverse();

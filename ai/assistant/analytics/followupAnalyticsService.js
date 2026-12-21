@@ -2,7 +2,6 @@ import mongoose from "mongoose";
 import { resolveSalesperson } from "./salespersonResolver.js";
 import { resolveAnalyticsDateRange } from "./dateRangeResolver.js";
 import { validateAnalyticsQuery, formatPaginatedResponse } from "./analyticsQueryValidator.js";
-import { getISTDateBoundaries } from "../dateUtils.js";
 import { wrapUntrustedData } from "../securityUtils.js";
 import { composeMongoQuery } from "./queryComposer.js";
 import { buildOwnerDirectory } from "./ownerResolver.js";
@@ -33,6 +32,8 @@ export const getFollowupAnalytics = async ({
     endDate,
   } = filters;
 
+  const timezone = filters.timezone || "Asia/Kolkata";
+  const dRange = resolveAnalyticsDateRange({ period: period || "all_time", startDate, endDate, timezone });
   const { page, limit, skip } = validateAnalyticsQuery(pagination);
   const FollowupModel = tenantModels.Followup;
   const LeadModel = tenantModels.Lead;
@@ -48,14 +49,14 @@ export const getFollowupAnalytics = async ({
       totalCount: 0,
       records: [],
       filtersApplied: {
+        period: dRange.label,
         statusFilter: status,
         salesperson: salespersonNameOrId,
       },
     });
   }
 
-  const boundaries = getISTDateBoundaries();
-  const todayStr = boundaries.todayStr;
+  const todayStr = resolveAnalyticsDateRange({ timezone }).startStr;
 
   // 1. Resolve Salesperson if provided
   let repResolution = null;
@@ -128,12 +129,7 @@ export const getFollowupAnalytics = async ({
     });
   }
 
-  if (period || startDate || endDate) {
-    const dRange = resolveAnalyticsDateRange({ period: period || "all_time", startDate, endDate, timezone: filters.timezone || "Asia/Kolkata" });
-    if (!dRange.isAllTime) {
-      baseClauses.push({ date: { $gte: dRange.startStr, $lte: dRange.endStr } });
-    }
-  }
+  if (!dRange.isAllTime) baseClauses.push(dRange.stringDateMatchStage());
 
   const baseMatch = composeMongoQuery(...baseClauses);
 
@@ -193,7 +189,7 @@ export const getFollowupAnalytics = async ({
     ? await FollowupModel.countDocuments(listMatch)
     : 0;
   let fq = FollowupModel.find(listMatch);
-  if (typeof fq.sort === "function") fq = fq.sort({ date: 1, time: 1 });
+  if (typeof fq.sort === "function") fq = fq.sort({ date: 1, time: 1, _id: 1 });
   if (skip > 0 && typeof fq.skip === "function") fq = fq.skip(skip);
   if (typeof fq.limit === "function") fq = fq.limit(limit);
   const rawFollowups = typeof fq.lean === "function" ? await fq.lean() : await fq;
@@ -266,9 +262,11 @@ export const getFollowupAnalytics = async ({
     page,
     limit,
     records: formattedRecords,
+    timezone,
     summary,
     filtersApplied: {
       salesperson: repResolution?.canonicalName || "All Salespeople",
+      period: dRange.label,
       statusFilter: status,
       priority: priority || "All",
     },

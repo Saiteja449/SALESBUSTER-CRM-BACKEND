@@ -1070,7 +1070,7 @@ export const getLeadById = async (req, res) => {
       req.user?.role === "sales person" ||
       req.user?.role === "sales_person";
 
-    if (isRepUser && !isLeadAssignedToRep(lead, req.user)) {
+    if (isRepUser && !isLeadAssignedToUser(lead, req.user)) {
       return res.status(403).json({
         success: false,
         message: "You are not authorized to view this lead.",
