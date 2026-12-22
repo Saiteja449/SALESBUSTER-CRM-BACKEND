@@ -173,8 +173,9 @@ export const formatReplyText = (text) => {
   formatted = formatted.replace(/([^\n])\s+([•\-\*]\s+)/g, "$1\n$2");
 
   // If closing sentence/question follows the last list item on the same line, separate it with a blank line
+  // Skip common titles/abbreviations (e.g., Dr., Mr., Mrs., Ms., Prof., St., No., vs., etc.)
   formatted = formatted.replace(
-    /((\b\d+\.|[•\-\*])\s+[^\n.?!]+[.?!])\s+([A-Z\p{Extended_Pictographic}])/gu,
+    /((\b\d+\.|[•\-\*])\s+[^\n.?!]+(?<!\b(?:[Dd][Rr]|[Mm][Rr]|[Mm][Rr][Ss]|[Mm][Ss]|[Pp][Rr][Oo][Ff]|[Ss][Rr]|[Jj][Rr]|[Ss][Tt]|[Nn][Oo]|[Vv][Ss]|[Ee][Tt][Cc]))[.?!])\s+([A-Z\p{Extended_Pictographic}])/gu,
     "$1\n\n$3",
   );
 
