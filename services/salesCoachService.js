@@ -765,6 +765,9 @@ export const getCoachingDashboardMetrics = async ({ tenantModels, filters = {} }
   if (filters.days && Number(filters.days) > 0) {
     query.createdAt = { $gte: new Date(Date.now() - Number(filters.days) * 24 * 60 * 60 * 1000) };
   }
+  if (filters.userId && String(filters.userId).trim()) {
+    query.userId = filters.userId;
+  }
 
   const sessions = await SalesCoachSession.find(query).sort({ createdAt: 1 }).lean();
   const totalSessions = sessions.length;
@@ -888,12 +891,23 @@ export const getCoachingDashboardMetrics = async ({ tenantModels, filters = {} }
       sessions: arr.length,
     }));
 
+  const assignmentFilter = filters.userId && String(filters.userId).trim()
+    ? { assignedTo: filters.userId }
+    : {};
   const pendingAssignments = SalesCoachAssignment
-    ? await SalesCoachAssignment.countDocuments({ status: { $in: ["pending", "in_progress"] } })
+    ? await SalesCoachAssignment.countDocuments({ ...assignmentFilter, status: { $in: ["pending", "in_progress"] } })
     : 0;
   const completedAssignments = SalesCoachAssignment
-    ? await SalesCoachAssignment.countDocuments({ status: "completed" })
+    ? await SalesCoachAssignment.countDocuments({ ...assignmentFilter, status: "completed" })
     : 0;
+
+  // Always return full list of active sales reps so dropdown filters never lose options
+  const reps = allReps
+    .filter((r) => String(r.role || "").toLowerCase() === "sales person")
+    .map((r) => ({
+      userId: String(r._id),
+      userName: r.name || r.email || "Sales Executive",
+    }));
 
   return {
     summary: {
@@ -912,5 +926,6 @@ export const getCoachingDashboardMetrics = async ({ tenantModels, filters = {} }
     ],
     trend,
     leaderboard,
+    reps,
   };
 };

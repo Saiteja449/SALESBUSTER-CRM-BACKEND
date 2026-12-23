@@ -357,6 +357,7 @@ export const getDashboard = async (req, res) => {
       filters: {
         level: req.query.level,
         days: req.query.days,
+        userId: req.query.userId,
       },
     });
     return res.status(200).json({ success: true, data: metrics });
