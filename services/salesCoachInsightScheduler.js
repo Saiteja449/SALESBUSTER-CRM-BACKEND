@@ -1,5 +1,6 @@
 import cron from "node-cron";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
+import { isAddonActive } from "./addonEntitlementService.js";
 import { generateFiveDayInsightForRep } from "./salesCoachService.js";
 
 const CRON_EXPRESSION = "0 * * * *"; // Every hour on the hour
@@ -34,6 +35,7 @@ export const runSalesCoachInsightCycle = async (io = null) => {
 
     for (const org of orgs) {
       if (!org?.tenantDbName) continue;
+      if (!isAddonActive(org, "salesCoach")) continue;
       let tenantModels;
       try {
         tenantModels = getTenantModels(org.tenantDbName);

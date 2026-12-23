@@ -1,7 +1,7 @@
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
-import { isSeatAccessPaused } from "../services/addonEntitlementService.js";
+import { isSeatAccessPaused, isAddonActive } from "../services/addonEntitlementService.js";
 import { GeminiLiveSessionManager } from "../ai/assistant/geminiLiveGateway.js";
 import { SalesCoachLiveSessionManager } from "../ai/salesCoach/salesCoachLiveGateway.js";
 import { checkAiQuotaAvailable, recordAiUsage } from "../services/aiUsageService.js";
@@ -458,6 +458,17 @@ export const initSocket = (server) => {
           const { Organization: MasterOrg } = getMasterModels();
           const orgId = socket.user?.organizationId;
           const organization = orgId ? await MasterOrg.findById(orgId).lean() : null;
+
+          const roleNorm = String(socket.user?.role || "").toLowerCase().trim();
+          const isElevated = roleNorm === "super_admin" || roleNorm === "super admin" || roleNorm === "developer";
+          if (!isElevated && !isAddonActive(organization, "salesCoach")) {
+            socket.emit("coach_voice_error", {
+              message:
+                "The AI Sales Coach add-on is not active for your organization. Please contact your administrator to enable this feature.",
+              addonRequired: "salesCoach",
+            });
+            return;
+          }
 
           const liveCoach = new SalesCoachLiveSessionManager({
             socket,

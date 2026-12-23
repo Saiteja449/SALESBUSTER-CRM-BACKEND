@@ -263,6 +263,11 @@ const organizationSchema = new mongoose.Schema(
         default: false,
         index: true,
       },
+      salesCoach: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
     },
     callRecordingUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     callRecordingAssignmentExpiresAt: { type: Date, default: null },
