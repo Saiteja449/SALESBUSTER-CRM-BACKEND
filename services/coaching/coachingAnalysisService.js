@@ -281,19 +281,26 @@ Respond ONLY with valid JSON matching this structure:
 }
 
 /**
- * Resolves a human-readable salesperson name if we only have a user ID.
+ * Resolves the real sales rep name from User collection first,
+ * falling back to senderName only if no User document matches.
+ * (WhatsApp Message.senderName often holds the org/WABA display name like "Infasta Advisor".)
  */
 async function resolveRepName(tenantModels, salespersonId, fallbackName) {
-  if (fallbackName && fallbackName !== "Unassigned") return fallbackName;
-  if (!salespersonId || !tenantModels?.User || String(salespersonId) === "Unassigned") {
-    return "Unassigned";
+  if (salespersonId && tenantModels?.User && String(salespersonId) !== "Unassigned") {
+    try {
+      const idStr = String(salespersonId);
+      if (/^[0-9a-fA-F]{24}$/.test(idStr)) {
+        const user = await tenantModels.User.findById(idStr).select("name").lean();
+        if (user?.name) return user.name;
+      } else if (idStr.trim()) {
+        // Lead.assignedTo can occasionally store the rep's name directly as a string
+        return idStr.trim();
+      }
+    } catch {
+      // Fall through to fallbackName
+    }
   }
-  try {
-    const user = await tenantModels.User.findById(salespersonId).select("name").lean();
-    return user?.name || fallbackName || "Unassigned";
-  } catch {
-    return fallbackName || "Unassigned";
-  }
+  return fallbackName || "Unassigned";
 }
 
 /**

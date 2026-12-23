@@ -178,6 +178,50 @@ export function computeTeamCoachingOverview(reviews = [], assignedRecordingUserI
   };
 }
 
+/**
+ * Batch-resolves real salesperson names from User collection so even existing
+ * reviews whose senderName stored the org/WABA label (e.g. "Infasta Advisor")
+ * display the actual rep's name in the UI and Rep x Skill Matrix.
+ */
+async function hydrateSalespersonNames(tenantModels, reviews = []) {
+  if (!tenantModels?.User || !Array.isArray(reviews) || reviews.length === 0) {
+    return reviews;
+  }
+  const objectIds = [
+    ...new Set(
+      reviews
+        .map((r) => (r.salespersonId ? String(r.salespersonId) : ""))
+        .filter((id) => mongoose.isValidObjectId(id))
+    ),
+  ];
+  if (objectIds.length === 0) return reviews;
+
+  try {
+    const users = await tenantModels.User.find({ _id: { $in: objectIds } })
+      .select("_id name")
+      .lean();
+    const nameMap = new Map(
+      users
+        .filter((u) => u?.name)
+        .map((u) => [String(u._id), u.name])
+    );
+
+    return reviews.map((r) => {
+      const idStr = r.salespersonId ? String(r.salespersonId) : "";
+      const resolved = nameMap.get(idStr);
+      if (resolved) {
+        return { ...r, salespersonName: resolved };
+      }
+      if (idStr && !mongoose.isValidObjectId(idStr) && idStr !== "Unassigned") {
+        return { ...r, salespersonName: idStr };
+      }
+      return r;
+    });
+  } catch {
+    return reviews;
+  }
+}
+
 export async function getTeamCoachingOverview({
   tenantModels,
   organizationId,
@@ -188,12 +232,13 @@ export async function getTeamCoachingOverview({
   assignedRecordingUserIds = [],
 }) {
   const match = buildBaseMatch({ organizationId, startDate, endDate, salespersonId, sourceType });
-  const reviews = await tenantModels.CoachingReview.find(match)
+  const rawReviews = await tenantModels.CoachingReview.find(match)
     .select(
       "salespersonId salespersonName sourceType overallScore ratingLabel managerFeedback criteriaResults analyzedAt"
     )
     .lean();
 
+  const reviews = await hydrateSalespersonNames(tenantModels, rawReviews);
   return computeTeamCoachingOverview(reviews, assignedRecordingUserIds);
 }
 
@@ -240,8 +285,10 @@ export async function getCoachingQueue({
     tenantModels.CoachingReview.countDocuments(match),
   ]);
 
+  const hydratedItems = await hydrateSalespersonNames(tenantModels, items);
+
   return {
-    items: items.map((doc) => ({ ...doc, id: String(doc._id) })),
+    items: hydratedItems.map((doc) => ({ ...doc, id: String(doc._id) })),
     total,
     page: safePage,
     limit: safeLimit,
