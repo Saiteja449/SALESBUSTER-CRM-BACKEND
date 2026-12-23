@@ -823,33 +823,35 @@ export const getDashboardSummary = async (req, res) => {
                 },
               },
             ],
-            unassignedLeadsList: isSalesPerson
-              ? [{ $limit: 0 }]
-              : [
-                  {
-                    $match: {
-                      $or: [
-                        { assignedTo: "Unassigned" },
-                        { assignedTo: "" },
-                        { assignedTo: null },
-                        { assignedTo: { $exists: false } },
-                      ],
+            ...(isSalesPerson
+              ? {}
+              : {
+                  unassignedLeadsList: [
+                    {
+                      $match: {
+                        $or: [
+                          { assignedTo: "Unassigned" },
+                          { assignedTo: "" },
+                          { assignedTo: null },
+                          { assignedTo: { $exists: false } },
+                        ],
+                      },
                     },
-                  },
-                  { $sort: { createdAt: -1 } },
-                  { $limit: 8 },
-                  {
-                    $project: {
-                      id: "$_id",
-                      name: 1,
-                      phone: 1,
-                      service: 1,
-                      source: 1,
-                      status: 1,
-                      createdAt: 1,
+                    { $sort: { createdAt: -1 } },
+                    { $limit: 8 },
+                    {
+                      $project: {
+                        id: "$_id",
+                        name: 1,
+                        phone: 1,
+                        service: 1,
+                        source: 1,
+                        status: 1,
+                        createdAt: 1,
+                      },
                     },
-                  },
-                ],
+                  ],
+                }),
           },
         },
       ]),
