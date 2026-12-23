@@ -50,7 +50,6 @@ export const requireAddon = (addonKey) => async (req, res, next) => {
         biAnalyst: "BI Analyst",
         targetIntelligence: "AI Target Intelligence",
         marketingRoi: "Marketing ROI",
-        salesCoach: "AI Sales Coach",
       };
       const label = addonLabels[addonKey] || addonKey;
       return res.status(403).json({

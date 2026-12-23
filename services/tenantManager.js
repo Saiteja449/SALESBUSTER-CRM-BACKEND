@@ -46,8 +46,6 @@ import CashfreeWebhookEvent, { cashfreeWebhookEventSchema } from "../models/Cash
 import ApiActivityLog, { apiActivityLogSchema } from "../models/ApiActivityLog.js";
 import UserSession, { userSessionSchema } from "../models/UserSession.js";
 import WalletTransaction, { walletTransactionSchema } from "../models/WalletTransaction.js";
-import CoachingPlaybook, { coachingPlaybookSchema } from "../models/CoachingPlaybook.js";
-import CoachingReview, { coachingReviewSchema } from "../models/CoachingReview.js";
 
 let _masterModelsOverride = null;
 let _tenantModelsOverride = null;
@@ -253,12 +251,6 @@ export const getTenantModels = (tenantDbName) => {
     CashfreeWebhookEvent:
       db.models.CashfreeWebhookEvent ||
       db.model("CashfreeWebhookEvent", cashfreeWebhookEventSchema),
-    CoachingPlaybook:
-      db.models.CoachingPlaybook ||
-      db.model("CoachingPlaybook", coachingPlaybookSchema),
-    CoachingReview:
-      db.models.CoachingReview ||
-      db.model("CoachingReview", coachingReviewSchema),
     db,
   };
   _tenantModelsCache.set(effectiveDbName, models);

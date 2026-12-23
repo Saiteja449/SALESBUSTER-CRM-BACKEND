@@ -5,7 +5,6 @@ const ADDON_KEYS = {
   instagramAutomation: "instagram_automation",
   marketingRoi: "marketing_roi",
   extraAppConnections: "extra_app_connections",
-  salesCoach: "sales_coach",
 };
 
 /** Latest entitlement that has started; future renewals do not replace current access early. */
