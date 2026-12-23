@@ -35,8 +35,8 @@ export const createConversionAnalyticsTool = ({ tenantModels, organization }) =>
         startDate: z.string().optional().describe("Start date in YYYY-MM-DD format"),
         endDate: z.string().optional().describe("End date in YYYY-MM-DD format"),
         salespersonNameOrId: z.string().optional().describe("Filter down to a specific salesperson"),
-        page: z.number().int().positive().optional(),
-        limit: z.number().int().positive().max(100).optional(),
+        page: z.number().int().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
         dateBasis: z.enum(["created_date", "conversion_date"]).default("created_date").describe("Use conversion_date to attribute wins by the recorded conversion timestamp."),
       }),
     }
