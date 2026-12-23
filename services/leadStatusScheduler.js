@@ -1,8 +1,9 @@
+import cron from "node-cron";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { NON_IMPORTED_LEAD_MATCH } from "../utils/leadFilters.js";
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-let schedulerInterval = null;
+let schedulerTask = null;
 let isSchedulerRunning = false;
 
 /**
@@ -70,38 +71,40 @@ export const checkAndExpireNewLeads = async () => {
 };
 
 /**
- * Starts the lead status expiry scheduler (default: every 5 minutes).
+ * Starts the lead status expiry scheduler using node-cron (default: every 5 minutes).
  */
-export const startLeadStatusScheduler = (intervalMs = 5 * 60 * 1000) => {
-  if (schedulerInterval) {
-    clearInterval(schedulerInterval);
+export const startLeadStatusScheduler = (cronExpression = "*/5 * * * *") => {
+  if (schedulerTask) {
+    schedulerTask.stop();
+    schedulerTask = null;
   }
 
-  console.log(`[LeadStatusScheduler] Starting lead status scheduler (interval: ${intervalMs}ms)`);
+  console.log(`[LeadStatusScheduler] Starting lead status scheduler (node-cron: "${cronExpression}")`);
 
   // Run initial check shortly after boot (10s)
-  setTimeout(() => {
+  const initialTimeout = setTimeout(() => {
     checkAndExpireNewLeads().catch((err) =>
       console.error("[LeadStatusScheduler] Error in initial check:", err)
     );
   }, 10000);
+  initialTimeout.unref?.();
 
-  schedulerInterval = setInterval(() => {
+  schedulerTask = cron.schedule(cronExpression, () => {
     checkAndExpireNewLeads().catch((err) =>
-      console.error("[LeadStatusScheduler] Error in interval check:", err)
+      console.error("[LeadStatusScheduler] Error in cron check:", err)
     );
-  }, intervalMs);
+  });
 
-  return schedulerInterval;
+  return schedulerTask;
 };
 
 /**
  * Stops the lead status expiry scheduler.
  */
 export const stopLeadStatusScheduler = () => {
-  if (schedulerInterval) {
-    clearInterval(schedulerInterval);
-    schedulerInterval = null;
+  if (schedulerTask) {
+    schedulerTask.stop();
+    schedulerTask = null;
     console.log("[LeadStatusScheduler] Lead status scheduler stopped.");
   }
 };

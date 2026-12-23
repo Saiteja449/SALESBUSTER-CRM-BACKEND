@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import cron from "node-cron";
 import { decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { toInternationalPhone } from "../utils/phoneUtils.js";
@@ -1510,11 +1511,11 @@ export const syncRecentInstagramComments = async (organizationId, io = null) => 
 /**
  * Background watcher: Periodically checks and syncs recent comments across all active organizations
  */
-let watcherInterval = null;
+let watcherTask = null;
 let isWatcherRunning = false;
 
-export const startInstagramCommentWatcher = (io = null) => {
-  if (watcherInterval) return;
+export const startInstagramCommentWatcher = (io = null, cronExpression = "*/45 * * * * *") => {
+  if (watcherTask) return watcherTask;
 
   const runWatcherPass = async () => {
     if (isWatcherRunning) return;
@@ -1545,19 +1546,21 @@ export const startInstagramCommentWatcher = (io = null) => {
     }
   };
 
-  // Run initial pass after 10 seconds, then every 45 seconds
-  setTimeout(runWatcherPass, 10000);
-  watcherInterval = setInterval(runWatcherPass, 45000);
-  console.log("[InstagramCommentWatcher] Background watcher started (interval: 45000ms).");
+  // Run initial pass after 10 seconds, then via node-cron every 45 seconds
+  const initialTimeout = setTimeout(runWatcherPass, 10000);
+  initialTimeout.unref?.();
+  watcherTask = cron.schedule(cronExpression, runWatcherPass);
+  console.log(`[InstagramCommentWatcher] Background watcher started (node-cron: "${cronExpression}").`);
+  return watcherTask;
 };
 
 /**
  * Stops periodic background watcher for Instagram comments.
  */
 export const stopInstagramCommentWatcher = () => {
-  if (watcherInterval) {
-    clearInterval(watcherInterval);
-    watcherInterval = null;
+  if (watcherTask) {
+    watcherTask.stop();
+    watcherTask = null;
     isWatcherRunning = false;
     console.log("[InstagramCommentWatcher] Background watcher stopped.");
   }

@@ -1,3 +1,4 @@
+import cron from "node-cron";
 import { getMasterModels } from "./tenantManager.js";
 import {
   claimOrPersistWebhookEvent,
@@ -6,7 +7,7 @@ import {
   processChangeItem,
 } from "../controllers/whatsappWebhookController.js";
 
-let retryIntervalTimer = null;
+let retryCronTask = null;
 let isRetrying = false;
 
 /**
@@ -78,12 +79,12 @@ export const reprocessPendingWebhookEvents = async (options = {}) => {
 };
 
 /**
- * Starts periodic background polling for webhook retries.
+ * Starts periodic background cron job for webhook retries.
  */
-export const startWebhookRetryWorker = ({ intervalMs = 60000, maxRetries = 3 } = {}) => {
-  if (retryIntervalTimer) return;
+export const startWebhookRetryWorker = ({ cronExpression = "* * * * *", maxRetries = 3 } = {}) => {
+  if (retryCronTask) return retryCronTask;
 
-  retryIntervalTimer = setInterval(async () => {
+  retryCronTask = cron.schedule(cronExpression, async () => {
     if (isRetrying) return;
     isRetrying = true;
     try {
@@ -93,22 +94,19 @@ export const startWebhookRetryWorker = ({ intervalMs = 60000, maxRetries = 3 } =
     } finally {
       isRetrying = false;
     }
-  }, intervalMs);
+  });
 
-  if (retryIntervalTimer.unref) {
-    retryIntervalTimer.unref();
-  }
-
-  console.log(`[WebhookRetryWorker] Background retry worker started (interval: ${intervalMs}ms)`);
+  console.log(`[WebhookRetryWorker] Background retry worker started (node-cron: "${cronExpression}")`);
+  return retryCronTask;
 };
 
 /**
- * Stops periodic background polling for webhook retries.
+ * Stops periodic background cron job for webhook retries.
  */
 export const stopWebhookRetryWorker = () => {
-  if (retryIntervalTimer) {
-    clearInterval(retryIntervalTimer);
-    retryIntervalTimer = null;
+  if (retryCronTask) {
+    retryCronTask.stop();
+    retryCronTask = null;
     console.log("[WebhookRetryWorker] Background retry worker stopped.");
   }
 };
