@@ -14,6 +14,14 @@ function resolveOrgId(req) {
   return req.organization?._id || req.user?.organizationId || req.organizationId || null;
 }
 
+function isSalesRepUser(user) {
+  return String(user?.role || "").trim().toLowerCase() === "sales person";
+}
+
+function resolveUserId(user) {
+  return user?._id || user?.id || null;
+}
+
 export async function getCapabilities(req, res) {
   try {
     const capabilities = await getCoachingCapabilities({ org: req.organization, req });
@@ -53,6 +61,9 @@ export async function listPlaybooks(req, res) {
 
 export async function upsertPlaybook(req, res) {
   try {
+    if (isSalesRepUser(req.user)) {
+      return res.status(403).json({ success: false, message: "Only managers or owners can update playbooks." });
+    }
     const organizationId = resolveOrgId(req);
     const { id } = req.params;
     const {
@@ -156,13 +167,17 @@ export async function listReviews(req, res) {
       limit = 20,
     } = req.query || {};
 
+    const scopedSalespersonId = isSalesRepUser(req.user)
+      ? resolveUserId(req.user)
+      : salespersonId;
+
     const result = await getCoachingQueue({
       tenantModels: req.tenantModels,
       organizationId,
       filters: {
         startDate,
         endDate,
-        salespersonId,
+        salespersonId: scopedSalespersonId,
         sourceType,
         leadId,
         reviewStatus,
@@ -191,6 +206,9 @@ export async function getReviewById(req, res) {
     if (!review) {
       return res.status(404).json({ success: false, message: "Coaching review not found." });
     }
+    if (isSalesRepUser(req.user) && String(review.salespersonId || "") !== String(resolveUserId(req.user) || "")) {
+      return res.status(403).json({ success: false, message: "You can only view your own coaching reviews." });
+    }
     return res.json({ success: true, review: { ...review, id: String(review._id) } });
   } catch (error) {
     console.error("[coachingController.getReviewById]", error);
@@ -202,6 +220,29 @@ export async function updateReviewFeedback(req, res) {
   try {
     const organizationId = resolveOrgId(req);
     const { status, note = "" } = req.body || {};
+
+    if (isSalesRepUser(req.user)) {
+      if (status !== "acknowledged") {
+        return res.status(403).json({
+          success: false,
+          message: "Sales reps can only acknowledge coaching feedback on their own reviews.",
+        });
+      }
+      const ownReview = await req.tenantModels.CoachingReview.findOne({
+        _id: req.params.id,
+        organizationId,
+      });
+      if (!ownReview) {
+        return res.status(404).json({ success: false, message: "Coaching review not found." });
+      }
+      if (String(ownReview.salespersonId || "") !== String(resolveUserId(req.user) || "")) {
+        return res.status(403).json({ success: false, message: "You can only acknowledge your own coaching reviews." });
+      }
+      ownReview.managerFeedback.status = "acknowledged";
+      await ownReview.save();
+      return res.json({ success: true, review: ownReview });
+    }
+
     const allowed = ["unreviewed", "needs_coaching", "good_example", "acknowledged"];
     if (!allowed.includes(status)) {
       return res.status(400).json({ success: false, message: "Invalid feedback status." });
@@ -237,12 +278,16 @@ export async function getTeamOverview(req, res) {
     const { startDate, endDate, salespersonId, sourceType } = req.query || {};
     const capabilities = await getCoachingCapabilities({ org: req.organization, req });
 
+    const scopedSalespersonId = isSalesRepUser(req.user)
+      ? resolveUserId(req.user)
+      : salespersonId;
+
     const overview = await getTeamCoachingOverview({
       tenantModels: req.tenantModels,
       organizationId,
       startDate,
       endDate,
-      salespersonId,
+      salespersonId: scopedSalespersonId,
       sourceType,
       assignedRecordingUserIds: capabilities.calls.assignedUserIds,
     });
