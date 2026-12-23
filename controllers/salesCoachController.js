@@ -96,6 +96,26 @@ export const listSessions = async (req, res) => {
     if (req.query.status) {
       filter.status = String(req.query.status);
     }
+    if (req.query.startDate || req.query.endDate) {
+      filter.createdAt = {};
+      if (req.query.startDate) {
+        const start = new Date(String(req.query.startDate));
+        if (!Number.isNaN(start.getTime())) {
+          start.setHours(0, 0, 0, 0);
+          filter.createdAt.$gte = start;
+        }
+      }
+      if (req.query.endDate) {
+        const end = new Date(String(req.query.endDate));
+        if (!Number.isNaN(end.getTime())) {
+          end.setHours(23, 59, 59, 999);
+          filter.createdAt.$lte = end;
+        }
+      }
+      if (Object.keys(filter.createdAt).length === 0) {
+        delete filter.createdAt;
+      }
+    }
 
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -172,6 +192,8 @@ export const getMyProgress = async (req, res) => {
     const progress = await getRepProgress({
       tenantModels: req.tenantModels,
       userId: targetUserId,
+      startDate: req.query.startDate || null,
+      endDate: req.query.endDate || null,
     });
     return res.status(200).json({ success: true, data: progress });
   } catch (err) {
@@ -248,6 +270,26 @@ export const listAssignments = async (req, res) => {
     const filter = isManagerRole(req.user) ? {} : { assignedTo: req.user._id || req.user.id };
     if (req.query.status) {
       filter.status = String(req.query.status);
+    }
+    if (req.query.startDate || req.query.endDate) {
+      filter.createdAt = {};
+      if (req.query.startDate) {
+        const start = new Date(String(req.query.startDate));
+        if (!Number.isNaN(start.getTime())) {
+          start.setHours(0, 0, 0, 0);
+          filter.createdAt.$gte = start;
+        }
+      }
+      if (req.query.endDate) {
+        const end = new Date(String(req.query.endDate));
+        if (!Number.isNaN(end.getTime())) {
+          end.setHours(23, 59, 59, 999);
+          filter.createdAt.$lte = end;
+        }
+      }
+      if (Object.keys(filter.createdAt).length === 0) {
+        delete filter.createdAt;
+      }
     }
     const assignments = await SalesCoachAssignment.find(filter)
       .sort({ createdAt: -1 })

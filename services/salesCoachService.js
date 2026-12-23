@@ -675,13 +675,34 @@ export const generateFiveDayInsightForRep = async ({
 /**
  * Computes personal progress & improvement delta for a single sales rep.
  */
-export const getRepProgress = async ({ tenantModels, userId }) => {
+export const getRepProgress = async ({ tenantModels, userId, startDate = null, endDate = null }) => {
   const { SalesCoachSession, SalesCoachAssignment } = tenantModels;
-  const sessions = await SalesCoachSession.find({
+  const sessionFilter = {
     userId,
     status: "completed",
     evaluation: { $ne: null },
-  })
+  };
+  if (startDate || endDate) {
+    sessionFilter.createdAt = {};
+    if (startDate) {
+      const start = new Date(String(startDate));
+      if (!Number.isNaN(start.getTime())) {
+        start.setHours(0, 0, 0, 0);
+        sessionFilter.createdAt.$gte = start;
+      }
+    }
+    if (endDate) {
+      const end = new Date(String(endDate));
+      if (!Number.isNaN(end.getTime())) {
+        end.setHours(23, 59, 59, 999);
+        sessionFilter.createdAt.$lte = end;
+      }
+    }
+    if (Object.keys(sessionFilter.createdAt).length === 0) {
+      delete sessionFilter.createdAt;
+    }
+  }
+  const sessions = await SalesCoachSession.find(sessionFilter)
     .sort({ createdAt: 1 })
     .lean();
 
