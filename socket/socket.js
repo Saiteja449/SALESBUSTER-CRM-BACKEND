@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { isSeatAccessPaused } from "../services/addonEntitlementService.js";
 import { GeminiLiveSessionManager } from "../ai/assistant/geminiLiveGateway.js";
+import { SalesCoachLiveSessionManager } from "../ai/salesCoach/salesCoachLiveGateway.js";
 import { checkAiQuotaAvailable, recordAiUsage } from "../services/aiUsageService.js";
 import { registerConversationSocketHandlers } from "../sockets/conversationSocket.js";
 
@@ -429,7 +430,73 @@ export const initSocket = (server) => {
         }
       });
 
+      // =========================================================================
+      // SALES COACH - LIVE VOICE CALL ROLEPLAY (GEMINI 4 LIVE, NO WALLET GATE)
+      // =========================================================================
+      socket.on("coach_voice_start", async ({ sessionId } = {}) => {
+        try {
+          if (socket.coachLiveSession) {
+            await socket.coachLiveSession.close();
+            socket.coachLiveSession = null;
+          }
+
+          const tenantDbName = socket.user?.tenantDbName;
+          const tenantModels = tenantDbName ? getTenantModels(tenantDbName) : null;
+          if (!tenantModels?.SalesCoachSession) {
+            socket.emit("coach_voice_error", { message: "Tenant database context could not be resolved." });
+            return;
+          }
+
+          const coachSession = sessionId
+            ? await tenantModels.SalesCoachSession.findById(sessionId)
+            : null;
+          if (!coachSession) {
+            socket.emit("coach_voice_error", { message: "Sales Coach session not found." });
+            return;
+          }
+
+          const { Organization: MasterOrg } = getMasterModels();
+          const orgId = socket.user?.organizationId;
+          const organization = orgId ? await MasterOrg.findById(orgId).lean() : null;
+
+          const liveCoach = new SalesCoachLiveSessionManager({
+            socket,
+            user: socket.user,
+            organization,
+            tenantModels,
+            coachSession,
+          });
+          socket.coachLiveSession = liveCoach;
+          await liveCoach.start();
+        } catch (err) {
+          if (socket.coachLiveSession) {
+            await socket.coachLiveSession.close();
+            socket.coachLiveSession = null;
+          }
+          socket.emit("coach_voice_error", {
+            message: err.message || "Failed to start Sales Coach live voice call.",
+          });
+        }
+      });
+
+      socket.on("coach_voice_audio_in", (base64Chunk) => {
+        if (socket.coachLiveSession) {
+          socket.coachLiveSession.sendAudioChunk(base64Chunk);
+        }
+      });
+
+      socket.on("coach_voice_stop", async () => {
+        if (socket.coachLiveSession) {
+          await socket.coachLiveSession.close();
+          socket.coachLiveSession = null;
+        }
+      });
+
       socket.on("disconnect", () => {
+        if (socket.coachLiveSession) {
+          socket.coachLiveSession.close().catch(() => {});
+          socket.coachLiveSession = null;
+        }
         if (socket.geminiLiveSession) {
           // console.log(`[Socket Voice] Client disconnected (${socket.id}). Closing active voice session.`);
           socket.geminiLiveSession.close();

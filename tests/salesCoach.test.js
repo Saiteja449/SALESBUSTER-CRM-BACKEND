@@ -1,0 +1,267 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildLeadSystemPrompt,
+  buildEvaluationPrompt,
+  buildFiveDayInsightPrompt,
+  LEVEL_CONFIGS,
+} from "../ai/salesCoach/salesCoachPrompts.js";
+import {
+  getRequiredCoachAnalysisModel,
+  hasActiveRecordingSeat,
+  parseStrictJson,
+  evaluateCoachSession,
+  generateFiveDayInsightForRep,
+} from "../services/salesCoachService.js";
+import { getRequiredLiveVoiceModel } from "../ai/salesCoach/salesCoachLiveGateway.js";
+
+const mockOrg = {
+  _id: "65f000000000000000000001",
+  name: "Acme Solutions",
+  aiSettings: {
+    companyName: "Acme Solutions",
+    businessDescription: "Cloud CRM and sales automation software for growing teams.",
+    services: [
+      { name: "CRM Suite", category: "SaaS", description: "Lead tracking and automation", isActive: true },
+      { name: "Call Analytics", category: "Add-on", description: "Recording summaries", isActive: true },
+    ],
+  },
+  callRecordingUserIds: ["rep-with-seat"],
+  callRecordingAssignmentExpiresAt: new Date(Date.now() + 86400000),
+};
+
+describe("Sales Coach — Prompts & Level Configs", () => {
+  it("defines exactly 3 distinct difficulty levels", () => {
+    assert.equal(LEVEL_CONFIGS.length, 3);
+    assert.deepEqual(
+      LEVEL_CONFIGS.map((l) => l.level),
+      [1, 2, 3]
+    );
+  });
+
+  it("locks English-only, injects org services & KB, and includes hidden steering without breaking character", () => {
+    const l1 = buildLeadSystemPrompt({
+      organization: mockOrg,
+      level: 1,
+      targetService: "CRM Suite",
+      kbContext: [{ source: "FAQ", content: "Setup takes 2 days." }],
+    });
+    const l3 = buildLeadSystemPrompt({
+      organization: mockOrg,
+      level: 3,
+      persona: "Skeptical",
+      objectionFocus: ["price", "competitor"],
+      hiddenFocusAreas: ["Objection Handling: struggles with price pushback"],
+      kbContext: [{ source: "Pricing", content: "Starts at $49/seat/mo." }],
+    });
+
+    assert.match(l1, /ONLY in natural, conversational English/i);
+    assert.match(l1, /STAY 100% IN CHARACTER/i);
+    assert.match(l1, /CRM Suite/);
+    assert.match(l1, /Setup takes 2 days/);
+    assert.match(l3, /Level 3/);
+    assert.match(l3, /HIDDEN COACHING STEERING/);
+    assert.match(l3, /struggles with price pushback/);
+    assert.match(l3, /Price \/ Too Expensive/);
+  });
+
+  it("builds evaluation and 5-day insight prompts cleanly", () => {
+    const evalPrompt = buildEvaluationPrompt({
+      organization: mockOrg,
+      session: {
+        level: 2,
+        persona: "Analytical",
+        targetService: "CRM Suite",
+        durationSeconds: 120,
+        transcript: [
+          { role: "assistant", text: "Hello, who is calling?" },
+          { role: "user", text: "Hi, calling from Acme Solutions about CRM Suite." },
+        ],
+      },
+    });
+    assert.match(evalPrompt, /overallScore/);
+    assert.match(evalPrompt, /objectionHandling/);
+
+    const insightPrompt = buildFiveDayInsightPrompt({
+      organization: mockOrg,
+      repName: "Riya",
+      chatConversations: [{ channel: "whatsapp", chatSummary: { summary: "Customer asked price" } }],
+      humanMessages: [{ direction: "outgoing", text: "It is 5000." }],
+      recordings: [{ duration: 90, summary: "Lead said too expensive" }],
+      recordingSeatActive: true,
+    });
+    assert.match(insightPrompt, /It is 5000/);
+    assert.match(insightPrompt, /Lead said too expensive/);
+  });
+});
+
+describe("Sales Coach — Strict Model Config (No Fallbacks)", () => {
+  it("throws when GEMINI_CHAT_MODEL is unset", () => {
+    const prev = process.env.GEMINI_CHAT_MODEL;
+    delete process.env.GEMINI_CHAT_MODEL;
+    try {
+      assert.throws(() => getRequiredCoachAnalysisModel(), /GEMINI_CHAT_MODEL/);
+    } finally {
+      if (prev !== undefined) process.env.GEMINI_CHAT_MODEL = prev;
+    }
+  });
+
+  it("returns GEMINI_CHAT_MODEL when explicitly configured", () => {
+    const prev = process.env.GEMINI_CHAT_MODEL;
+    process.env.GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite";
+    try {
+      assert.equal(getRequiredCoachAnalysisModel(), "gemini-3.5-flash-lite");
+    } finally {
+      if (prev !== undefined) process.env.GEMINI_CHAT_MODEL = prev;
+      else delete process.env.GEMINI_CHAT_MODEL;
+    }
+  });
+
+  it("resolves gemini-4-live as the configured live voice model", () => {
+    const prev = process.env.AI_ASSISTANT_LIVE_MODEL;
+    delete process.env.AI_ASSISTANT_LIVE_MODEL;
+    try {
+      assert.equal(getRequiredLiveVoiceModel(), "gemini-4-live");
+    } finally {
+      if (prev !== undefined) process.env.AI_ASSISTANT_LIVE_MODEL = prev;
+    }
+  });
+});
+
+describe("Sales Coach — Recording Seat Gate", () => {
+  it("returns true only when user has an active unexpired recording seat", () => {
+    assert.equal(hasActiveRecordingSeat(mockOrg, "rep-with-seat"), true);
+    assert.equal(hasActiveRecordingSeat(mockOrg, "rep-without-seat"), false);
+    const expiredOrg = {
+      ...mockOrg,
+      callRecordingAssignmentExpiresAt: new Date(Date.now() - 86400000),
+    };
+    assert.equal(hasActiveRecordingSeat(expiredOrg, "rep-with-seat"), false);
+  });
+});
+
+describe("Sales Coach — JSON Parsing, Evaluation & 5-Day Insight Lifecycle", () => {
+  it("parses fenced JSON safely", () => {
+    const parsed = parseStrictJson("```json\n{\"overallScore\": 84}\n```");
+    assert.equal(parsed.overallScore, 84);
+  });
+
+  it("evaluates a session and completes linked assignment + 5-day insight", async () => {
+    const prev = process.env.GEMINI_CHAT_MODEL;
+    process.env.GEMINI_CHAT_MODEL = "gemini-3.5-flash-lite";
+
+    const mockSession = {
+      _id: "sess-1",
+      userId: "rep-1",
+      userName: "Riya",
+      assignmentId: "assign-1",
+      insightId: "ins-1",
+      level: 2,
+      persona: "Analytical",
+      targetService: "CRM Suite",
+      objectionFocus: ["price"],
+      durationSeconds: 180,
+      transcript: [
+        { role: "assistant", text: "Why is this expensive?" },
+        { role: "user", text: "Let me break down the ROI you get in month one." },
+      ],
+      status: "in_progress",
+      async save() {
+        return this;
+      },
+    };
+
+    const mockAssignment = {
+      _id: "assign-1",
+      title: "Price Objection Drill",
+      assignedBy: null,
+      minimumPassingScore: 70,
+      status: "in_progress",
+      passed: false,
+      completedScore: null,
+      async save() {
+        return this;
+      },
+    };
+
+    const mockInsight = {
+      _id: "ins-1",
+      status: "viewed",
+      completedAt: null,
+      completedSessionId: null,
+      async save() {
+        return this;
+      },
+    };
+
+    const mockAiClient = {
+      models: {
+        async generateContent() {
+          return {
+            text: JSON.stringify({
+              overallScore: 82,
+              scores: {
+                communication: 84,
+                productExplanation: 80,
+                objectionHandling: 85,
+                closing: 78,
+              },
+              summary: "Strong ROI-focused call with calm objection handling.",
+              strengths: ["Calm tone", "Clear ROI framing"],
+              mistakes: [],
+              objectionsBreakdown: [
+                { objection: "Price", handledWell: true, feedback: "Reframed around ROI." },
+              ],
+              actionableTips: ["Ask for a calendar slot sooner."],
+              leadOutcome: "won_next_step",
+            }),
+          };
+        },
+      },
+    };
+
+    try {
+      const result = await evaluateCoachSession({
+        tenantModels: {
+          SalesCoachSession: { findById: async () => mockSession },
+          SalesCoachAssignment: { findById: async () => mockAssignment },
+          SalesCoachInsight: { findById: async () => mockInsight },
+          Notification: null,
+        },
+        organization: mockOrg,
+        sessionId: "sess-1",
+        aiClient: mockAiClient,
+      });
+
+      assert.equal(result.status, "completed");
+      assert.equal(result.evaluation.overallScore, 82);
+      assert.equal(mockAssignment.status, "completed");
+      assert.equal(mockAssignment.passed, true);
+      assert.equal(mockAssignment.completedScore, 82);
+      assert.equal(mockInsight.status, "completed");
+      assert.equal(mockInsight.completedSessionId, "sess-1");
+    } finally {
+      if (prev !== undefined) process.env.GEMINI_CHAT_MODEL = prev;
+      else delete process.env.GEMINI_CHAT_MODEL;
+    }
+  });
+
+  it("skips generating a new 5-day insight when an uncompleted insight is already pinned", async () => {
+    const res = await generateFiveDayInsightForRep({
+      tenantModels: {
+        SalesCoachInsight: {
+          findOne: () => ({
+            lean: async () => ({ _id: "open-1", status: "viewed" }),
+          }),
+        },
+        SalesCoachAssignment: {},
+        Notification: null,
+      },
+      organization: mockOrg,
+      user: { _id: "rep-1", name: "Riya" },
+    });
+
+    assert.equal(res.skipped, true);
+    assert.equal(res.reason, "open_insight_exists");
+  });
+});

@@ -27,6 +27,9 @@ import TargetContact from "../models/TargetContact.js";
 import TargetList from "../models/TargetList.js";
 import ProviderUsage from "../models/ProviderUsage.js";
 import CallRecord from "../models/CallRecord.js";
+import SalesCoachSession from "../models/SalesCoachSession.js";
+import SalesCoachAssignment from "../models/SalesCoachAssignment.js";
+import SalesCoachInsight from "../models/SalesCoachInsight.js";
 import Organization, { organizationSchema } from "../models/Organization.js";
 import AuthUser, { authUserSchema } from "../models/AuthUser.js";
 import AppRelease, { appReleaseSchema } from "../models/AppRelease.js";
@@ -242,6 +245,15 @@ export const getTenantModels = (tenantDbName) => {
     CallRecord:
       db.models.CallRecord ||
       db.model("CallRecord", CallRecord.schema),
+    SalesCoachSession:
+      db.models.SalesCoachSession ||
+      db.model("SalesCoachSession", SalesCoachSession.schema),
+    SalesCoachAssignment:
+      db.models.SalesCoachAssignment ||
+      db.model("SalesCoachAssignment", SalesCoachAssignment.schema),
+    SalesCoachInsight:
+      db.models.SalesCoachInsight ||
+      db.model("SalesCoachInsight", SalesCoachInsight.schema),
     MarketingCampaign:
       db.models.MarketingCampaign ||
       db.model("MarketingCampaign", marketingCampaignSchema),

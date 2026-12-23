@@ -13,6 +13,10 @@ import {
 } from "./instagramService.js";
 import { initAllOrganizationWhatsAppConnections } from "../whatsapp/whatsappService.js";
 import { startCallRecordingRetention, stopCallRecordingRetention } from "./callRecordingRetention.js";
+import {
+  startSalesCoachInsightScheduler,
+  stopSalesCoachInsightScheduler,
+} from "./salesCoachInsightScheduler.js";
 
 let areWorkersRunning = false;
 let workerStartTime = null;
@@ -23,6 +27,7 @@ const workerRegistry = {
   webhookRetry: false,
   instagramWatcher: false,
   callRecordingRetention: false,
+  salesCoachInsightScheduler: false,
 };
 
 /**
@@ -70,6 +75,10 @@ export const startBackgroundWorkers = (io = null) => {
       workerRegistry.instagramWatcher = true;
     }
 
+    // 6. Sales Coach automatic 5-day coaching insight scheduler
+    startSalesCoachInsightScheduler(io);
+    workerRegistry.salesCoachInsightScheduler = true;
+
     areWorkersRunning = true;
     workerStartTime = new Date();
     console.log("[BackgroundTasks] All background workers successfully initialized.");
@@ -84,6 +93,8 @@ export const startBackgroundWorkers = (io = null) => {
 export const stopBackgroundWorkers = () => {
   stopCallRecordingRetention();
   workerRegistry.callRecordingRetention = false;
+  stopSalesCoachInsightScheduler();
+  workerRegistry.salesCoachInsightScheduler = false;
   if (!areWorkersRunning) return;
 
   console.log("[BackgroundTasks] Stopping all background workers...");

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import cron from "node-cron";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { buildLeadAudienceQuery } from "../controllers/whatsappCloudController.js";
 import { normalizePhoneNumber } from "../controllers/whatsappCloudController.js";
@@ -7,7 +8,7 @@ import { processCampaignQueue } from "./whatsappCampaignWorker.js";
 import { isAddonActive } from "./addonEntitlementService.js";
 import { getIO } from "../socket/socket.js";
 
-let schedulerInterval = null;
+let schedulerTask = null;
 let isSchedulerRunning = false;
 
 /**
@@ -307,38 +308,40 @@ export const checkAndRunScheduledCampaigns = async () => {
 };
 
 /**
- * Starts the campaign scheduler background polling loop (every 30s).
+ * Starts the campaign scheduler background job using node-cron (every 30s).
  */
-export const startCampaignScheduler = (intervalMs = 30000) => {
-  if (schedulerInterval) {
-    clearInterval(schedulerInterval);
+export const startCampaignScheduler = (cronExpression = "*/30 * * * * *") => {
+  if (schedulerTask) {
+    schedulerTask.stop();
+    schedulerTask = null;
   }
 
-  console.log(`[CampaignScheduler] Starting campaign scheduler (polling interval: ${intervalMs}ms)`);
+  console.log(`[CampaignScheduler] Starting campaign scheduler (node-cron: "${cronExpression}")`);
 
   // Run initial check shortly after boot (5s)
-  setTimeout(() => {
+  const initialTimeout = setTimeout(() => {
     checkAndRunScheduledCampaigns().catch((err) =>
       console.error("[CampaignScheduler] Error in initial check:", err)
     );
   }, 5000);
+  initialTimeout.unref?.();
 
-  schedulerInterval = setInterval(() => {
+  schedulerTask = cron.schedule(cronExpression, () => {
     checkAndRunScheduledCampaigns().catch((err) =>
-      console.error("[CampaignScheduler] Error in interval check:", err)
+      console.error("[CampaignScheduler] Error in cron check:", err)
     );
-  }, intervalMs);
+  });
 
-  return schedulerInterval;
+  return schedulerTask;
 };
 
 /**
- * Stops the campaign scheduler background loop.
+ * Stops the campaign scheduler cron job.
  */
 export const stopCampaignScheduler = () => {
-  if (schedulerInterval) {
-    clearInterval(schedulerInterval);
-    schedulerInterval = null;
+  if (schedulerTask) {
+    schedulerTask.stop();
+    schedulerTask = null;
     console.log("[CampaignScheduler] Campaign scheduler stopped.");
   }
 };
