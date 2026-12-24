@@ -5,6 +5,8 @@ import {
   buildCustomerOpeningTrigger,
   buildEvaluationPrompt,
   buildFiveDayInsightPrompt,
+  buildPostCallCoachSystemPrompt,
+  buildPostCallCoachOpeningTrigger,
   LEVEL_CONFIGS,
   CALL_VARIATIONS,
 } from "../ai/salesCoach/salesCoachPrompts.js";
@@ -353,5 +355,63 @@ describe("Sales Coach — JSON Parsing, Evaluation & 5-Day Insight Lifecycle", (
 
     assert.equal(res.skipped, true);
     assert.equal(res.reason, "open_insight_exists");
+  });
+
+  it("builds post-call live AI Coach Helper prompt and opening trigger grounded in evaluation", () => {
+    const mockSession = {
+      _id: "sess-99",
+      userName: "Riya Sharma",
+      level: 2,
+      persona: "Price-Sensitive",
+      targetService: "CRM Suite",
+      durationSeconds: 185,
+      evaluation: {
+        overallScore: 68,
+        scores: { communication: 76, productExplanation: 72, objectionHandling: 55, closing: 69 },
+        summary: "Good rapport, but struggled to defend pricing.",
+        strengths: ["Friendly and calm tone"],
+        mistakes: [
+          {
+            category: "objection_handling",
+            severity: "high",
+            repSaid: "I can ask my manager for a discount.",
+            issue: "Offered a discount before establishing value.",
+            betterResponse: "Before talking discounts, let me show how teams save 6 hours a week.",
+          },
+        ],
+        objectionsBreakdown: [{ objection: "Too expensive", handledWell: false, feedback: "Anchor ROI first." }],
+        actionableTips: ["Anchor value before quoting price"],
+        leadOutcome: "undecided",
+      },
+      transcript: [
+        { role: "assistant", text: "Your pricing feels too high." },
+        { role: "user", text: "I can ask my manager for a discount." },
+      ],
+    };
+
+    const sysPrompt = buildPostCallCoachSystemPrompt({
+      organization: mockOrg,
+      session: mockSession,
+      kbContext: [{ source: "Pricing", content: "Starts at $49/seat/mo." }],
+    });
+    assert.match(sysPrompt, /LIVE AI SALES COACH HELPER/i);
+    assert.match(sysPrompt, /Riya Sharma/);
+    assert.match(sysPrompt, /68\/100/);
+    assert.match(sysPrompt, /Offered a discount before establishing value/);
+    assert.match(sysPrompt, /Starts at \$49\/seat\/mo/);
+    assert.match(sysPrompt, /lookup_product_knowledge/);
+
+    const trigger = buildPostCallCoachOpeningTrigger({ session: mockSession });
+    assert.match(trigger, /Riya/);
+    assert.match(trigger, /68\/100/);
+    assert.match(trigger, /Offered a discount before establishing value/);
+  });
+
+  it("handles missing evaluation gracefully in post-call coach opening trigger", () => {
+    const trigger = buildPostCallCoachOpeningTrigger({
+      session: { userName: "Amit Patel", evaluation: null },
+    });
+    assert.match(trigger, /Amit/);
+    assert.match(trigger, /transcript/i);
   });
 });

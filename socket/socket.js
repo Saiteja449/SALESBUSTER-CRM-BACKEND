@@ -3,7 +3,10 @@ import jwt from "jsonwebtoken";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { isSeatAccessPaused, isAddonActive } from "../services/addonEntitlementService.js";
 import { GeminiLiveSessionManager } from "../ai/assistant/geminiLiveGateway.js";
-import { SalesCoachLiveSessionManager } from "../ai/salesCoach/salesCoachLiveGateway.js";
+import {
+  SalesCoachLiveSessionManager,
+  SalesCoachDebriefLiveSessionManager,
+} from "../ai/salesCoach/salesCoachLiveGateway.js";
 import { checkAiQuotaAvailable, recordAiUsage } from "../services/aiUsageService.js";
 import { registerConversationSocketHandlers } from "../sockets/conversationSocket.js";
 
@@ -503,7 +506,96 @@ export const initSocket = (server) => {
         }
       });
 
+      // =========================================================================
+      // SALES COACH - LIVE POST-CALL AI COACH HELPER (DETAILED REVIEW DRAWER)
+      // =========================================================================
+      socket.on("coach_debrief_start", async ({ sessionId } = {}) => {
+        try {
+          if (socket.coachDebriefSession) {
+            await socket.coachDebriefSession.close();
+            socket.coachDebriefSession = null;
+          }
+
+          const tenantDbName = socket.user?.tenantDbName;
+          const tenantModels = tenantDbName ? getTenantModels(tenantDbName) : null;
+          if (!tenantModels?.SalesCoachSession) {
+            socket.emit("coach_debrief_error", { message: "Tenant database context could not be resolved." });
+            return;
+          }
+
+          const coachSession = sessionId
+            ? await tenantModels.SalesCoachSession.findById(sessionId).lean()
+            : null;
+          if (!coachSession) {
+            socket.emit("coach_debrief_error", { message: "Sales Coach session not found." });
+            return;
+          }
+
+          const { Organization: MasterOrg } = getMasterModels();
+          const orgId = socket.user?.organizationId;
+          const organization = orgId ? await MasterOrg.findById(orgId).lean() : null;
+
+          const roleNorm = String(socket.user?.role || "").toLowerCase().trim();
+          const isElevated = roleNorm === "super_admin" || roleNorm === "super admin" || roleNorm === "developer";
+          if (!isElevated && !isAddonActive(organization, "salesCoach")) {
+            socket.emit("coach_debrief_error", {
+              message:
+                "The AI Sales Coach add-on is not active for your organization. Please contact your administrator to enable this feature.",
+              addonRequired: "salesCoach",
+            });
+            return;
+          }
+
+          const isManagerOrOwner =
+            isElevated ||
+            roleNorm === "sales manager" ||
+            roleNorm === "admin" ||
+            Boolean(socket.user?.isOrgOwner);
+          const userId = String(socket.user?.id || socket.user?._id || "");
+          if (!isManagerOrOwner && String(coachSession.userId) !== userId) {
+            socket.emit("coach_debrief_error", {
+              message: "You can only start the AI Coach Helper for your own call review.",
+            });
+            return;
+          }
+
+          const liveDebrief = new SalesCoachDebriefLiveSessionManager({
+            socket,
+            user: socket.user,
+            organization,
+            coachSession,
+          });
+          socket.coachDebriefSession = liveDebrief;
+          await liveDebrief.start();
+        } catch (err) {
+          if (socket.coachDebriefSession) {
+            await socket.coachDebriefSession.close();
+            socket.coachDebriefSession = null;
+          }
+          socket.emit("coach_debrief_error", {
+            message: err.message || "Failed to start Live AI Coach Helper.",
+          });
+        }
+      });
+
+      socket.on("coach_debrief_audio_in", (base64Chunk) => {
+        if (socket.coachDebriefSession) {
+          socket.coachDebriefSession.sendAudioChunk(base64Chunk);
+        }
+      });
+
+      socket.on("coach_debrief_stop", async () => {
+        if (socket.coachDebriefSession) {
+          await socket.coachDebriefSession.close();
+          socket.coachDebriefSession = null;
+        }
+      });
+
       socket.on("disconnect", () => {
+        if (socket.coachDebriefSession) {
+          socket.coachDebriefSession.close().catch(() => {});
+          socket.coachDebriefSession = null;
+        }
         if (socket.coachLiveSession) {
           socket.coachLiveSession.close().catch(() => {});
           socket.coachLiveSession = null;

@@ -3,6 +3,8 @@ import { GEMINI_MODELS } from "../../configs/gemini.js";
 import {
   buildLeadSystemPrompt,
   buildCustomerOpeningTrigger,
+  buildPostCallCoachSystemPrompt,
+  buildPostCallCoachOpeningTrigger,
 } from "./salesCoachPrompts.js";
 import { retrieveOrgKbContext } from "../../services/salesCoachService.js";
 
@@ -363,5 +365,298 @@ export class SalesCoachLiveSessionManager {
       turnsCount: saved.transcript.length,
     });
     return saved;
+  }
+}
+
+const DEBRIEF_LIVE_FUNCTION_DECLARATIONS = [
+  {
+    name: "lookup_product_knowledge",
+    description:
+      "Checks accurate details about the organization's services, pricing, features, or policies so your coaching advice and suggested better responses are factually correct.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Specific product, service, pricing, or policy question to look up",
+        },
+      },
+      required: ["query"],
+    },
+  },
+];
+
+/**
+ * Manages a live bidirectional Gemini Live post-call coaching helper session
+ * inside the Detailed Review / Evaluation Scorecard drawer.
+ * Does NOT overwrite the original call transcript or score.
+ */
+export class SalesCoachDebriefLiveSessionManager {
+  constructor({
+    socket,
+    user,
+    organization,
+    coachSession,
+    voiceName = "Kore",
+  }) {
+    this.socket = socket;
+    this.user = user;
+    this.organization = organization;
+    this.coachSession = coachSession;
+    this.voiceName = voiceName || "Kore";
+    this.session = null;
+    this.isActive = false;
+    this.pendingAudioQueue = [];
+    this.startedAtMs = Date.now();
+    this.isSpeakingEmitted = false;
+    this.hasSentOpening = false;
+  }
+
+  async start() {
+    const geminiApiKey = process.env.GEMINI_API_KEY;
+    if (!geminiApiKey) {
+      throw new Error("GEMINI_API_KEY is not configured on the server.");
+    }
+
+    const liveModel = getRequiredLiveVoiceModel();
+    const ai = new GoogleGenAI({ apiKey: geminiApiKey });
+
+    const kbQuery = [
+      this.coachSession?.targetService,
+      ...(this.coachSession?.objectionFocus || []),
+      ...(this.coachSession?.evaluation?.mistakes || []).slice(0, 2).map((m) => m.category),
+    ]
+      .filter(Boolean)
+      .join(" ") || "services pricing features";
+
+    const kbContext = await retrieveOrgKbContext({
+      organization: this.organization,
+      query: kbQuery,
+      limit: 4,
+    });
+
+    const systemPrompt = buildPostCallCoachSystemPrompt({
+      organization: this.organization,
+      session: this.coachSession,
+      kbContext,
+    });
+
+    const config = {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: this.voiceName,
+          },
+        },
+      },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
+      },
+      tools: [{ functionDeclarations: DEBRIEF_LIVE_FUNCTION_DECLARATIONS }],
+    };
+
+    this.startedAtMs = Date.now();
+
+    try {
+      this.session = await ai.live.connect({
+        model: liveModel,
+        config,
+        callbacks: {
+          onopen: () => {
+            console.log(`[SalesCoach Debrief Live] WebSocket opened for socket ${this.socket.id}`);
+          },
+          onmessage: async (serverMsg) => {
+            await this.handleServerMessage(serverMsg);
+          },
+          onerror: (err) => {
+            console.error(`[SalesCoach Debrief Live] Session error for socket ${this.socket.id}:`, err);
+            this.socket.emit("coach_debrief_error", {
+              message: err?.message || "Live Coach Helper error.",
+            });
+          },
+          onclose: () => {
+            this.isActive = false;
+            this.socket.emit("coach_debrief_status", { state: "closed" });
+          },
+        },
+      });
+
+      this.isActive = true;
+
+      while (this.pendingAudioQueue.length > 0) {
+        const chunk = this.pendingAudioQueue.shift();
+        try {
+          this.session.sendRealtimeInput({
+            audio: { mimeType: "audio/pcm;rate=16000", data: chunk },
+          });
+        } catch (e) {}
+      }
+
+      this.socket.emit("coach_debrief_ready", {
+        sessionId: String(this.coachSession._id),
+        model: liveModel,
+      });
+      this.socket.emit("coach_debrief_status", {
+        state: "connected",
+        sessionId: String(this.coachSession._id),
+        model: liveModel,
+      });
+
+      if (!this.hasSentOpening) {
+        this.hasSentOpening = true;
+        const openingTrigger = buildPostCallCoachOpeningTrigger({
+          session: this.coachSession,
+        });
+        try {
+          this.session.sendClientContent({
+            turns: [
+              {
+                role: "user",
+                parts: [{ text: openingTrigger }],
+              },
+            ],
+            turnComplete: true,
+          });
+        } catch (e) {
+          console.warn("[SalesCoach Debrief Live] Failed to send opening trigger:", e.message);
+        }
+      }
+    } catch (err) {
+      console.error("[SalesCoach Debrief Live] Failed to connect:", err);
+      this.socket.emit("coach_debrief_error", {
+        message: err.message || "Failed to start Live Coach Helper.",
+      });
+      throw err;
+    }
+  }
+
+  async handleServerMessage(serverMsg) {
+    if (!serverMsg) return;
+
+    if (serverMsg.toolCall?.functionCalls?.length > 0) {
+      const responses = await Promise.all(
+        serverMsg.toolCall.functionCalls.map(async (fc) => {
+          if (fc.name === "lookup_product_knowledge") {
+            const q = String(fc.args?.query || "services pricing");
+            const snippets = await retrieveOrgKbContext({
+              organization: this.organization,
+              query: q,
+              limit: 3,
+            });
+            return {
+              id: fc.id,
+              name: fc.name,
+              response: { output: JSON.stringify({ excerpts: snippets }) },
+            };
+          }
+          return {
+            id: fc.id,
+            name: fc.name,
+            response: { output: JSON.stringify({ error: "Unknown tool" }) },
+          };
+        })
+      );
+      if (this.session && this.isActive) {
+        try {
+          this.session.sendToolResponse({ functionResponses: responses });
+        } catch (e) {}
+      }
+      return;
+    }
+
+    const content = serverMsg.serverContent;
+    if (!content) return;
+
+    if (content.interrupted) {
+      this.isSpeakingEmitted = false;
+      this.socket.emit("coach_debrief_interrupted");
+      this.socket.emit("coach_debrief_status", { state: "listening" });
+    }
+
+    if (content.modelTurn?.parts) {
+      for (const part of content.modelTurn.parts) {
+        if (part.inlineData?.data) {
+          if (!this.isSpeakingEmitted) {
+            this.isSpeakingEmitted = true;
+            this.socket.emit("coach_debrief_status", { state: "speaking" });
+          }
+          this.socket.emit("coach_debrief_audio_out", {
+            mimeType: part.inlineData.mimeType || "audio/pcm;rate=24000",
+            data: part.inlineData.data,
+          });
+        }
+        if (part.text) {
+          this.socket.emit("coach_debrief_transcript", {
+            role: "assistant",
+            text: part.text,
+          });
+        }
+      }
+    }
+
+    const rawInterim = content.interimInputTranscription || serverMsg.interimInputTranscription;
+    const rawFinal = content.inputTranscription || serverMsg.inputTranscription;
+    const interimText = typeof rawInterim?.text === "string" ? rawInterim.text : null;
+    const finalText = typeof rawFinal?.text === "string" ? rawFinal.text : null;
+
+    if (interimText && (!rawInterim?.finished || !finalText)) {
+      this.socket.emit("coach_debrief_transcript_interim", { role: "user", text: interimText });
+    }
+
+    if (finalText) {
+      this.socket.emit("coach_debrief_transcript_final", { role: "user", text: finalText });
+    } else if (rawInterim?.finished && interimText) {
+      this.socket.emit("coach_debrief_transcript_final", { role: "user", text: interimText });
+    }
+
+    if (content.outputTranscription?.text) {
+      this.socket.emit("coach_debrief_transcript", {
+        role: "assistant",
+        text: content.outputTranscription.text,
+      });
+    }
+
+    if (content.turnComplete) {
+      this.isSpeakingEmitted = false;
+      this.socket.emit("coach_debrief_turn_complete");
+      this.socket.emit("coach_debrief_status", { state: "listening" });
+    }
+  }
+
+  sendAudioChunk(base64Chunk) {
+    if (!base64Chunk) return;
+    if (!this.session || !this.isActive) {
+      if (this.pendingAudioQueue.length < 100) {
+        this.pendingAudioQueue.push(base64Chunk);
+      }
+      return;
+    }
+    try {
+      this.session.sendRealtimeInput({
+        audio: { mimeType: "audio/pcm;rate=16000", data: base64Chunk },
+      });
+    } catch (err) {
+      console.warn("[SalesCoach Debrief Live] Audio chunk send warning:", err.message);
+    }
+  }
+
+  async close() {
+    this.isActive = false;
+    this.pendingAudioQueue = [];
+    const durationSeconds = Math.max(0, Math.round((Date.now() - this.startedAtMs) / 1000));
+    if (this.session) {
+      try {
+        this.session.close();
+      } catch (e) {}
+      this.session = null;
+    }
+    this.socket.emit("coach_debrief_session_ended", {
+      sessionId: String(this.coachSession?._id || ""),
+      durationSeconds,
+    });
+    return { durationSeconds };
   }
 }

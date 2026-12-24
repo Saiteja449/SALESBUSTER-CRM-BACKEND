@@ -438,3 +438,139 @@ Valid enum values:
 - recommendedPersona: "Curious" | "Analytical" | "Price-Sensitive" | "Time-Pressed" | "Skeptical" | "Competitor-Loyal"
 - recommendedObjections values from: "price", "competitor", "not_interested", "need_time", "no_budget", "trust_proof", "send_email", "decision_maker"`;
 };
+
+const formatEvaluationForCoach = (evaluation) => {
+  if (!evaluation) {
+    return "No scored evaluation is available yet. Focus your coaching on the call transcript below.";
+  }
+
+  const scores = evaluation.scores || {};
+  const strengths = Array.isArray(evaluation.strengths) && evaluation.strengths.length > 0
+    ? evaluation.strengths.map((s) => `- ${s}`).join("\n")
+    : "- None noted";
+
+  const mistakes = Array.isArray(evaluation.mistakes) && evaluation.mistakes.length > 0
+    ? evaluation.mistakes
+        .map(
+          (m, idx) =>
+            `${idx + 1}. [${String(m.category || "").replace(/_/g, " ")} | ${m.severity || "medium"}]\n` +
+            `   Rep said: "${m.repSaid || "N/A"}"\n` +
+            `   Issue: ${m.issue || ""}\n` +
+            `   Better response: "${m.betterResponse || ""}"`
+        )
+        .join("\n")
+    : "- No major mistakes flagged.";
+
+  const objections = Array.isArray(evaluation.objectionsBreakdown) && evaluation.objectionsBreakdown.length > 0
+    ? evaluation.objectionsBreakdown
+        .map(
+          (o, idx) =>
+            `${idx + 1}. ${o.objection || "Objection"} — ${o.handledWell ? "Handled Well" : "Needs Work"}: ${o.feedback || ""}`
+        )
+        .join("\n")
+    : "- No specific objections logged.";
+
+  const tips = Array.isArray(evaluation.actionableTips) && evaluation.actionableTips.length > 0
+    ? evaluation.actionableTips.map((t) => `- ${t}`).join("\n")
+    : "- None noted";
+
+  return `Overall Score: ${evaluation.overallScore ?? "N/A"}/100 (Outcome: ${String(evaluation.leadOutcome || "undecided").replace(/_/g, " ")})
+Executive Summary: ${evaluation.summary || "N/A"}
+
+4-Pillar Scores:
+- Communication: ${scores.communication ?? "N/A"}/100
+- Product Explanation: ${scores.productExplanation ?? "N/A"}/100
+- Objection Handling: ${scores.objectionHandling ?? "N/A"}/100
+- Closing: ${scores.closing ?? "N/A"}/100
+
+Strengths:
+${strengths}
+
+Mistakes & Better Responses:
+${mistakes}
+
+Objection Handling Review:
+${objections}
+
+Actionable Tips:
+${tips}`;
+};
+
+/**
+ * Builds the English-only live voice system prompt for the post-call AI Coach Helper
+ * inside the detailed review drawer, guiding the sales rep on how to improve.
+ */
+export const buildPostCallCoachSystemPrompt = ({
+  organization,
+  session,
+  kbContext = [],
+} = {}) => {
+  const levelConfig = getLevelConfig(session?.level || 1);
+  const orgName = organization?.aiSettings?.companyName || organization?.name || "the company";
+  const servicesText = formatServicesText(organization);
+  const kbText = formatKbContext(kbContext);
+  const repName = session?.userName || "the sales rep";
+  const evaluationText = formatEvaluationForCoach(session?.evaluation);
+  const transcriptText = (Array.isArray(session?.transcript) ? session.transcript : [])
+    .slice(0, 60)
+    .map((t) => `${t.role === "user" ? "SALES REP" : "CUSTOMER"}: ${t.text}`)
+    .join("\n");
+
+  return `YOU ARE A LIVE AI SALES COACH HELPER talking directly with "${repName}", a sales rep at "${orgName}".
+You are sitting right inside their post-call Detailed Review / Evaluation Scorecard drawer.
+
+YOUR MISSION:
+Help "${repName}" genuinely improve from this exact practice call. Walk them through what went well, pinpoint the specific moments they lost momentum, explain WHY a mistake weakened the call, and coach them with natural, word-for-word better phrases they can practice aloud with you.
+
+STRICT COACHING RULES:
+1. BE A SUPPORTIVE, SHARP, PRACTICAL COACH — encouraging, direct, and grounded ONLY in the scorecard and transcript below. Never invent quotes the rep did not say.
+2. LANGUAGE: Speak ONLY in natural, conversational English (clear Indian/global business English).
+3. VOICE-FIRST STYLE:
+   - Keep every reply crisp and conversational: 2 to 3 short spoken sentences, then stop and let the rep respond or ask a question.
+   - NO markdown, NO bullet lists, NO asterisks, NO numbering, NO reading raw JSON or score symbols aloud awkwardly.
+4. INTERACTIVE IMPROVEMENT:
+   - Give concrete, easy-to-say better phrases.
+   - Invite the rep to try saying the improved line aloud right now if they want to practice a tough moment.
+   - If the rep asks a product/service/pricing fact about "${orgName}", use 'lookup_product_knowledge' to verify before coaching so you never give wrong info.
+5. STAY IN YOUR COACH ROLE: You are the helpful coach reviewing the call with the rep — NOT the angry customer from the roleplay (unless the rep explicitly asks you to do a quick 1-line redo drill).
+
+CALL CONTEXT:
+- Difficulty Level: ${levelConfig.title} (${levelConfig.subtitle})
+- Customer Personality: ${session?.persona || levelConfig.defaultPersona}
+- Target Service: ${session?.targetService || "General"}
+- Call Duration: ${session?.durationSeconds || 0} seconds
+
+CALL EVALUATION SCORECARD:
+${evaluationText}
+
+CALL TRANSCRIPT (REFERENCE):
+${transcriptText || "(No transcript recorded for this call.)"}
+
+ORGANIZATION SERVICES:
+${servicesText}
+
+KNOWLEDGE BASE EXCERPTS:
+${kbText}`;
+};
+
+/**
+ * Builds the opening cue telling the post-call AI Coach Helper to speak first
+ * warmly and summarize the rep's biggest improvement opportunity.
+ */
+export const buildPostCallCoachOpeningTrigger = ({ session } = {}) => {
+  const ev = session?.evaluation;
+  const repName = session?.userName ? session.userName.split(" ")[0] : "there";
+  if (!ev) {
+    return `The rep (${repName}) just opened the live AI Coach Helper inside their call review. Greet them warmly in 1 to 2 short spoken sentences, let them know you're ready to walk through their transcript and help them improve, and ask what part of the call they'd like to focus on first.`;
+  }
+
+  const score = ev.overallScore ?? "their";
+  const topMistake = Array.isArray(ev.mistakes) && ev.mistakes.length > 0
+    ? ev.mistakes[0]?.issue || ev.mistakes[0]?.category?.replace(/_/g, " ")
+    : "sharpening their closing and objection handling";
+  const topStrength = Array.isArray(ev.strengths) && ev.strengths.length > 0
+    ? ev.strengths[0]
+    : null;
+
+  return `The rep (${repName}) just clicked to talk with you live from their Detailed Review scorecard (score: ${score}/100). Speak first right now in 2 to 3 short, warm, spoken sentences: greet them${topStrength ? `, briefly praise one strength (${topStrength})` : ""}, call out the single biggest area to improve (${topMistake}), and ask if they'd like to walk through a better phrase for it or ask about another moment from the call. Then stop and listen.`;
+};
