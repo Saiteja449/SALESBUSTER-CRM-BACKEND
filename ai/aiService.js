@@ -655,18 +655,27 @@ export const generateAIResponse = async (
       apiKey: geminiApiKey,
     });
 
-    // History
+    // History (exclude disabled media placeholders so attachment bursts don't evict real context)
     const totalMessagesCount = await MessageModel.countDocuments({ leadId });
-    const historyDocs = await MessageModel.find({ leadId })
+    const historyDocs = await MessageModel.find({
+      leadId,
+      text: { $nin: ["[Image/Video attachment disabled]", ""] },
+    })
       .sort({ timestamp: -1 })
       .limit(8);
     const history = historyDocs.reverse();
     const formattedHistory = history.map((msg) => ({
       role: msg.direction === "incoming" ? "user" : "model",
+      speaker:
+        msg.direction === "incoming"
+          ? "Customer"
+          : msg.aiGenerated
+            ? "AI Agent"
+            : "Sales Representative",
       text: msg.text,
     }));
     const chatHistoryLog = formattedHistory
-      .map((h) => `${h.role === "user" ? "Customer" : "AI Agent"}: ${h.text}`)
+      .map((h) => `${h.speaker}: ${h.text}`)
       .join("\n");
 
     const lastAgentMessage = [...formattedHistory]
