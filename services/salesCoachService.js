@@ -9,6 +9,7 @@ import {
   OBJECTION_TAGS,
   PERSONALITY_OPTIONS,
   LEVEL_CONFIGS,
+  CALL_VARIATIONS,
   getLevelConfig,
   buildEvaluationPrompt,
   buildFiveDayInsightPrompt,
@@ -279,6 +280,7 @@ export const createCoachSession = async ({
 
   const kbQuery = [targetService, customScenarioBrief, ...objectionFocus].filter(Boolean).join(" ") || "services pricing features";
   const kbSnippets = await retrieveOrgKbContext({ organization, query: kbQuery, limit: 5 });
+  const previousCallCount = await SalesCoachSession.countDocuments({ userId });
 
   const session = await SalesCoachSession.create({
     userId,
@@ -290,6 +292,7 @@ export const createCoachSession = async ({
     targetService,
     objectionFocus,
     customScenarioBrief,
+    callVariationIndex: previousCallCount % CALL_VARIATIONS.length,
     hiddenFocusAreas,
     voiceName,
     language: "en-IN",

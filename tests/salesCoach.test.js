@@ -6,6 +6,7 @@ import {
   buildEvaluationPrompt,
   buildFiveDayInsightPrompt,
   LEVEL_CONFIGS,
+  CALL_VARIATIONS,
 } from "../ai/salesCoach/salesCoachPrompts.js";
 import {
   getRequiredCoachAnalysisModel,
@@ -163,6 +164,24 @@ describe("Sales Coach — Prompts & Level Configs", () => {
     assert.match(trigger, /potential customer calling Acme Solutions about CRM Suite/i);
     assert.match(trigger, /Speak first/i);
     assert.match(trigger, /Never ask "How can I help you\?"/i);
+  });
+
+  it("changes the customer situation and question focus across calls", () => {
+    assert.equal(CALL_VARIATIONS.length, 48);
+    assert.equal(new Set(CALL_VARIATIONS.map((variation) => variation.situation)).size, 48);
+    assert.equal(new Set(CALL_VARIATIONS.map((variation) => variation.question)).size, 48);
+    const prompts = CALL_VARIATIONS.map((_, callVariationIndex) =>
+      buildLeadSystemPrompt({ organization: mockOrg, callVariationIndex })
+    );
+    const openings = CALL_VARIATIONS.map((_, callVariationIndex) =>
+      buildCustomerOpeningTrigger({ organization: mockOrg, callVariationIndex })
+    );
+    assert.equal(new Set(prompts).size, CALL_VARIATIONS.length);
+    assert.equal(new Set(openings).size, CALL_VARIATIONS.length);
+    for (const [index, variation] of CALL_VARIATIONS.entries()) {
+      assert.ok(prompts[index].includes(variation.question));
+      assert.ok(openings[index].includes(variation.situation));
+    }
   });
 });
 

@@ -96,6 +96,7 @@ export class SalesCoachLiveSessionManager {
       targetService: this.coachSession?.targetService || "",
       objectionFocus: this.coachSession?.objectionFocus || [],
       customScenarioBrief: this.coachSession?.customScenarioBrief || "",
+      callVariationIndex: this.coachSession?.callVariationIndex || 0,
       hiddenFocusAreas: this.coachSession?.hiddenFocusAreas || [],
       kbContext,
     });
@@ -176,6 +177,7 @@ export class SalesCoachLiveSessionManager {
           persona: this.coachSession?.persona || "auto",
           targetService: this.coachSession?.targetService || "",
           customScenarioBrief: this.coachSession?.customScenarioBrief || "",
+          callVariationIndex: this.coachSession?.callVariationIndex || 0,
         });
         try {
           this.session.sendClientContent({

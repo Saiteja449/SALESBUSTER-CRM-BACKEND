@@ -151,6 +151,10 @@ const salesCoachSessionSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    callVariationIndex: {
+      type: Number,
+      default: 0,
+    },
     hiddenFocusAreas: {
       type: [String],
       default: [],

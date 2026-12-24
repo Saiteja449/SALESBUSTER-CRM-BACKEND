@@ -104,11 +104,66 @@ const formatKbContext = (kbContext = []) => {
 };
 
 const OPENING_STYLE_HINTS = [
-  "Lead with curiosity about how the service works and ask a quick starting question.",
-  "Say you saw their details online and wanted to check pricing and fit for your team.",
-  "Mention you are exploring options right now and want a brief overview of what they offer.",
-  "Say a colleague or ad pointed you to them and ask about getting started or timeline.",
-  "Open briefly by stating the problem you need solved and asking if they handle it.",
+  "Open with a direct question about your situation.",
+  "Mention why you decided to call today.",
+  "Briefly describe the problem before asking your question.",
+  "Mention how you heard about the company, then ask your question.",
+  "Start with the outcome you want and ask whether they can help.",
+];
+
+export const CALL_VARIATIONS = [
+  { situation: "You are evaluating this service for the first time because a current process is causing delays.", question: "Ask how the service would solve your specific workflow problem." },
+  { situation: "Your team is growing and you need to decide whether this service can scale with it.", question: "Ask about capacity, onboarding, and the time needed to get started." },
+  { situation: "You already use another solution and are considering a switch.", question: "Ask what migration involves and what practical improvement you would see." },
+  { situation: "You have a tight budget and need to justify the purchase to a decision maker.", question: "Ask about cost, value, and what is included without assuming unpublished prices." },
+  { situation: "You had a disappointing experience with a similar provider.", question: "Ask for evidence, support details, and how problems are handled." },
+  { situation: "You have an urgent deadline and need to know whether the service fits.", question: "Ask about availability, implementation timeline, and any limitations." },
+  { situation: "You are gathering options for a manager who will make the final decision.", question: "Ask for the facts and comparison points your manager would need before a meeting." },
+  { situation: "Several people on your team will use the service in different ways.", question: "Ask how access, training, and day-to-day use would work for each group." },
+  { situation: "Your current tools do not work well together and you want a smoother process.", question: "Ask about relevant integrations and what happens when an integration fails." },
+  { situation: "You are worried that your team will resist changing its current process.", question: "Ask what adoption support and training are available, and how much effort users need to put in." },
+  { situation: "You are comparing two shortlisted providers and need to make a decision soon.", question: "Ask for a concrete difference that matters to your needs and request a suitable next step." },
+  { situation: "A friend or colleague recommended the company, but you are unsure whether their use case matches yours.", question: "Explain your own need and ask whether the same service would be appropriate for it." },
+  { situation: "You need a limited trial or small first step before committing more resources.", question: "Ask whether there is a suitable way to evaluate fit and what success would look like." },
+  { situation: "Your requirements may change over the next few months.", question: "Ask how the service can be adjusted later and what constraints you should plan for." },
+  { situation: "You are concerned about handing sensitive information to a new provider.", question: "Ask how customer data is handled, who can access it, and what documented safeguards exist." },
+  { situation: "You have to coordinate the purchase with another department.", question: "Ask what information, approvals, and handoff steps are usually needed to move forward." },
+  { situation: "You tried to understand the service online but could not tell what is included.", question: "Ask for a clear explanation of the relevant offering and its limits for your use case." },
+  { situation: "A recent change in your business has created a new need that your current setup cannot handle.", question: "Ask how quickly the service could address that change and what preparation is required." },
+  { situation: "You are a new business owner trying to avoid committing to more than you need.", question: "Ask which offering fits a small operation and what could be added later." },
+  { situation: "Your existing contract with another provider ends soon.", question: "Ask what a realistic transition schedule would look like and whether any gap in service is likely." },
+  { situation: "You need to present a business case to a finance team.", question: "Ask which measurable outcomes and costs you should include in the proposal." },
+  { situation: "Your busiest season is approaching and you cannot afford disruption.", question: "Ask how setup could be planned around peak activity and what support is available during that period." },
+  { situation: "You are calling after seeing a specific claim in the company's marketing.", question: "Ask for the conditions and evidence behind that claim as it applies to your needs." },
+  { situation: "You had a promising conversation with another salesperson but still have an unanswered concern.", question: "State the unresolved concern and ask for a direct, specific answer before discussing next steps." },
+  { situation: "You need the service at more than one location.", question: "Ask how delivery, access, or coordination would work across locations if the offering supports it." },
+  { situation: "Your team has limited technical skills and wants a simple way to begin.", question: "Ask what setup tasks your team would handle and what assistance the provider offers." },
+  { situation: "You expect a high volume of requests during certain hours.", question: "Ask what capacity or response limits apply and how busy periods are handled." },
+  { situation: "You want to know who will be responsible after the sale is complete.", question: "Ask about the handoff, ongoing point of contact, and available support channels." },
+  { situation: "You are replacing a manual process that causes frequent mistakes.", question: "Ask how the service could reduce those errors and how results could be checked." },
+  { situation: "You need to serve customers with different preferences or accessibility needs.", question: "Ask which relevant options are supported and where the service has limits." },
+  { situation: "You are considering a longer commitment but worry about being locked in.", question: "Ask about contract length, changes, cancellation, and any terms that must be confirmed in writing." },
+  { situation: "Your team has a strict approval process for new vendors.", question: "Ask what documentation and vendor details are available for your review process." },
+  { situation: "You want to start in one department before involving the rest of the organization.", question: "Ask how a limited rollout could work and what expanding it would involve." },
+  { situation: "You are unsure whether your problem falls within the company's area of expertise.", question: "Describe the problem and ask the salesperson to clarify what the company can and cannot address." },
+  { situation: "You are calling on behalf of someone who will use the service directly.", question: "Ask what questions you should take back to the end user before choosing an option." },
+  { situation: "You need to understand the full process from first meeting to delivery.", question: "Ask for the main stages, decisions, and expected responsibilities on each side." },
+  { situation: "You have a fixed launch date but can adjust the scope of the first phase.", question: "Ask what could realistically be delivered first and what would follow later." },
+  { situation: "You are worried about downtime if something goes wrong.", question: "Ask how issues are reported, prioritized, and resolved according to available service information." },
+  { situation: "You want to compare the service with continuing to do the work internally.", question: "Ask what tasks the provider would take over and what work would remain with your team." },
+  { situation: "You have used a basic version of a similar service and are exploring more advanced needs.", question: "Ask which additional capabilities are relevant and whether they require extra setup." },
+  { situation: "Your customers have complained about slow responses from your current process.", question: "Ask how the service could affect response time and how that improvement could be measured." },
+  { situation: "You need an option that works with an existing policy or internal rule.", question: "Explain the constraint and ask whether the service can accommodate it without assuming it can." },
+  { situation: "You want to know what happens if your needs shrink after purchase.", question: "Ask whether the scope can be reduced and what terms would govern a change." },
+  { situation: "Your leadership wants proof from a similar type of customer.", question: "Ask whether relevant examples or references are available and what outcomes they demonstrate." },
+  { situation: "You are ready to move forward if one practical obstacle can be resolved.", question: "Explain the obstacle and ask the salesperson to propose a concrete way to address it." },
+  { situation: "You are exploring the service for a remote or distributed team.", question: "Ask how people in different places would access it and coordinate their work." },
+  { situation: "You need to understand what happens before any payment or commitment.", question: "Ask about the discovery, demonstration, quotation, and approval steps that are actually offered." },
+  { situation: "You have an unusual requirement that standard packages may not cover.", question: "Describe the requirement and ask whether customization or an alternative approach is possible." },
+];
+
+const getCallVariation = (index) => CALL_VARIATIONS[
+  ((Number(index) || 0) % CALL_VARIATIONS.length + CALL_VARIATIONS.length) % CALL_VARIATIONS.length
 ];
 
 /**
@@ -121,15 +176,17 @@ export const buildCustomerOpeningTrigger = ({
   persona = "auto",
   targetService = "",
   customScenarioBrief = "",
+  callVariationIndex = 0,
 } = {}) => {
   const levelConfig = getLevelConfig(level);
   const resolvedPersona = !persona || persona === "auto" ? levelConfig.defaultPersona : persona;
   const orgName = organization?.aiSettings?.companyName || organization?.name || "the company";
   const serviceHint = targetService ? ` about ${targetService}` : "";
   const scenarioHint = customScenarioBrief ? ` Context: ${customScenarioBrief}` : "";
-  const styleHint = OPENING_STYLE_HINTS[Math.floor(Math.random() * OPENING_STYLE_HINTS.length)];
+  const variation = getCallVariation(callVariationIndex);
+  const styleHint = OPENING_STYLE_HINTS[((Number(callVariationIndex) || 0) % OPENING_STYLE_HINTS.length + OPENING_STYLE_HINTS.length) % OPENING_STYLE_HINTS.length];
 
-  return `The phone call just connected. You are the potential customer calling ${orgName}${serviceHint}. Speak first right now with a short, natural greeting, your name, and your reason for calling (1 to 2 short sentences matching a ${resolvedPersona}, ${levelConfig.subtitle}-level customer). ${styleHint}${scenarioHint} Never ask "How can I help you?" or act like a support agent. Then stop and listen.`;
+  return `The phone call just connected. You are the potential customer calling ${orgName}${serviceHint}. Speak first right now with a short, natural greeting, your name, and your reason for calling (1 to 2 short sentences matching a ${resolvedPersona}, ${levelConfig.subtitle}-level customer). Your situation: ${variation.situation} ${styleHint}${scenarioHint} Never ask "How can I help you?" or act like a support agent. Then stop and listen.`;
 };
 
 /**
@@ -144,6 +201,7 @@ export const buildLeadSystemPrompt = ({
   customScenarioBrief = "",
   hiddenFocusAreas = [],
   kbContext = [],
+  callVariationIndex = 0,
 }) => {
   const levelConfig = getLevelConfig(level);
   const resolvedPersona = !persona || persona === "auto" ? levelConfig.defaultPersona : persona;
@@ -151,6 +209,7 @@ export const buildLeadSystemPrompt = ({
   const businessDesc = organization?.aiSettings?.businessDescription || "";
   const servicesText = formatServicesText(organization);
   const kbText = formatKbContext(kbContext);
+  const variation = getCallVariation(callVariationIndex);
   const objectionsList = Array.isArray(objectionFocus) && objectionFocus.length > 0
     ? objectionFocus.map((o) => {
         const tag = OBJECTION_TAGS.find((t) => t.id === o);
@@ -191,9 +250,13 @@ ${customScenarioBrief ? `- Scenario Context: ${customScenarioBrief}` : ""}
 ${levelConfig.difficultyRules.map((r) => `  * ${r}`).join("\n")}
 ${hiddenSteeringBlock}
 
+THIS CALL'S CUSTOMER SITUATION:
+- ${variation.situation}
+- ${variation.question}
+- Adapt your follow-up questions to the salesperson's actual answers and choose different relevant details from the knowledge base as the call develops.
+
 OPENING:
 - As soon as the call connects, YOU speak first with a short greeting and your reason for calling (vary your wording naturally between calls).
-- Example customer opening: "Hi, I came across your service and wanted to ask about the price."
 - Then stop and let the salesperson respond.
 
 BACKGROUND REFERENCE ONLY (DO NOT RECITE — you are the customer, NOT a representative of "${orgName}"):
