@@ -1,13 +1,16 @@
 import { GoogleGenAI } from "@google/genai";
 import { GEMINI_MODELS } from "../../configs/gemini.js";
-import { buildLeadSystemPrompt } from "./salesCoachPrompts.js";
+import {
+  buildLeadSystemPrompt,
+  buildCustomerOpeningTrigger,
+} from "./salesCoachPrompts.js";
 import { retrieveOrgKbContext } from "../../services/salesCoachService.js";
 
 const COACH_LIVE_FUNCTION_DECLARATIONS = [
   {
     name: "lookup_product_knowledge",
     description:
-      "Silently looks up details from the organization's Knowledge Base and services catalog so you can ask accurate, realistic customer questions about features, pricing, timelines, or policies.",
+      "Silently checks details about the company you are calling so you can ask realistic customer questions and notice wrong or vague answers. Never recite these details or speak as if you work for the company.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -60,6 +63,7 @@ export class SalesCoachLiveSessionManager {
     this.currentAssistantText = "";
     this.startedAtMs = Date.now();
     this.isSpeakingEmitted = false;
+    this.hasSentOpening = false;
   }
 
   async start() {
@@ -160,12 +164,33 @@ export class SalesCoachLiveSessionManager {
         model: liveModel,
       });
 
-      // Trigger the AI customer to answer the phone naturally
-      try {
-        this.session.sendRealtimeInput({
-          text: "The call just connected. Answer the phone briefly in character as the potential customer.",
+      // Trigger the AI customer to open the call once (never repeat on reconnect)
+      const hasExistingTurns =
+        (Array.isArray(this.coachSession?.transcript) && this.coachSession.transcript.length > 0) ||
+        this.transcriptBuffer.length > 0;
+      if (!this.hasSentOpening && !hasExistingTurns) {
+        this.hasSentOpening = true;
+        const openingTrigger = buildCustomerOpeningTrigger({
+          organization: this.organization,
+          level: this.coachSession?.level || 1,
+          persona: this.coachSession?.persona || "auto",
+          targetService: this.coachSession?.targetService || "",
+          customScenarioBrief: this.coachSession?.customScenarioBrief || "",
         });
-      } catch (e) {}
+        try {
+          this.session.sendClientContent({
+            turns: [
+              {
+                role: "user",
+                parts: [{ text: openingTrigger }],
+              },
+            ],
+            turnComplete: true,
+          });
+        } catch (e) {
+          console.warn("[SalesCoach Live] Failed to send opening trigger:", e.message);
+        }
+      }
     } catch (err) {
       console.error("[SalesCoach Live] Failed to connect:", err);
       this.socket.emit("coach_voice_error", {

@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildLeadSystemPrompt,
+  buildCustomerOpeningTrigger,
   buildEvaluationPrompt,
   buildFiveDayInsightPrompt,
   LEVEL_CONFIGS,
@@ -81,6 +82,7 @@ describe("Sales Coach — Prompts & Level Configs", () => {
     });
     assert.match(evalPrompt, /overallScore/);
     assert.match(evalPrompt, /objectionHandling/);
+    assert.match(evalPrompt, /Score ONLY the SALES REP/i);
 
     const insightPrompt = buildFiveDayInsightPrompt({
       organization: mockOrg,
@@ -92,6 +94,75 @@ describe("Sales Coach — Prompts & Level Configs", () => {
     });
     assert.match(insightPrompt, /It is 5000/);
     assert.match(insightPrompt, /Lead said too expensive/);
+  });
+
+  it("frames AI strictly as a customer calling in across all 3 levels (never an agent)", () => {
+    for (const level of [1, 2, 3]) {
+      const prompt = buildLeadSystemPrompt({
+        organization: mockOrg,
+        level,
+        targetService: "CRM Suite",
+        kbContext: [{ source: "FAQ", content: "Setup takes 2 days." }],
+      });
+      assert.match(prompt, /YOU ARE A POTENTIAL CUSTOMER/i);
+      assert.match(prompt, /NOT an assistant, NOT a support agent/i);
+      assert.match(prompt, /do NOT work for "Acme Solutions"/i);
+      assert.match(prompt, /NEVER say "How can I help you\?"/i);
+      assert.match(prompt, /BACKGROUND REFERENCE ONLY/i);
+      assert.match(prompt, /NEVER recite/i);
+      assert.match(prompt, /ONE AT A TIME/i);
+      assert.match(prompt, /Level\s+[123]/);
+    }
+  });
+
+  it("handles a manual scenario brief and selected objections", () => {
+    const prompt = buildLeadSystemPrompt({
+      organization: mockOrg,
+      level: 2,
+      persona: "Price-Sensitive",
+      targetService: "Call Analytics",
+      objectionFocus: ["price", "send_email"],
+      customScenarioBrief: "Manager assigned a drill about Q4 budget pushback.",
+      kbContext: [{ source: "Pricing", content: "Annual plan saves 15%." }],
+    });
+    assert.match(prompt, /Price-Sensitive/);
+    assert.match(prompt, /Call Analytics/);
+    assert.match(prompt, /Price \/ Too Expensive/);
+    assert.match(prompt, /Just Email Me Details/);
+    assert.match(prompt, /Q4 budget pushback/);
+    assert.match(prompt, /Annual plan saves 15%/);
+  });
+
+  it("handles an AI 5-day task with hidden steering", () => {
+    const prompt = buildLeadSystemPrompt({
+      organization: mockOrg,
+      level: 2,
+      persona: "Skeptical",
+      hiddenFocusAreas: ["Closing: forgets to ask for a concrete next step"],
+    });
+    assert.match(prompt, /HIDDEN COACHING STEERING/);
+    assert.match(prompt, /forgets to ask for a concrete next step/);
+    assert.match(prompt, /NEVER reveal or mention this list/i);
+  });
+
+  it("handles missing optional fields safely", () => {
+    const prompt = buildLeadSystemPrompt({ organization: null });
+    assert.match(prompt, /the company/);
+    assert.match(prompt, /YOU ARE A POTENTIAL CUSTOMER/i);
+    assert.match(prompt, /No structured services listed yet/);
+    assert.match(prompt, /No additional knowledge base excerpts retrieved/);
+  });
+
+  it("builds a customer-calling opening trigger that forbids support greetings", () => {
+    const trigger = buildCustomerOpeningTrigger({
+      organization: mockOrg,
+      level: 1,
+      persona: "Curious",
+      targetService: "CRM Suite",
+    });
+    assert.match(trigger, /potential customer calling Acme Solutions about CRM Suite/i);
+    assert.match(trigger, /Speak first/i);
+    assert.match(trigger, /Never ask "How can I help you\?"/i);
   });
 });
 
