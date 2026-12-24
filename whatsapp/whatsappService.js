@@ -1335,15 +1335,18 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
       `[DEBUG] Successfully processed and broadcasted message to lead ID: ${lead._id} (Session: ${sessionId})`,
     );
 
-    // 5b. Detect manual outgoing messages and pause AI for 5 minutes
-    //     Manual = sent from WhatsApp mobile/web by a human, NOT by AI/automation
+    // 5b. Detect manual outgoing messages from normal WhatsApp (mobile/web) and disable AI for that lead.
+    //     Manual = sent from WhatsApp mobile/web by a human, NOT by AI/automation.
     const leadIdStr = lead._id.toString();
     if (isFromMe && !automatedSendInProgress.has(leadIdStr)) {
-      // Only pause if AI is currently enabled (don't interfere with permanent disable)
       if (lead.aiEnabled) {
         const orgId = sessions[sessionId]?.organizationId;
-        await pauseAIForLead(lead._id, models, orgId);
-        console.log(`[AI SNOOZE] Detected manual outgoing message for lead ${leadIdStr}. Pausing AI for 5 minutes.`);
+        await disableAIForLead(lead._id, models, orgId);
+        lead.aiEnabled = false;
+        lead.aiPausedUntil = null;
+        console.log(
+          `[AI DISABLE] Detected manual WhatsApp message for lead ${leadIdStr}. Permanently disabled AI.`,
+        );
       }
     }
 
@@ -1435,6 +1438,51 @@ const processGlobalAIQueue = async () => {
   }
 
   isGlobalQueueProcessing = false;
+};
+
+/**
+ * Permanently disable AI auto-replies for a lead (e.g., when someone sends a message
+ * manually from normal WhatsApp mobile/web). Cancels any pending AI debounce/pause
+ * timers and broadcasts the updated AI status to connected frontends.
+ */
+const disableAIForLead = async (leadId, models, orgId) => {
+  const leadIdStr = leadId.toString();
+  const LeadModel = models?.Lead || Lead;
+
+  if (aiDebounceTimers[leadIdStr]) {
+    clearTimeout(aiDebounceTimers[leadIdStr]);
+    delete aiDebounceTimers[leadIdStr];
+  }
+  delete aiAccumulatedText[leadIdStr];
+
+  if (aiPauseTimers[leadIdStr]) {
+    clearTimeout(aiPauseTimers[leadIdStr]);
+    delete aiPauseTimers[leadIdStr];
+  }
+
+  await LeadModel.findByIdAndUpdate(leadId, {
+    aiEnabled: false,
+    aiPausedUntil: null,
+  });
+
+  console.log(`[AI DISABLE] AI permanently disabled for lead ${leadIdStr}`);
+
+  const io = getIO();
+  if (io) {
+    const payload = {
+      leadId: leadIdStr,
+      aiEnabled: false,
+      aiPausedUntil: null,
+    };
+    io.to(leadIdStr).emit("ai_status_updated", payload);
+    if (orgId) {
+      io.to(`org_${orgId}`).emit("ai_status_updated", payload);
+    } else {
+      console.warn(
+        `[AI DISABLE] Skipping un-scoped ai_status_updated broadcast: no orgId for lead ${leadIdStr}`,
+      );
+    }
+  }
 };
 
 /**

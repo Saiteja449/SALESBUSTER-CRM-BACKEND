@@ -662,7 +662,7 @@ export const generateAIResponse = async (
       text: { $nin: ["[Image/Video attachment disabled]", ""] },
     })
       .sort({ timestamp: -1 })
-      .limit(8);
+      .limit(15);
     const history = historyDocs.reverse();
     const formattedHistory = history.map((msg) => ({
       role: msg.direction === "incoming" ? "user" : "model",
@@ -959,19 +959,39 @@ Latest Message: ${incomingText}`;
       updatePayload.probabilityOfConversion = parsed.probabilityOfConversion;
     if (parsed.nextAction) updatePayload.nextAction = parsed.nextAction;
 
-    if (parsed.disableAI) {
+    const replyTextForHandoff = (parsed.reply || "").toLowerCase();
+    const teamWillContactYouPattern =
+      /\b(our|the)\s+(?:\w+\s+){0,3}team\b[\s\S]{0,35}\bwill\b[\s\S]{0,60}\b(contact|reach\s+out|get\s+back|call|follow\s+up)\b/i;
+    const teamFollowUpTriggered = teamWillContactYouPattern.test(replyTextForHandoff);
+
+    if (parsed.disableAI || teamFollowUpTriggered) {
       updatePayload.aiEnabled = false;
+      updatePayload.aiPausedUntil = null;
       const targetUsers = await resolveNotificationUserIds(
         lead.assignedTo,
         UserModel,
       );
       await NotificationModel.create({
         title: "AI Disabled - Human Takeover Needed",
-        message: `AI has been disabled for ${lead.name} (${lead.phone}) because they requested human support or the AI reached its limit.`,
+        message: parsed.disableAI
+          ? `AI has been disabled for ${lead.name} (${lead.phone}) because they requested human support or the AI reached its limit.`
+          : `AI has been disabled for ${lead.name} (${lead.phone}) because the AI informed the customer that the team will contact them.`,
         type: "lead_update",
         targetRoles: ["sales manager"],
         targetUsers,
       });
+
+      const io = getIO();
+      const orgId = organization?._id?.toString();
+      if (io && orgId) {
+        const payload = {
+          leadId: leadId.toString(),
+          aiEnabled: false,
+          aiPausedUntil: null,
+        };
+        io.to(leadId.toString()).emit("ai_status_updated", payload);
+        io.to(`org_${orgId}`).emit("ai_status_updated", payload);
+      }
     }
 
     await LeadModel.findByIdAndUpdate(leadId, updatePayload);
