@@ -1332,9 +1332,56 @@ Latest Message: ${incomingText}`;
       Array.isArray(matchingServiceObj.images) &&
       matchingServiceObj.images.length > 0
     ) {
-      serviceImagesToSend = matchingServiceObj.images.map((img) =>
+      const candidateImages = matchingServiceObj.images.map((img) =>
         typeof img?.toObject === "function" ? img.toObject() : { ...img },
       );
+
+      // Strict once-per-lead deduplication: never re-send a service image
+      // (by URL or identical caption) already sent to this lead, even if asked again.
+      const candidateUrls = candidateImages
+        .map((img) => (img?.url || "").trim())
+        .filter(Boolean);
+      const candidateCaptions = candidateImages
+        .map((img) => (img?.description || "").trim())
+        .filter(Boolean);
+
+      const dedupeOr = [{ mediaUrl: { $exists: true, $ne: "" } }, { messageType: "image" }];
+      if (candidateUrls.length > 0) dedupeOr.push({ mediaUrl: { $in: candidateUrls } });
+      if (candidateCaptions.length > 0) dedupeOr.push({ text: { $in: candidateCaptions } });
+
+      const previouslySentMsgs = await MessageModel.find(
+        {
+          leadId,
+          direction: "outgoing",
+          $or: dedupeOr,
+        },
+        { mediaUrl: 1, text: 1 },
+      ).lean();
+
+      const sentUrls = new Set(
+        previouslySentMsgs
+          .map((m) => (m.mediaUrl || "").trim())
+          .filter(Boolean),
+      );
+      const sentCaptions = new Set(
+        previouslySentMsgs
+          .map((m) => (m.text || "").trim())
+          .filter(Boolean),
+      );
+
+      serviceImagesToSend = candidateImages.filter((img) => {
+        const imgUrl = (img?.url || "").trim();
+        const imgDesc = (img?.description || "").trim();
+        if (imgUrl && sentUrls.has(imgUrl)) return false;
+        if (imgDesc && sentCaptions.has(imgDesc)) return false;
+        return true;
+      });
+
+      if (candidateImages.length > 0 && serviceImagesToSend.length === 0) {
+        console.log(
+          `[AI Service] Skipping ${candidateImages.length} service image(s) for lead ${leadId} (${matchingServiceObj.name}): already sent previously.`,
+        );
+      }
     }
 
     const replyOutput =
