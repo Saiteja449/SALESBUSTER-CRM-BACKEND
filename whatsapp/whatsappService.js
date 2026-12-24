@@ -2050,13 +2050,15 @@ export const sendMessageFromCRM = async (
 
   const sendResult = await sock.sendMessage(targetJid, { text: messageText });
 
-  // Pause AI for 5 minutes when an agent sends a manual CRM message
+  // Permanently disable AI when an agent sends a manual CRM message
   if (lead && lead.aiEnabled) {
     try {
-      await pauseAIForLead(lead._id, models, organizationId);
-      console.log(`[AI SNOOZE] CRM manual message detected for lead ${lead._id}. AI paused for 5 minutes.`);
-    } catch (pauseErr) {
-      console.error(`[AI SNOOZE] Error pausing AI for lead ${lead._id}:`, pauseErr);
+      await disableAIForLead(lead._id, models, organizationId);
+      lead.aiEnabled = false;
+      lead.aiPausedUntil = null;
+      console.log(`[AI DISABLE] CRM manual message detected for lead ${lead._id}. AI permanently disabled.`);
+    } catch (disableErr) {
+      console.error(`[AI DISABLE] Error disabling AI for lead ${lead._id}:`, disableErr);
     }
   }
   const messageId = sendResult.key.id;
@@ -2283,13 +2285,15 @@ export const sendDocumentMessageFromCRM = async (
     setTimeout(() => automatedSendInProgress.delete(leadIdStr), 3000);
   }
 
-  // Pause AI for 5 minutes if lead had AI enabled
+  // Permanently disable AI if lead had AI enabled
   if (lead.aiEnabled) {
     try {
-      await pauseAIForLead(lead._id, models, organizationId);
-      console.log(`[AI SNOOZE] Document send detected for lead ${lead._id}. AI paused for 5 minutes.`);
-    } catch (pauseErr) {
-      console.error(`[AI SNOOZE] Error pausing AI for lead ${lead._id}:`, pauseErr);
+      await disableAIForLead(lead._id, models, organizationId);
+      lead.aiEnabled = false;
+      lead.aiPausedUntil = null;
+      console.log(`[AI DISABLE] Document send detected for lead ${lead._id}. AI permanently disabled.`);
+    } catch (disableErr) {
+      console.error(`[AI DISABLE] Error disabling AI for lead ${lead._id}:`, disableErr);
     }
   }
 
