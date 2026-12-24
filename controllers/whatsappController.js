@@ -801,41 +801,8 @@ export const sendMessage = async (req, res) => {
       return res.status(200).json(messageRecord);
     }
 
-    // Check if conversation/lead belongs to a sales rep in the database
-    let isRepOwned = false;
-    if (lead.assignedTo && lead.assignedTo !== "Unassigned") {
-      if (mongoose.Types.ObjectId.isValid(lead.assignedTo)) {
-        const assignedUser = await UserModel.findById(lead.assignedTo).select("role").lean();
-        if (assignedUser?.role === "sales person") isRepOwned = true;
-      } else if (typeof lead.assignedTo === "string") {
-        const assignedUser = await UserModel.findOne({ name: lead.assignedTo }).select("role").lean();
-        if (assignedUser?.role === "sales person") isRepOwned = true;
-      }
-    }
-    if (!isRepOwned) {
-      const repMessage = await MessageModel.findOne({
-        leadId,
-        $or: [
-          { salesRepId: { $ne: null } },
-          { sessionId: { $regex: "_user_" } },
-        ],
-      }).select("_id").lean();
-      if (repMessage) isRepOwned = true;
-    }
-
-    // ================================================================
-    // ADMIN VIEW-ONLY ENFORCEMENT
-    // Admins and Sales Managers have strictly VIEW-ONLY access to
-    // sales representative conversations, regardless of request payload.
-    // ================================================================
-    if (senderRole === "sales manager" || senderRole === "super_admin") {
-      if (isRepOwned) {
-        return res.status(403).json({
-          message:
-            "Administrators have View-Only access to sales representative WhatsApp conversations. Only the assigned Sales Representative can send messages.",
-        });
-      }
-    }
+    // Sales Managers and Super Admins can send messages to any lead
+    // (including leads assigned to sales representatives).
 
     // ================================================================
     // SALES REP ASSIGNMENT ENFORCEMENT
