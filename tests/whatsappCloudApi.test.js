@@ -641,4 +641,207 @@ describe("Finding 3: Template Sending & 24h Window Customer Re-engagement", () =
     assert.equal(res.data.data.length, 2);
     assert.equal(res.data.data[0].name, "reengage_client");
   });
+
+  it("getApprovedTemplatesForChat with purpose=reengagement returns ONLY the configured template", async () => {
+    const approvedTemplates = [
+      { name: "other_promo", language: "en_US", status: "APPROVED", category: "MARKETING" },
+      { name: "reengage_client", language: "en_US", status: "APPROVED", category: "UTILITY" },
+      { name: "reengage_client", language: "hi", status: "APPROVED", category: "UTILITY" },
+    ];
+
+    const req = {
+      user: { _id: "u1", role: "sales person" },
+      query: { purpose: "reengagement" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: true,
+          unansweredFollowupTemplateName: "reengage_client::en_US",
+          unansweredFollowupHeaderMediaUrl: "https://example.com/followup.jpg",
+        },
+        whatsappCloudSettings: { isConfigured: true, wabaId: "waba_1" },
+      },
+      tenantModels: {
+        WhatsAppTemplate: {
+          find: () => ({
+            select: () => ({
+              sort: () => ({
+                lean: async () => approvedTemplates,
+              }),
+            }),
+          }),
+        },
+      },
+    };
+
+    const res = createMockRes();
+    await getApprovedTemplatesForChat(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.success, true);
+    assert.equal(res.data.data.length, 1);
+    assert.equal(res.data.data[0].name, "reengage_client");
+    assert.equal(res.data.data[0].language, "en_US");
+    assert.equal(res.data.reengagement.enabled, true);
+    assert.equal(res.data.reengagement.configured, true);
+    assert.equal(res.data.reengagement.headerMediaUrl, "https://example.com/followup.jpg");
+    assert.equal(res.data.reengagement.reason, null);
+  });
+
+  it("getApprovedTemplatesForChat with purpose=reengagement returns empty list when disabled", async () => {
+    const req = {
+      user: { _id: "u1", role: "sales person" },
+      query: { purpose: "reengagement" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: false,
+          unansweredFollowupTemplateName: "reengage_client::en_US",
+        },
+        whatsappCloudSettings: { isConfigured: true, wabaId: "waba_1" },
+      },
+      tenantModels: {
+        WhatsAppTemplate: {
+          find: () => ({
+            select: () => ({
+              sort: () => ({
+                lean: async () => [{ name: "reengage_client", language: "en_US", status: "APPROVED" }],
+              }),
+            }),
+          }),
+        },
+      },
+    };
+
+    const res = createMockRes();
+    await getApprovedTemplatesForChat(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.data.length, 0);
+    assert.equal(res.data.reengagement.reason, "disabled");
+  });
+
+  it("getApprovedTemplatesForChat with purpose=reengagement returns not_configured when no template selected", async () => {
+    const req = {
+      user: { _id: "u1", role: "sales person" },
+      query: { purpose: "reengagement" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: true,
+          unansweredFollowupTemplateName: "",
+        },
+        whatsappCloudSettings: { isConfigured: true, wabaId: "waba_1" },
+      },
+      tenantModels: {
+        WhatsAppTemplate: {
+          find: () => ({
+            select: () => ({
+              sort: () => ({
+                lean: async () => [{ name: "other_template", language: "en_US", status: "APPROVED" }],
+              }),
+            }),
+          }),
+        },
+      },
+    };
+
+    const res = createMockRes();
+    await getApprovedTemplatesForChat(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.data.length, 0);
+    assert.equal(res.data.reengagement.reason, "not_configured");
+  });
+
+  it("getApprovedTemplatesForChat with purpose=reengagement returns template_unavailable if missing", async () => {
+    const req = {
+      user: { _id: "u1", role: "sales person" },
+      query: { purpose: "reengagement" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: true,
+          unansweredFollowupTemplateName: "deleted_template::en_US",
+        },
+        whatsappCloudSettings: { isConfigured: true, wabaId: "waba_1" },
+      },
+      tenantModels: {
+        WhatsAppTemplate: {
+          find: () => ({
+            select: () => ({
+              sort: () => ({
+                lean: async () => [{ name: "other_template", language: "en_US", status: "APPROVED" }],
+              }),
+            }),
+          }),
+        },
+      },
+    };
+
+    const res = createMockRes();
+    await getApprovedTemplatesForChat(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.data.length, 0);
+    assert.equal(res.data.reengagement.reason, "template_unavailable");
+  });
+
+  it("sendTemplateToLead blocks sending non-configured templates after 24h window expires", async () => {
+    const leadId = new mongoose.Types.ObjectId().toString();
+    const expiredAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+    const req = {
+      user: { _id: "admin_1", role: "super_admin" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: true,
+          unansweredFollowupTemplateName: "reengage_client::en_US",
+        },
+      },
+      body: {
+        leadId,
+        templateName: "other_promo",
+        languageCode: "en_US",
+      },
+      tenantModels: {
+        Lead: { findById: async () => ({ _id: leadId, phone: "9876543210", serviceWindowExpiresAt: expiredAt }) },
+        WhatsAppTemplate: { findOne: async () => ({ name: "other_promo", status: "APPROVED", language: "en_US" }) },
+      },
+    };
+
+    const res = createMockRes();
+    await sendTemplateToLead(req, res);
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.data.success, false);
+    assert.match(res.data.message, /Unanswered Lead Follow-up template/i);
+  });
+
+  it("sendTemplateToLead blocks sending when 24h window expired and automation disabled", async () => {
+    const leadId = new mongoose.Types.ObjectId().toString();
+    const expiredAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+    const req = {
+      user: { _id: "admin_1", role: "super_admin" },
+      organization: {
+        aiSettings: {
+          unansweredFollowupEnabled: false,
+          unansweredFollowupTemplateName: "reengage_client::en_US",
+        },
+      },
+      body: {
+        leadId,
+        templateName: "reengage_client",
+        languageCode: "en_US",
+      },
+      tenantModels: {
+        Lead: { findById: async () => ({ _id: leadId, phone: "9876543210", serviceWindowExpiresAt: expiredAt }) },
+        WhatsAppTemplate: { findOne: async () => ({ name: "reengage_client", status: "APPROVED", language: "en_US" }) },
+      },
+    };
+
+    const res = createMockRes();
+    await sendTemplateToLead(req, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.data.success, false);
+    assert.match(res.data.message, /paused/i);
+  });
 });

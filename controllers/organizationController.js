@@ -1356,6 +1356,9 @@ export const getMyAISettings = async (req, res) => {
           : false,
       missedCallTemplateName: aiSettings.missedCallTemplateName || "",
       missedCallHeaderMediaUrl: aiSettings.missedCallHeaderMediaUrl || "",
+      unansweredFollowupEnabled: aiSettings.unansweredFollowupEnabled === true,
+      unansweredFollowupTemplateName: aiSettings.unansweredFollowupTemplateName || "",
+      unansweredFollowupHeaderMediaUrl: aiSettings.unansweredFollowupHeaderMediaUrl || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1465,6 +1468,9 @@ export const updateMyAISettings = async (req, res) => {
       missedCallMessageEnabled,
       missedCallTemplateName,
       missedCallHeaderMediaUrl,
+      unansweredFollowupEnabled,
+      unansweredFollowupTemplateName,
+      unansweredFollowupHeaderMediaUrl,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1574,6 +1580,15 @@ export const updateMyAISettings = async (req, res) => {
     }
     if (missedCallHeaderMediaUrl !== undefined) {
       org.aiSettings.missedCallHeaderMediaUrl = String(missedCallHeaderMediaUrl || "").trim();
+    }
+    if (unansweredFollowupEnabled !== undefined) {
+      org.aiSettings.unansweredFollowupEnabled = Boolean(unansweredFollowupEnabled);
+    }
+    if (unansweredFollowupTemplateName !== undefined) {
+      org.aiSettings.unansweredFollowupTemplateName = String(unansweredFollowupTemplateName || "").trim();
+    }
+    if (unansweredFollowupHeaderMediaUrl !== undefined) {
+      org.aiSettings.unansweredFollowupHeaderMediaUrl = String(unansweredFollowupHeaderMediaUrl || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);
@@ -1817,6 +1832,9 @@ export const getOrgAISettings = async (req, res) => {
           : false,
       missedCallTemplateName: aiSettings.missedCallTemplateName || "",
       missedCallHeaderMediaUrl: aiSettings.missedCallHeaderMediaUrl || "",
+      unansweredFollowupEnabled: aiSettings.unansweredFollowupEnabled === true,
+      unansweredFollowupTemplateName: aiSettings.unansweredFollowupTemplateName || "",
+      unansweredFollowupHeaderMediaUrl: aiSettings.unansweredFollowupHeaderMediaUrl || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1852,6 +1870,9 @@ export const updateOrgAISettings = async (req, res) => {
       missedCallMessageEnabled,
       missedCallTemplateName,
       missedCallHeaderMediaUrl,
+      unansweredFollowupEnabled,
+      unansweredFollowupTemplateName,
+      unansweredFollowupHeaderMediaUrl,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1911,6 +1932,15 @@ export const updateOrgAISettings = async (req, res) => {
     }
     if (missedCallHeaderMediaUrl !== undefined) {
       org.aiSettings.missedCallHeaderMediaUrl = String(missedCallHeaderMediaUrl || "").trim();
+    }
+    if (unansweredFollowupEnabled !== undefined) {
+      org.aiSettings.unansweredFollowupEnabled = Boolean(unansweredFollowupEnabled);
+    }
+    if (unansweredFollowupTemplateName !== undefined) {
+      org.aiSettings.unansweredFollowupTemplateName = String(unansweredFollowupTemplateName || "").trim();
+    }
+    if (unansweredFollowupHeaderMediaUrl !== undefined) {
+      org.aiSettings.unansweredFollowupHeaderMediaUrl = String(unansweredFollowupHeaderMediaUrl || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);

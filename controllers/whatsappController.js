@@ -989,6 +989,9 @@ export const getGlobalSettings = async (req, res) => {
         welcomeHeaderMediaUrl: orgData?.aiSettings?.welcomeHeaderMediaUrl || "",
         missedCallTemplateName: orgData?.aiSettings?.missedCallTemplateName || "",
         missedCallHeaderMediaUrl: orgData?.aiSettings?.missedCallHeaderMediaUrl || "",
+        unansweredFollowupEnabled: orgData?.aiSettings?.unansweredFollowupEnabled === true,
+        unansweredFollowupTemplateName: orgData?.aiSettings?.unansweredFollowupTemplateName || "",
+        unansweredFollowupHeaderMediaUrl: orgData?.aiSettings?.unansweredFollowupHeaderMediaUrl || "",
         companyName,
         primaryService,
       },
@@ -1141,6 +1144,46 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
 };
 
 
+const parseTemplateKey = (rawKey = "") => {
+  const trimmed = String(rawKey || "").trim();
+  if (!trimmed) return { name: "", language: "" };
+  const [name, language] = trimmed.split("::");
+  return {
+    name: String(name || "").trim(),
+    language: String(language || "").trim(),
+  };
+};
+
+const getLeadServiceWindowExpired = (lead) => {
+  const serviceExpires = lead?.serviceWindowExpiresAt
+    ? new Date(lead.serviceWindowExpiresAt)
+    : lead?.lastCloudInboundAt
+      ? new Date(new Date(lead.lastCloudInboundAt).getTime() + 24 * 60 * 60 * 1000)
+      : null;
+  return Boolean(serviceExpires && Date.now() > serviceExpires.getTime());
+};
+
+const resolveOrgAiSettings = async (req, orgId) => {
+  if (req.organization?.aiSettings) {
+    return req.organization.aiSettings;
+  }
+  if (orgId && mongoose.connection?.readyState === 1) {
+    try {
+      const { Organization } = getMasterModels();
+      const org = await Organization.findById(orgId).select("aiSettings").lean();
+      if (org?.aiSettings) return org.aiSettings;
+    } catch (_) {}
+  }
+  return {};
+};
+
+const findMediaHeaderComponent = (templateDoc) =>
+  templateDoc?.components?.find(
+    (c) =>
+      String(c.type || "").toUpperCase() === "HEADER" &&
+      ["IMAGE", "VIDEO", "DOCUMENT"].includes(String(c.format || "").toUpperCase())
+  ) || null;
+
 // @desc    Get approved templates for chat selector
 // @route   GET /api/whatsapp/templates
 // @access  Protected
@@ -1152,6 +1195,9 @@ export const getApprovedTemplatesForChat = async (req, res) => {
       : req.organization?._id
         ? req.organization._id.toString()
         : null;
+
+    const purpose = String(req.query?.purpose || "").trim().toLowerCase();
+    const isReengagement = purpose === "reengagement";
 
     let activeWabaId = req.organization?.whatsappCloudSettings?.isConfigured
       ? String(req.organization.whatsappCloudSettings.wabaId || "").trim()
@@ -1169,7 +1215,21 @@ export const getApprovedTemplatesForChat = async (req, res) => {
 
     // When an organization context is present and no WABA is connected, return empty list
     if (req.organization && !activeWabaId) {
-      return res.status(200).json({ success: true, data: [] });
+      return res.status(200).json({
+        success: true,
+        data: [],
+        ...(isReengagement
+          ? {
+              reengagement: {
+                enabled: false,
+                configured: false,
+                templateName: "",
+                headerMediaUrl: "",
+                reason: "waba_not_connected",
+              },
+            }
+          : {}),
+      });
     }
 
     const filter = { status: "APPROVED" };
@@ -1198,6 +1258,81 @@ export const getApprovedTemplatesForChat = async (req, res) => {
         }
       } catch (_) {}
     }
+
+    if (isReengagement) {
+      const aiSettings = await resolveOrgAiSettings(req, orgId);
+      const enabled = aiSettings?.unansweredFollowupEnabled === true;
+      const rawTemplateKey = String(aiSettings?.unansweredFollowupTemplateName || "").trim();
+      const headerMediaUrl = String(aiSettings?.unansweredFollowupHeaderMediaUrl || "").trim();
+      const { name: targetName, language: targetLang } = parseTemplateKey(rawTemplateKey);
+
+      if (!enabled) {
+        return res.status(200).json({
+          success: true,
+          data: [],
+          reengagement: {
+            enabled: false,
+            configured: Boolean(targetName),
+            templateName: targetName,
+            language: targetLang,
+            headerMediaUrl,
+            reason: "disabled",
+          },
+        });
+      }
+
+      if (!targetName) {
+        return res.status(200).json({
+          success: true,
+          data: [],
+          reengagement: {
+            enabled: true,
+            configured: false,
+            templateName: "",
+            language: "",
+            headerMediaUrl: "",
+            reason: "not_configured",
+          },
+        });
+      }
+
+      const matched = (templates || []).find((tpl) => {
+        if (tpl.name !== targetName) return false;
+        if (targetLang && tpl.language) {
+          return tpl.language === targetLang;
+        }
+        return true;
+      });
+
+      if (!matched) {
+        return res.status(200).json({
+          success: true,
+          data: [],
+          reengagement: {
+            enabled: true,
+            configured: true,
+            templateName: targetName,
+            language: targetLang,
+            headerMediaUrl,
+            reason: "template_unavailable",
+          },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: [matched],
+        reengagement: {
+          enabled: true,
+          configured: true,
+          templateName: matched.name,
+          language: matched.language || targetLang || "en_US",
+          headerMediaUrl,
+          reason: null,
+        },
+      });
+    }
+
     return res.status(200).json({ success: true, data: templates || [] });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1248,6 +1383,42 @@ export const sendTemplateToLead = async (req, res) => {
       }
     }
 
+    // Enforce Unanswered Lead Follow-up template restriction after the 24-hour window expires
+    const isWindowExpired = getLeadServiceWindowExpired(lead);
+    let reengagementHeaderMediaUrl = "";
+    if (isWindowExpired) {
+      const aiSettings = await resolveOrgAiSettings(req, orgId);
+      const enabled = aiSettings?.unansweredFollowupEnabled === true;
+      const { name: allowedName, language: allowedLang } = parseTemplateKey(
+        aiSettings?.unansweredFollowupTemplateName
+      );
+      reengagementHeaderMediaUrl = String(aiSettings?.unansweredFollowupHeaderMediaUrl || "").trim();
+
+      if (!enabled) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Unanswered Lead Follow-up automation is paused. Enable it in WhatsApp Automations to re-engage leads after the 24-hour window.",
+        });
+      }
+      if (!allowedName) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "No template is configured for Unanswered Lead Follow-up. Please select an approved template in WhatsApp Automations.",
+        });
+      }
+      const requestedLang = String(languageCode || "").trim();
+      const nameMatches = String(templateName).trim() === allowedName;
+      const langMatches = !allowedLang || !requestedLang || requestedLang === allowedLang;
+      if (!nameMatches || !langMatches) {
+        return res.status(403).json({
+          success: false,
+          message: `Only the configured Unanswered Lead Follow-up template ("${allowedName}") can be sent after the 24-hour customer service window expires.`,
+        });
+      }
+    }
+
     // Validate template
     const { WhatsAppTemplate } = req.tenantModels || {};
     const orgIdForWaba = orgId;
@@ -1265,6 +1436,9 @@ export const sendTemplateToLead = async (req, res) => {
     }
 
     const templateQuery = { name: templateName };
+    if (languageCode) {
+      templateQuery.language = languageCode;
+    }
     if (activeWabaId) {
       templateQuery.wabaId = activeWabaId;
       templateQuery.isActive = true;
@@ -1273,6 +1447,11 @@ export const sendTemplateToLead = async (req, res) => {
     let templateDoc = null;
     if (WhatsAppTemplate) {
       templateDoc = await WhatsAppTemplate.findOne(templateQuery);
+      if (!templateDoc && templateQuery.language) {
+        const fallbackQuery = { ...templateQuery };
+        delete fallbackQuery.language;
+        templateDoc = await WhatsAppTemplate.findOne(fallbackQuery);
+      }
     }
 
     if (!templateDoc) {
@@ -1351,13 +1530,29 @@ export const sendTemplateToLead = async (req, res) => {
     if (Array.isArray(customComponents) && customComponents.length > 0) {
       metaComponents = customComponents;
     } else {
-      if (headerMediaUrl) {
+      const mediaHeaderComp = findMediaHeaderComponent(templateDoc);
+      const effectiveHeaderMediaUrl = String(
+        headerMediaUrl || (isWindowExpired ? reengagementHeaderMediaUrl : "") || ""
+      ).trim();
+
+      if (mediaHeaderComp && !effectiveHeaderMediaUrl) {
+        const formatLabel = String(mediaHeaderComp.format || "IMAGE").toLowerCase();
+        return res.status(400).json({
+          success: false,
+          message: `This template requires a header ${formatLabel} URL. Provide one or configure it in WhatsApp Automations.`,
+        });
+      }
+
+      if (effectiveHeaderMediaUrl) {
+        const mediaType = mediaHeaderComp
+          ? String(mediaHeaderComp.format || "IMAGE").toLowerCase()
+          : "image";
         metaComponents.push({
           type: "header",
           parameters: [
             {
-              type: "image",
-              image: { link: headerMediaUrl },
+              type: mediaType,
+              [mediaType]: { link: effectiveHeaderMediaUrl },
             },
           ],
         });

@@ -400,6 +400,20 @@ const organizationSchema = new mongoose.Schema(
         default: "",
         trim: true,
       },
+      unansweredFollowupEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      unansweredFollowupTemplateName: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      unansweredFollowupHeaderMediaUrl: {
+        type: String,
+        default: "",
+        trim: true,
+      },
       serviceImagesAutoSendEnabled: {
         type: Boolean,
         default: true,
@@ -605,6 +619,9 @@ export const getDefaultAISettings = (orgName = "") => {
     welcomeTemplateName: "",
     missedCallMessageEnabled: false,
     missedCallTemplateName: "",
+    unansweredFollowupEnabled: false,
+    unansweredFollowupTemplateName: "",
+    unansweredFollowupHeaderMediaUrl: "",
     serviceImagesAutoSendEnabled: true,
     dailyAiUsage: {
       date: new Date().toISOString().slice(0, 10),
