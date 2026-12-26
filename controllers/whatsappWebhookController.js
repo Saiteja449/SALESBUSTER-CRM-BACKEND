@@ -318,17 +318,9 @@ export const makeChangeLevelEventId = (entryId, field, phoneNumberId, timestamp 
  * every status update, preventing same-phone events from sharing a key.
  */
 export const receiveWhatsAppWebhook = async (req, res) => {
-  logWhatsAppMessage("webhook_received", {
-    path: req.path, object: req.body?.object,
-    entries: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
-    hasSignature: Boolean(req.headers?.["x-hub-signature-256"]),
-  });
   // 1. Cryptographic signature check FIRST before doing anything else
   if (!verifyMetaSignature(req)) {
-    logWhatsAppMessage("signature_rejected", {}, "warn");
-    console.error(
-      "[WebhookSecurity] Webhook payload rejected: Invalid HMAC-SHA256 signature."
-    );
+    logWhatsAppMessage("signature_rejected", { path: req.path }, "warn");
     return res.status(401).send("Invalid webhook signature.");
   }
 
@@ -345,19 +337,6 @@ export const receiveWhatsAppWebhook = async (req, res) => {
     logWhatsAppMessage("payload_ignored", { reason: "unsupported_structure" }, "warn");
     return res.status(200).send("EVENT_RECEIVED");
   }
-
-  console.log(
-    "[WhatsAppWebhook] Received:",
-    JSON.stringify(
-      (body.entry || []).map((e) => ({
-        id: e.id,
-        fields: (e.changes || []).map((c) => ({
-          field: c.field,
-          phoneNumberId: c.value?.metadata?.phone_number_id || c.value?.phone_number_id,
-        })),
-      }))
-    )
-  );
 
   const { Organization, WAAccount, WAWebhookEvent } =
     req.masterModels || getMasterModels();
@@ -401,7 +380,6 @@ export const receiveWhatsAppWebhook = async (req, res) => {
     }
   }
 
-  logWhatsAppMessage("webhook_changes", { count: changeItems.length, changes: changeItems.map((item) => ({ eventId: item.changeLevelEventId, field: item.field, phoneNumberId: item.phoneNumberId, messages: item.value.messages?.length || 0, statuses: item.value.statuses?.length || 0, echoes: item.value.message_echoes?.length || 0 })) });
   // 4. Durably persist events BEFORE acknowledging Meta.
   //    If pre-acknowledgment persistence fails, return HTTP 500 so Meta will retry!
   try {
@@ -425,7 +403,6 @@ export const receiveWhatsAppWebhook = async (req, res) => {
 
   // 5. Acknowledge Meta AFTER durable persistence is guaranteed.
   res.status(200).send("EVENT_RECEIVED");
-  logWhatsAppMessage("webhook_acknowledged", { changes: changeItems.length, durablePersistence: Boolean(WAWebhookEvent) });
 
   // 6. Asynchronously process each change item
   (async () => {
@@ -496,9 +473,6 @@ export const processChangeItem = async (
 
     if (!org || !org.tenantDbName) {
       logWhatsAppMessage("organization_unresolved", { eventId: changeLevelEventId, field, phoneNumberId, accountFound: Boolean(waAccount), organizationFound: Boolean(org), tenantFound: Boolean(org?.tenantDbName) }, "warn");
-      console.warn(
-        `[WhatsAppWebhook] No active organization found for phone_number_id: ${phoneNumberId} (field: ${field})`
-      );
       await markEventFailed(
         WAWebhookEvent,
         changeLevelEventId,
@@ -507,12 +481,8 @@ export const processChangeItem = async (
       return;
     }
 
-    logWhatsAppMessage("organization_resolved", { eventId: changeLevelEventId, organizationId: String(org._id), field, phoneNumberId, accountStatus: waAccount?.status });
     if (!isOrganizationSubscriptionActive(org)) {
-      logWhatsAppMessage("subscription_blocked", { eventId: changeLevelEventId, organizationId: String(org._id), status: org.status, isTrial: Boolean(org.isTrial), trialEndsAt: org.trialEndsAt, subscriptionEndDate: org.subscriptionEndDate }, "warn");
-      console.warn(
-        `[WhatsAppWebhook] Skipping event for inactive/expired organization ${org._id} (field: ${field})`
-      );
+      logWhatsAppMessage("subscription_blocked", { eventId: changeLevelEventId, organizationId: String(org._id), field, status: org.status, isTrial: Boolean(org.isTrial), trialEndsAt: org.trialEndsAt, subscriptionEndDate: org.subscriptionEndDate }, "warn");
       await markEventProcessed(WAWebhookEvent, changeLevelEventId);
       return;
     }
@@ -601,13 +571,8 @@ export const processChangeItem = async (
     }
 
     await markEventProcessed(WAWebhookEvent, changeLevelEventId);
-    logWhatsAppMessage("change_processed", { eventId: changeLevelEventId, field, phoneNumberId });
   } catch (err) {
-    logWhatsAppMessage("change_failed", { eventId: changeLevelEventId, field, phoneNumberId, errorName: err.name, errorCode: err.code }, "error");
-    console.error(
-      `[WhatsAppWebhook] Error in processChangeItem (${field}):`,
-      err
-    );
+    logWhatsAppMessage("change_failed", { eventId: changeLevelEventId, field, phoneNumberId, errorName: err.name, errorCode: err.code, errorMessage: err.message }, "error");
     await markEventFailed(WAWebhookEvent, changeLevelEventId, err.message);
     throw err;
   }
@@ -820,16 +785,18 @@ export const processInboundMessages = async (
     const context = { organizationId: String(org._id), messageId: msg.id || null, messageType: msg.type || "unknown" };
     let stage = "inbound_received";
     let claimed = false;
-    const checkpoint = (nextStage, details = {}) => {
+    const checkpoint = (nextStage) => {
       stage = nextStage;
-      logWhatsAppMessage(stage, { ...context, ...details });
     };
     try {
     checkpoint("inbound_received");
     const rawSender = msg.from; // Full international number as supplied by Meta (e.g. "919876543210")
     const cleanPhone = normalizePhoneDigits(rawSender); // 10-digit local
     const intlPhone = toInternationalPhone(rawSender); // 12-digit international (for sending)
-    if (!cleanPhone) { checkpoint("sender_invalid"); continue; }
+    if (!cleanPhone) {
+      logWhatsAppMessage("sender_invalid", context, "warn");
+      continue;
+    }
 
     // Strict per-message deduplication by wamid
     const wamid = msg.id;
@@ -846,9 +813,6 @@ export const processInboundMessages = async (
       );
       if (!shouldProcess || isDuplicate) {
         checkpoint("duplicate_skipped");
-        console.log(
-          `[WhatsAppWebhook] Skipping duplicate inbound message: ${msgEventId}`
-        );
         continue;
       }
 
@@ -914,6 +878,7 @@ export const processInboundMessages = async (
         ],
       });
 
+      let isNewLead = false;
       if (!lead) {
         const assignedTo = await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId);
 
@@ -929,6 +894,7 @@ export const processInboundMessages = async (
           joinedAt: new Date(),
           lastActivity: new Date(),
         });
+        isNewLead = true;
         checkpoint("lead_created", { leadId: String(lead._id) });
       } else if (!lead.phoneNormalized) {
         // Back-fill phoneNormalized for existing leads that were created before this fix
@@ -1088,7 +1054,14 @@ export const processInboundMessages = async (
       }
 
       await markEventProcessed(WAWebhookEvent, msgEventId);
-      checkpoint("inbound_stored", { leadId: String(lead._id), socketAvailable: Boolean(io) });
+      checkpoint("inbound_stored");
+      logWhatsAppMessage("inbound_stored", {
+        ...context,
+        leadId: String(lead._id),
+        recordId: String(incomingRecord._id),
+        isNewLead,
+        socketAvailable: Boolean(io),
+      });
 
       // 5. Inbound AI Auto-Reply Check
       const isAiPaused =
