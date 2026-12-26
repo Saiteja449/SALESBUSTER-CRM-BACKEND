@@ -1,9 +1,13 @@
 import {
-  fetchTemplates,
   uploadResumableMedia,
   createMessageTemplate,
   deleteMessageTemplate,
 } from "../services/whatsappCloudService.js";
+import {
+  extractTemplateVariables,
+  resolveActiveWabaId,
+  syncTemplatesForWaba,
+} from "../services/whatsappTemplateSyncService.js";
 import {
   decryptApiKey,
   maskApiKey,
@@ -29,35 +33,7 @@ export const normalizePhoneNumber = (phone) => {
   return clean;
 };
 
-/**
- * Extracts parameter count and variable names like {{1}}, {{2}} from template components.
- */
-export const extractTemplateVariables = (components) => {
-  let count = 0;
-  const variableNames = [];
-
-  if (!Array.isArray(components)) return { count, variableNames };
-
-  for (const comp of components) {
-    if (comp.text && typeof comp.text === "string") {
-      const matches = comp.text.match(/\{\{(\d+)\}\}/g);
-      if (matches) {
-        matches.forEach((m) => {
-          const num = m.replace(/\D/g, "");
-          if (!variableNames.includes(num)) {
-            variableNames.push(num);
-            count++;
-          }
-        });
-      }
-    }
-  }
-
-  return {
-    count,
-    variableNames: variableNames.sort((a, b) => Number(a) - Number(b)),
-  };
-};
+export { extractTemplateVariables };
 
 /**
  * Gets WhatsApp Cloud API configuration status for the authenticated organization.
@@ -208,45 +184,19 @@ export const syncTemplates = async (req, res) => {
     }
 
     const accessToken = decryptApiKey(cloud.accessTokenEncrypted);
-    const metaTemplates = await fetchTemplates(cloud.wabaId, accessToken);
-
-    const { WhatsAppTemplate } = req.tenantModels;
-    const syncedTemplates = [];
-
-    for (const mt of metaTemplates) {
-      const { count, variableNames } = extractTemplateVariables(mt.components);
-
-      const templateData = {
-        metaTemplateId: mt.id,
-        name: mt.name,
-        language: mt.language || "en_US",
-        category: mt.category || "UTILITY",
-        status: mt.status || "APPROVED",
-        components: mt.components || [],
-        variableCount: count,
-        variableNames,
-        lastSyncedAt: new Date(),
-      };
-
-      const doc = await WhatsAppTemplate.findOneAndUpdate(
-        { name: mt.name, language: templateData.language },
-        templateData,
-        { upsert: true, returnDocument: "after" },
-      );
-      syncedTemplates.push(doc);
-    }
-
-    // Update lastSyncedAt on Organization
-    const { Organization } = getMasterModels();
-    await Organization.findByIdAndUpdate(org._id, {
-      "whatsappCloudSettings.lastSyncedAt": new Date(),
+    const result = await syncTemplatesForWaba({
+      organizationId: org._id,
+      wabaId: cloud.wabaId,
+      accessToken,
+      tenantModels: req.tenantModels,
     });
 
     res.status(200).json({
       success: true,
-      message: `Successfully synchronized ${syncedTemplates.length} message templates.`,
-      count: syncedTemplates.length,
-      templates: syncedTemplates,
+      message: `Successfully synchronized ${result.count} message templates.`,
+      count: result.count,
+      deactivatedCount: result.deactivatedCount,
+      templates: result.syncedTemplates,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -259,9 +209,18 @@ export const syncTemplates = async (req, res) => {
 export const getTemplates = async (req, res) => {
   try {
     const { WhatsAppTemplate } = req.tenantModels;
-    const { status, category, search } = req.query;
+    const { status, category, search, includeArchived } = req.query;
+    const activeWabaId = resolveActiveWabaId(req.organization);
+
+    if (!activeWabaId && includeArchived !== "true") {
+      return res.status(200).json({ success: true, data: [] });
+    }
 
     const filter = {};
+    if (includeArchived !== "true") {
+      filter.wabaId = activeWabaId;
+      filter.isActive = true;
+    }
     if (status) filter.status = status;
     if (category) filter.category = category;
     if (search) filter.name = new RegExp(search.trim(), "i");
@@ -422,17 +381,21 @@ export const createTemplate = async (req, res) => {
     const { count, variableNames } = extractTemplateVariables(metaComponents);
 
     const templateDoc = await WhatsAppTemplate.findOneAndUpdate(
-      { name: sanitizedName, language: templateLanguage },
+      { wabaId: cloud.wabaId, name: sanitizedName, language: templateLanguage },
       {
-        metaTemplateId: metaResult.id,
-        name: sanitizedName,
-        language: templateLanguage,
-        category: metaResult.category || templateCategory,
-        status: metaResult.status || "APPROVED",
-        components: metaComponents,
-        variableCount: count,
-        variableNames,
-        lastSyncedAt: new Date(),
+        $set: {
+          wabaId: cloud.wabaId,
+          metaTemplateId: metaResult.id,
+          name: sanitizedName,
+          language: templateLanguage,
+          category: metaResult.category || templateCategory,
+          status: metaResult.status || "APPROVED",
+          isActive: true,
+          components: metaComponents,
+          variableCount: count,
+          variableNames,
+          lastSyncedAt: new Date(),
+        },
       },
       { upsert: true, returnDocument: "after" },
     );
@@ -482,6 +445,14 @@ export const deleteTemplate = async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Template not found." });
+    }
+
+    if (template.wabaId && template.wabaId !== cloud.wabaId) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "This template belongs to a previously connected WhatsApp Business Account and cannot be deleted from the active account.",
+      });
     }
 
     const accessToken = decryptApiKey(cloud.accessTokenEncrypted);

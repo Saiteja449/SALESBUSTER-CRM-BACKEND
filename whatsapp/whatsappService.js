@@ -770,22 +770,6 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
     const [templateName, selectedLanguage] = selectedTemplate.split("::");
     if (!templateName) return null;
 
-    const TemplateModel = models?.WhatsAppTemplate;
-    const template = TemplateModel
-      ? await TemplateModel.findOne({
-          name: templateName,
-          status: "APPROVED",
-          ...(selectedLanguage ? { language: selectedLanguage } : {}),
-        }).lean()
-      : null;
-    if (!template) {
-      console.warn(`[WhatsApp Welcome] Selected template '${templateName}' is not approved or synced.`);
-      return null;
-    }
-
-    const existingMessagesCount = await MessageModel.countDocuments({ leadId: lead._id });
-    if (existingMessagesCount > 0) return null;
-
     const AccountModel = models?.WAAccount || WAAccount;
     const waAccount = organizationId
       ? await AccountModel.findOne({ organizationId, userId: null, status: { $in: ["connected", "syncing"] } })
@@ -794,6 +778,24 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
       console.warn(`[WhatsApp Welcome] No active Cloud API account for ${organizationId || "organization"}.`);
       return null;
     }
+
+    const TemplateModel = models?.WhatsAppTemplate;
+    const template = TemplateModel
+      ? await TemplateModel.findOne({
+          name: templateName,
+          status: "APPROVED",
+          isActive: true,
+          ...(waAccount.wabaId ? { wabaId: waAccount.wabaId } : {}),
+          ...(selectedLanguage ? { language: selectedLanguage } : {}),
+        }).lean()
+      : null;
+    if (!template) {
+      console.warn(`[WhatsApp Welcome] Selected template '${templateName}' is not approved or synced for the active WABA.`);
+      return null;
+    }
+
+    const existingMessagesCount = await MessageModel.countDocuments({ leadId: lead._id });
+    if (existingMessagesCount > 0) return null;
 
     const values = {
       name: lead.name || "there",

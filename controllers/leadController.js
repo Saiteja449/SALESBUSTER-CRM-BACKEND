@@ -2673,24 +2673,26 @@ export const handleMissedCall = async (req, res) => {
           } else if (!templateName) {
             whatsappError = "Select an approved missed-call template in WhatsApp Automations.";
           } else {
-            const TemplateModel = req.tenantModels?.WhatsAppTemplate;
-            const template = TemplateModel
-              ? await TemplateModel.findOne({
-                  name: templateName,
-                  status: "APPROVED",
-                  ...(selectedLanguage ? { language: selectedLanguage } : {}),
-                }).lean()
-              : null;
-            if (!template) {
-              whatsappError = `The selected WhatsApp template '${templateName}' is not approved or synced.`;
+            const waAccount = await (req.tenantModels?.WAAccount || WAAccount).findOne({
+              organizationId: orgId,
+              userId: null,
+              status: { $in: ["connected", "syncing"] },
+            });
+            if (!waAccount?.accessTokenEncrypted) {
+              whatsappError = "No active WhatsApp Cloud API connection found for this organization.";
             } else {
-              const waAccount = await (req.tenantModels?.WAAccount || WAAccount).findOne({
-                organizationId: orgId,
-                userId: null,
-                status: { $in: ["connected", "syncing"] },
-              });
-              if (!waAccount?.accessTokenEncrypted) {
-                whatsappError = "No active WhatsApp Cloud API connection found for this organization.";
+              const TemplateModel = req.tenantModels?.WhatsAppTemplate;
+              const template = TemplateModel
+                ? await TemplateModel.findOne({
+                    name: templateName,
+                    status: "APPROVED",
+                    isActive: true,
+                    ...(waAccount.wabaId ? { wabaId: waAccount.wabaId } : {}),
+                    ...(selectedLanguage ? { language: selectedLanguage } : {}),
+                  }).lean()
+                : null;
+              if (!template) {
+                whatsappError = `The selected WhatsApp template '${templateName}' is not approved or synced for the active WhatsApp Business Account.`;
               } else {
                 const payload = buildAutomationTemplatePayload(template, {
                   name: callerName || "there",

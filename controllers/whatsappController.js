@@ -1145,10 +1145,41 @@ export const getTeamWhatsAppStatuses = async (req, res) => {
 export const getApprovedTemplatesForChat = async (req, res) => {
   try {
     const { WhatsAppTemplate } = req.tenantModels || {};
+    const orgId = req.user?.organizationId
+      ? req.user.organizationId.toString()
+      : req.organization?._id
+        ? req.organization._id.toString()
+        : null;
+
+    let activeWabaId = req.organization?.whatsappCloudSettings?.isConfigured
+      ? String(req.organization.whatsappCloudSettings.wabaId || "").trim()
+      : "";
+
+    if (!activeWabaId && orgId && mongoose.connection?.readyState === 1) {
+      try {
+        const waForScope = await findActiveWhatsAppAccount(
+          [req.tenantModels?.WAAccount, getMasterModels().WAAccount, WAAccount],
+          orgId
+        );
+        if (waForScope?.wabaId) activeWabaId = String(waForScope.wabaId).trim();
+      } catch (_) {}
+    }
+
+    // When an organization context is present and no WABA is connected, return empty list
+    if (req.organization && !activeWabaId) {
+      return res.status(200).json({ success: true, data: [] });
+    }
+
+    const filter = { status: "APPROVED" };
+    if (activeWabaId) {
+      filter.wabaId = activeWabaId;
+      filter.isActive = true;
+    }
+
     let templates = [];
     if (WhatsAppTemplate) {
-      templates = await WhatsAppTemplate.find({ status: "APPROVED" })
-        .select("name language category components variableCount variableNames status")
+      templates = await WhatsAppTemplate.find(filter)
+        .select("wabaId name language category components variableCount variableNames status isActive")
         .sort({ name: 1 })
         .lean();
     }
@@ -1157,8 +1188,8 @@ export const getApprovedTemplatesForChat = async (req, res) => {
         if (mongoose.connection && mongoose.connection.readyState === 1) {
           const { WhatsAppTemplate: MasterTpl } = getMasterModels();
           if (MasterTpl && typeof MasterTpl.find === "function") {
-            templates = await MasterTpl.find({ status: "APPROVED" })
-              .select("name language category components variableCount variableNames status")
+            templates = await MasterTpl.find(filter)
+              .select("wabaId name language category components variableCount variableNames status isActive")
               .sort({ name: 1 })
               .lean();
           }
@@ -1217,9 +1248,29 @@ export const sendTemplateToLead = async (req, res) => {
 
     // Validate template
     const { WhatsAppTemplate } = req.tenantModels || {};
+    const orgIdForWaba = orgId;
+    let activeWabaId = req.organization?.whatsappCloudSettings?.isConfigured
+      ? String(req.organization.whatsappCloudSettings.wabaId || "").trim()
+      : "";
+    if (!activeWabaId && orgIdForWaba && mongoose.connection?.readyState === 1) {
+      try {
+        const waForScope = await findActiveWhatsAppAccount(
+          [req.tenantModels?.WAAccount, getMasterModels().WAAccount, WAAccount],
+          orgIdForWaba
+        );
+        if (waForScope?.wabaId) activeWabaId = String(waForScope.wabaId).trim();
+      } catch (_) {}
+    }
+
+    const templateQuery = { name: templateName };
+    if (activeWabaId) {
+      templateQuery.wabaId = activeWabaId;
+      templateQuery.isActive = true;
+    }
+
     let templateDoc = null;
     if (WhatsAppTemplate) {
-      templateDoc = await WhatsAppTemplate.findOne({ name: templateName });
+      templateDoc = await WhatsAppTemplate.findOne(templateQuery);
     }
 
     if (!templateDoc) {
@@ -1227,7 +1278,7 @@ export const sendTemplateToLead = async (req, res) => {
         if (mongoose.connection && mongoose.connection.readyState === 1) {
           const { WhatsAppTemplate: MasterTemplate } = getMasterModels();
           if (MasterTemplate && typeof MasterTemplate.findOne === "function") {
-            templateDoc = await MasterTemplate.findOne({ name: templateName });
+            templateDoc = await MasterTemplate.findOne(templateQuery);
           }
         }
       } catch (_) {}
@@ -1237,6 +1288,20 @@ export const sendTemplateToLead = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: `Template "${templateName}" not found. Please sync templates with Meta.`,
+      });
+    }
+
+    if (templateDoc.isActive === false) {
+      return res.status(400).json({
+        success: false,
+        message: `Template "${templateDoc.name}" is no longer active on the connected WhatsApp Business Account. Please sync templates and select an active one.`,
+      });
+    }
+
+    if (activeWabaId && templateDoc.wabaId && templateDoc.wabaId !== activeWabaId) {
+      return res.status(400).json({
+        success: false,
+        message: `Template "${templateDoc.name}" belongs to a previously connected WhatsApp Business Account. Please select a template from the currently connected account.`,
       });
     }
 

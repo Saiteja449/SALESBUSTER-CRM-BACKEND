@@ -93,6 +93,12 @@ const whatsAppCampaignSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    wabaId: {
+      type: String,
+      default: "",
+      trim: true,
+      index: true,
+    },
     templateId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "WhatsAppTemplate",

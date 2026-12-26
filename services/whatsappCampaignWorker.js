@@ -121,11 +121,35 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
     // Fetch template once for accurate message reconstruction in chat history
     let templateDoc = null;
     const initialCampaign = await WhatsAppCampaign.findById(campaignId);
+    const activeWabaId = String(org.whatsappCloudSettings?.wabaId || "").trim();
     if (initialCampaign?.templateId) {
       templateDoc = await WhatsAppTemplate.findById(initialCampaign.templateId);
     }
     if (!templateDoc && initialCampaign?.templateName) {
-      templateDoc = await WhatsAppTemplate.findOne({ name: initialCampaign.templateName });
+      const tplQuery = { name: initialCampaign.templateName };
+      if (activeWabaId) {
+        tplQuery.wabaId = activeWabaId;
+        tplQuery.isActive = true;
+      }
+      templateDoc = await WhatsAppTemplate.findOne(tplQuery);
+    }
+
+    // Abort/pause cleanly if the campaign or template belongs to a different WABA
+    const campaignWabaId = String(initialCampaign?.wabaId || "").trim();
+    const templateWabaId = String(templateDoc?.wabaId || "").trim();
+    if (
+      activeWabaId &&
+      ((campaignWabaId && campaignWabaId !== activeWabaId) ||
+        (templateWabaId && templateWabaId !== activeWabaId) ||
+        templateDoc?.isActive === false)
+    ) {
+      await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
+        status: "Paused",
+      });
+      console.warn(
+        `[CampaignWorker] Paused campaign ${campaignId} because its template/WABA does not match active WABA ${activeWabaId}.`
+      );
+      return;
     }
 
     let isRunning = true;

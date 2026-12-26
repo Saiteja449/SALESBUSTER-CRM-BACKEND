@@ -4,6 +4,10 @@ import { encryptApiKey, decryptApiKey } from "../utils/encryption.js";
 import { enqueueSyncJob, processInitialSync } from "../services/whatsappSyncService.js";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { assertCanConnectChannel } from "../services/channelConnectionService.js";
+import {
+  syncTemplatesForWaba,
+  pauseCampaignsForWabaMismatch,
+} from "../services/whatsappTemplateSyncService.js";
 
 const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () =>
@@ -437,6 +441,7 @@ export const onboardCoexistenceAccount = async (req, res) => {
     }
 
     // Also update Organization.whatsappCloudSettings for backward-compatibility with existing campaigns
+    let resolvedTenantModels = tenantModels;
     try {
       const { Organization } = getMasterModels();
       await Organization.findByIdAndUpdate(organizationId, {
@@ -449,8 +454,38 @@ export const onboardCoexistenceAccount = async (req, res) => {
           "whatsappCloudSettings.lastSyncedAt": onboardedAt,
         },
       });
+      if (!resolvedTenantModels) {
+        const orgRec = await Organization.findById(organizationId).lean();
+        if (orgRec?.tenantDbName) {
+          resolvedTenantModels = getTenantModels(orgRec.tenantDbName);
+        }
+      }
     } catch (orgErr) {
       console.warn("[WhatsAppOnboard] Org cloud settings mirror error:", orgErr.message);
+    }
+
+    // Pause any active/scheduled campaigns tied to a previous WABA and trigger immediate template sync
+    let pausedCampaignsCount = 0;
+    if (resolvedTenantModels) {
+      try {
+        const pauseRes = await pauseCampaignsForWabaMismatch({
+          organizationId,
+          activeWabaId: wabaId,
+          tenantModels: resolvedTenantModels,
+        });
+        pausedCampaignsCount = pauseRes.pausedCount || 0;
+      } catch (pauseErr) {
+        console.warn("[WhatsAppOnboard] Pause mismatched campaigns warning:", pauseErr.message);
+      }
+
+      syncTemplatesForWaba({
+        organizationId,
+        wabaId,
+        accessToken,
+        tenantModels: resolvedTenantModels,
+      }).catch((tplErr) => {
+        console.warn("[WhatsAppOnboard] Background template sync warning:", tplErr.message);
+      });
     }
 
     // -------------------------------------------------------------
@@ -467,6 +502,8 @@ export const onboardCoexistenceAccount = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "WhatsApp Business Coexistence connected successfully. Sync underway.",
+      templateSyncStarted: !!resolvedTenantModels,
+      pausedCampaignsCount,
       account: {
         id: account._id,
         phoneNumberId: account.phoneNumberId,

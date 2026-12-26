@@ -6,6 +6,7 @@ import {
 import { processCampaignQueue } from "../services/whatsappCampaignWorker.js";
 import { computeNextRunDate } from "../services/whatsappCampaignScheduler.js";
 import { getIO } from "../socket/socket.js";
+import { resolveActiveWabaId } from "../services/whatsappTemplateSyncService.js";
 
 /**
  * Renders dynamic parameter values for a single lead based on template variable mappings.
@@ -86,23 +87,43 @@ export const createCampaign = async (req, res) => {
     } = req.tenantModels;
 
     // 1. Validate template (support MongoDB _id, metaTemplateId, or name)
+    const activeWabaId = resolveActiveWabaId(req.organization);
     let template = null;
     if (mongoose.Types.ObjectId.isValid(resolvedTemplateId)) {
       template = await WhatsAppTemplate.findById(resolvedTemplateId);
     }
     if (!template) {
-      template = await WhatsAppTemplate.findOne({
+      const lookupQuery = {
         $or: [
           { metaTemplateId: String(resolvedTemplateId) },
           { name: String(resolvedTemplateId) },
         ],
-      });
+      };
+      if (activeWabaId) {
+        lookupQuery.wabaId = activeWabaId;
+        lookupQuery.isActive = true;
+      }
+      template = await WhatsAppTemplate.findOne(lookupQuery);
     }
 
     if (!template) {
       return res.status(404).json({
         success: false,
         message: `Template "${resolvedTemplateId}" not found. Please re-sync or select an approved template.`,
+      });
+    }
+
+    if (template.isActive === false) {
+      return res.status(400).json({
+        success: false,
+        message: `Template "${template.name}" is no longer active on the connected WhatsApp Business Account. Please re-sync and select an active template.`,
+      });
+    }
+
+    if (activeWabaId && template.wabaId && template.wabaId !== activeWabaId) {
+      return res.status(400).json({
+        success: false,
+        message: `Template "${template.name}" belongs to a previously connected WhatsApp Business Account. Please select a template from the currently connected account.`,
       });
     }
 
@@ -211,6 +232,7 @@ export const createCampaign = async (req, res) => {
 
     const campaign = await WhatsAppCampaign.create({
       name: name.trim(),
+      wabaId: activeWabaId || template.wabaId || "",
       templateId: template._id,
       templateName: template.name,
       templateLanguage: template.language || "en_US",

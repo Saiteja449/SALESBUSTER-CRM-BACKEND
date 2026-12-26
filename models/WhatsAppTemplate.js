@@ -31,6 +31,12 @@ const componentSubSchema = new mongoose.Schema(
 
 const whatsAppTemplateSchema = new mongoose.Schema(
   {
+    wabaId: {
+      type: String,
+      required: true,
+      trim: true,
+      index: true,
+    },
     metaTemplateId: {
       type: String,
       required: true,
@@ -58,6 +64,11 @@ const whatsAppTemplateSchema = new mongoose.Schema(
       default: "APPROVED",
       index: true,
     },
+    isActive: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
     components: [componentSubSchema],
     variableCount: {
       type: Number,
@@ -76,7 +87,8 @@ const whatsAppTemplateSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-whatsAppTemplateSchema.index({ name: 1, language: 1 }, { unique: true });
+whatsAppTemplateSchema.index({ wabaId: 1, name: 1, language: 1 }, { unique: true });
+whatsAppTemplateSchema.index({ wabaId: 1, isActive: 1, status: 1 });
 
 whatsAppTemplateSchema.set("toJSON", {
   virtuals: true,
