@@ -381,11 +381,21 @@ const organizationSchema = new mongoose.Schema(
         default: "",
         trim: true,
       },
+      welcomeHeaderMediaUrl: {
+        type: String,
+        default: "",
+        trim: true,
+      },
       missedCallMessageEnabled: {
         type: Boolean,
         default: false,
       },
       missedCallTemplateName: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      missedCallHeaderMediaUrl: {
         type: String,
         default: "",
         trim: true,

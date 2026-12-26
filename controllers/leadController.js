@@ -2699,6 +2699,7 @@ export const handleMissedCall = async (req, res) => {
                   company: automationSettings.companyName || orgDoc?.name || "Our Team",
                   service: service || "General Enquiry",
                   callbackNumber: String(number || "").trim(),
+                  headerMediaUrl: automationSettings.missedCallHeaderMediaUrl || "",
                 });
                 const sendRes = await sendTemplateMessage({
                   phoneNumberId: waAccount.phoneNumberId,

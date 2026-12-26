@@ -801,6 +801,7 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
       name: lead.name || "there",
       company: automationSettings.companyName || orgDoc?.name || "Our Team",
       service: lead.service || automationSettings.services?.[0]?.name || "General Enquiry",
+      headerMediaUrl: automationSettings.welcomeHeaderMediaUrl || "",
     };
     const payload = buildAutomationTemplatePayload(template, values);
     const cloudRes = await sendTemplateMessage({

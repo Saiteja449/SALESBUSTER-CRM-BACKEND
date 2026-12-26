@@ -1349,11 +1349,13 @@ export const getMyAISettings = async (req, res) => {
       knowledgeDocs: aiSettings.knowledgeDocs || [],
       welcomeMessageEnabled: aiSettings.welcomeMessageEnabled === true,
       welcomeTemplateName: aiSettings.welcomeTemplateName || "",
+      welcomeHeaderMediaUrl: aiSettings.welcomeHeaderMediaUrl || "",
       missedCallMessageEnabled:
         aiSettings.missedCallMessageEnabled !== undefined
           ? aiSettings.missedCallMessageEnabled
           : false,
       missedCallTemplateName: aiSettings.missedCallTemplateName || "",
+      missedCallHeaderMediaUrl: aiSettings.missedCallHeaderMediaUrl || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1459,8 +1461,10 @@ export const updateMyAISettings = async (req, res) => {
       dailyQuotaLimit,
       welcomeMessageEnabled,
       welcomeTemplateName,
+      welcomeHeaderMediaUrl,
       missedCallMessageEnabled,
       missedCallTemplateName,
+      missedCallHeaderMediaUrl,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1559,11 +1563,17 @@ export const updateMyAISettings = async (req, res) => {
     if (welcomeTemplateName !== undefined) {
       org.aiSettings.welcomeTemplateName = String(welcomeTemplateName || "").trim();
     }
+    if (welcomeHeaderMediaUrl !== undefined) {
+      org.aiSettings.welcomeHeaderMediaUrl = String(welcomeHeaderMediaUrl || "").trim();
+    }
     if (missedCallMessageEnabled !== undefined) {
       org.aiSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
     }
     if (missedCallTemplateName !== undefined) {
       org.aiSettings.missedCallTemplateName = String(missedCallTemplateName || "").trim();
+    }
+    if (missedCallHeaderMediaUrl !== undefined) {
+      org.aiSettings.missedCallHeaderMediaUrl = String(missedCallHeaderMediaUrl || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);
@@ -1800,11 +1810,13 @@ export const getOrgAISettings = async (req, res) => {
       knowledgeDocs: aiSettings.knowledgeDocs || [],
       welcomeMessageEnabled: aiSettings.welcomeMessageEnabled === true,
       welcomeTemplateName: aiSettings.welcomeTemplateName || "",
+      welcomeHeaderMediaUrl: aiSettings.welcomeHeaderMediaUrl || "",
       missedCallMessageEnabled:
         aiSettings.missedCallMessageEnabled !== undefined
           ? aiSettings.missedCallMessageEnabled
           : false,
       missedCallTemplateName: aiSettings.missedCallTemplateName || "",
+      missedCallHeaderMediaUrl: aiSettings.missedCallHeaderMediaUrl || "",
       dailyAiUsage: aiSettings.dailyAiUsage || defaults.dailyAiUsage,
     };
 
@@ -1836,8 +1848,10 @@ export const updateOrgAISettings = async (req, res) => {
       dailyQuotaLimit,
       welcomeMessageEnabled,
       welcomeTemplateName,
+      welcomeHeaderMediaUrl,
       missedCallMessageEnabled,
       missedCallTemplateName,
+      missedCallHeaderMediaUrl,
       serviceImagesAutoSendEnabled,
     } = req.body;
 
@@ -1886,11 +1900,17 @@ export const updateOrgAISettings = async (req, res) => {
     if (welcomeTemplateName !== undefined) {
       org.aiSettings.welcomeTemplateName = String(welcomeTemplateName || "").trim();
     }
+    if (welcomeHeaderMediaUrl !== undefined) {
+      org.aiSettings.welcomeHeaderMediaUrl = String(welcomeHeaderMediaUrl || "").trim();
+    }
     if (missedCallMessageEnabled !== undefined) {
       org.aiSettings.missedCallMessageEnabled = Boolean(missedCallMessageEnabled);
     }
     if (missedCallTemplateName !== undefined) {
       org.aiSettings.missedCallTemplateName = String(missedCallTemplateName || "").trim();
+    }
+    if (missedCallHeaderMediaUrl !== undefined) {
+      org.aiSettings.missedCallHeaderMediaUrl = String(missedCallHeaderMediaUrl || "").trim();
     }
     if (serviceImagesAutoSendEnabled !== undefined) {
       org.aiSettings.serviceImagesAutoSendEnabled = Boolean(serviceImagesAutoSendEnabled);

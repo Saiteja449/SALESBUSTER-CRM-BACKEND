@@ -986,7 +986,9 @@ export const getGlobalSettings = async (req, res) => {
           orgData?.aiSettings?.welcomeMessageEnabled === true &&
           settings.welcomeMessageEnabled !== false,
         welcomeTemplateName: orgData?.aiSettings?.welcomeTemplateName || "",
+        welcomeHeaderMediaUrl: orgData?.aiSettings?.welcomeHeaderMediaUrl || "",
         missedCallTemplateName: orgData?.aiSettings?.missedCallTemplateName || "",
+        missedCallHeaderMediaUrl: orgData?.aiSettings?.missedCallHeaderMediaUrl || "",
         companyName,
         primaryService,
       },
