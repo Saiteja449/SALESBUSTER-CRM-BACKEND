@@ -94,7 +94,15 @@ export class LiveTranscriptionSession {
             );
           },
           onmessage: async (serverMsg) => {
-            this.handleServerMessage(serverMsg);
+            if (generation !== this.connectionGeneration) return;
+            try {
+              await this.handleServerMessage(serverMsg);
+            } catch (err) {
+              console.error(
+                `[LiveTranscription] Error handling server message for ${this.sessionId}:`,
+                err?.message || err,
+              );
+            }
           },
           onerror: (err) => {
             if (generation !== this.connectionGeneration) return;

@@ -131,7 +131,11 @@ export class SalesCoachLiveSessionManager {
             console.log(`[SalesCoach Live] WebSocket opened for socket ${this.socket.id}`);
           },
           onmessage: async (serverMsg) => {
-            await this.handleServerMessage(serverMsg);
+            try {
+              await this.handleServerMessage(serverMsg);
+            } catch (err) {
+              console.error(`[SalesCoach Live] Error handling server message for socket ${this.socket.id}:`, err);
+            }
           },
           onerror: (err) => {
             console.error(`[SalesCoach Live] Session error for socket ${this.socket.id}:`, err);
@@ -469,7 +473,11 @@ export class SalesCoachDebriefLiveSessionManager {
             console.log(`[SalesCoach Debrief Live] WebSocket opened for socket ${this.socket.id}`);
           },
           onmessage: async (serverMsg) => {
-            await this.handleServerMessage(serverMsg);
+            try {
+              await this.handleServerMessage(serverMsg);
+            } catch (err) {
+              console.error(`[SalesCoach Debrief Live] Error handling server message for socket ${this.socket.id}:`, err);
+            }
           },
           onerror: (err) => {
             console.error(`[SalesCoach Debrief Live] Session error for socket ${this.socket.id}:`, err);

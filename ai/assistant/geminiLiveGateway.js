@@ -622,7 +622,11 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
             console.log(`[Gemini Live Gateway] WebSocket transport opened for socket ${this.socket.id}`);
           },
           onmessage: async (serverMsg) => {
-            await this.handleServerMessage(serverMsg);
+            try {
+              await this.handleServerMessage(serverMsg);
+            } catch (err) {
+              console.error(`[Gemini Live Gateway] Error handling server message for socket ${this.socket.id}:`, err);
+            }
           },
           onerror: (err) => {
             this.telemetry.logEvent("session_error", { error: err?.message || "Gemini Live API error" });
@@ -982,7 +986,7 @@ STRICT OPERATIONAL & VOICE DIALOGUE RULES:
         }
         const orgId = this.organization?._id || this.organization;
         if (orgId) {
-          const usage = extractTokenUsage(message);
+          const usage = extractTokenUsage(serverMsg);
           const inTok =
             usage.inputTokens ||
             Math.max(100, estimateTokensFromText(this.currentTurnUserText || "") + this.audioChunksInCount * 25);
