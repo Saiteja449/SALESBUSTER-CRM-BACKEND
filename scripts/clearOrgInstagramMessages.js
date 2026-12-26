@@ -73,8 +73,15 @@ async function main() {
     `[ClearInstagramMessages] Target org="${target.name}", db="${target.tenantDbName}", orgId="${target.organizationId || "all-in-db"}", dryRun=${dryRun}, includeContacts=${includeContacts}`
   );
 
-  const { InstagramMessage, InstagramContact } = getTenantModels(target.tenantDbName);
+  const { InstagramMessage, InstagramContact, Conversation } = getTenantModels(target.tenantDbName);
   const filter = target.organizationId ? { organizationId: target.organizationId } : {};
+  const convFilter = {
+    $or: [
+      { channel: { $in: ["instagram", "instagram_dm", "instagram_comment"] } },
+      { instagramContactId: { $exists: true, $ne: null } },
+      { instagramIgsid: { $exists: true, $nin: ["", null] } },
+    ],
+  };
 
   const messageCount = await InstagramMessage.countDocuments(filter);
   const byTrigger = await InstagramMessage.aggregate([
@@ -82,6 +89,7 @@ async function main() {
     { $group: { _id: "$triggerSource", count: { $sum: 1 } } },
   ]);
   const contactCount = await InstagramContact.countDocuments(filter);
+  const convCount = Conversation ? await Conversation.countDocuments(convFilter) : 0;
 
   console.log(`[ClearInstagramMessages] InstagramMessage count: ${messageCount}`);
   if (byTrigger.length > 0) {
@@ -91,6 +99,7 @@ async function main() {
     );
   }
   console.log(`[ClearInstagramMessages] InstagramContact count: ${contactCount}`);
+  console.log(`[ClearInstagramMessages] Instagram Conversation count: ${convCount}`);
 
   if (dryRun) {
     console.log("[ClearInstagramMessages] Dry run complete — nothing deleted.");
@@ -108,9 +117,15 @@ async function main() {
     console.log(
       `[ClearInstagramMessages] Deleted ${contactDeleteRes.deletedCount ?? 0} InstagramContact document(s).`
     );
+    if (Conversation) {
+      const convDeleteRes = await Conversation.deleteMany(convFilter);
+      console.log(
+        `[ClearInstagramMessages] Deleted ${convDeleteRes.deletedCount ?? 0} Instagram Conversation document(s).`
+      );
+    }
   } else {
     console.log(
-      "[ClearInstagramMessages] Kept InstagramContact documents (pass --include-contacts to delete them too)."
+      "[ClearInstagramMessages] Kept InstagramContact and Conversation documents (pass --include-contacts to delete them too)."
     );
   }
 
