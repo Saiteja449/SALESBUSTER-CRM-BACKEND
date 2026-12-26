@@ -460,6 +460,12 @@ export const processChangeItem = async (
       }
     }
 
+    if (!org && entryId && entryId !== "entry") {
+      org = await Organization.findOne({
+        "whatsappCloudSettings.wabaId": entryId,
+      });
+    }
+
     if (!org) {
       const storedEvt = WAWebhookEvent
         ? await WAWebhookEvent.findOne({
@@ -473,11 +479,15 @@ export const processChangeItem = async (
 
     if (!org || !org.tenantDbName) {
       logWhatsAppMessage("organization_unresolved", { eventId: changeLevelEventId, field, phoneNumberId, accountFound: Boolean(waAccount), organizationFound: Boolean(org), tenantFound: Boolean(org?.tenantDbName) }, "warn");
-      await markEventFailed(
-        WAWebhookEvent,
-        changeLevelEventId,
-        "Organization not found"
-      );
+      if (field === "account_update") {
+        await markEventProcessed(WAWebhookEvent, changeLevelEventId);
+      } else {
+        await markEventFailed(
+          WAWebhookEvent,
+          changeLevelEventId,
+          "Organization not found"
+        );
+      }
       return;
     }
 
@@ -760,6 +770,78 @@ const normalizePhoneDigits = (rawPhone) => {
   return digits;
 };
 
+const notifyNewWhatsAppLead = async ({
+  io,
+  Notification,
+  User,
+  org,
+  lead,
+  messageText,
+}) => {
+  const assignedId =
+    lead?.assignedTo && lead.assignedTo !== "Unassigned"
+      ? typeof lead.assignedTo === "object"
+        ? lead.assignedTo._id || lead.assignedTo.id
+        : lead.assignedTo
+      : null;
+
+  let assignedRepName = "Unassigned";
+  if (assignedId) {
+    assignedRepName =
+      typeof lead.assignedTo === "object" && lead.assignedTo.name
+        ? lead.assignedTo.name
+        : "Sales Representative";
+    if (User && typeof User.findById === "function") {
+      try {
+        const rep = await User.findById(assignedId).select("name").lean();
+        if (rep?.name) assignedRepName = rep.name;
+      } catch {
+        // Ignore rep name lookup errors in notification path
+      }
+    }
+  }
+
+  const leadDisplayName = lead.name || lead.phone;
+  const preview = messageText ? String(messageText).trim() : "";
+  const notificationMessage = `Lead ${leadDisplayName} (${lead.phone}) has been captured from WhatsApp and assigned to ${assignedRepName}.`;
+
+  if (Notification) {
+    try {
+      await Notification.create({
+        title: "New Lead Added (WhatsApp)",
+        message: notificationMessage,
+        type: "new_lead",
+        targetRoles: ["sales manager"],
+        targetUsers: assignedId ? [assignedId] : [],
+      });
+    } catch (nErr) {
+      console.warn(
+        "[WhatsAppWebhook] Notification error for new lead:",
+        nErr.message
+      );
+    }
+  }
+
+  if (io && org?._id) {
+    const room = `org_${org._id}`;
+    const payload = {
+      lead,
+      source: "WhatsApp",
+      assignedRepName,
+      message: preview || notificationMessage,
+      timestamp: new Date(),
+    };
+
+    io.to(room).emit("new_lead", payload);
+    io.to(room).emit("whatsapp_new_lead", payload);
+    io.to(room).emit("new_notification", {
+      title: "New Lead Added (WhatsApp)",
+      message: notificationMessage,
+    });
+    io.to(room).emit("lead_updated", { leadId: lead._id, lead });
+  }
+};
+
 /**
  * Processes incoming customer messages, deduplicates via wamid, updates 24h window,
  * and triggers AI reply.
@@ -1030,6 +1112,17 @@ export const processInboundMessages = async (
         }
       }
 
+      if (isNewLead) {
+        await notifyNewWhatsAppLead({
+          io,
+          Notification,
+          User: tenantModels.User,
+          org,
+          lead,
+          messageText,
+        });
+      }
+
       if (statusChangedFromMissedCall && Notification) {
         try {
           const assignedId =
@@ -1189,6 +1282,7 @@ export const processInboundMessages = async (
         ],
       });
 
+      let isNewLead = false;
       if (!lead) {
         checkpoint("lead_create_started");
         lead = await Lead.create({
@@ -1202,6 +1296,7 @@ export const processInboundMessages = async (
           joinedAt: new Date(),
           lastActivity: new Date(),
         });
+        isNewLead = true;
       }
 
       const now = new Date();
@@ -1250,6 +1345,17 @@ export const processInboundMessages = async (
         { lastMessage: messageText, lastMessageTime: now, $inc: { unreadCount: 1 } },
         { upsert: true }
       );
+
+      if (isNewLead) {
+        await notifyNewWhatsAppLead({
+          io,
+          Notification,
+          User: tenantModels.User,
+          org,
+          lead,
+          messageText,
+        });
+      }
 
       if (statusChangedFromMissedCall && io) {
         io.to(`org_${org._id}`).emit("lead_updated", { leadId: lead._id, lead });
