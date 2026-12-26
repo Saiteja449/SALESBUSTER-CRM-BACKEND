@@ -251,7 +251,7 @@ export const syncWebsiteLeadToCRM = async ({
         lastMessageTime: new Date(),
         $inc: { unreadCount: 1 },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     // 3. Sync Messages

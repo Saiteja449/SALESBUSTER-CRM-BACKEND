@@ -225,7 +225,7 @@ export const runScheduledCampaignCheck = async (campaign, tenantModels, org) => 
     const updatedCampaign = await WhatsAppCampaign.findByIdAndUpdate(
       campaign._id,
       updateFields,
-      { new: true }
+      { returnDocument: "after" }
     );
 
     // 7. Trigger the campaign worker to process the newly queued recipients

@@ -450,7 +450,7 @@ export const pauseCampaign = async (req, res) => {
     const campaign = await WhatsAppCampaign.findByIdAndUpdate(
       id,
       { status: "Paused" },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!campaign) {

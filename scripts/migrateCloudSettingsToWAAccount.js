@@ -78,7 +78,7 @@ export const runMigration = async ({ dryRun = false } = {}) => {
       await WAAccount.findOneAndUpdate(
         { phoneNumberId },
         { $set: payload },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
       console.log(`[MIGRATED] Upserted WAAccount for Org ${org._id} (${org.name}) -> ${phoneNumberId}`);
       migratedCount++;

@@ -393,7 +393,7 @@ export const updateTicketStatusAdmin = async (req, res) => {
       updateFields.resolvedBy = "";
     }
 
-    const updatedTicket = await SupportTicket.findByIdAndUpdate(id, updateFields, { new: true });
+    const updatedTicket = await SupportTicket.findByIdAndUpdate(id, updateFields, { returnDocument: "after" });
 
     if (!updatedTicket) {
       return res.status(404).json({ success: false, error: "Ticket not found." });

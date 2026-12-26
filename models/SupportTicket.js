@@ -152,7 +152,7 @@ supportTicketSchema.statics.generateNextTicketNumber = async function () {
     const updated = await TicketCounter.findByIdAndUpdate(
       "support_ticket_seq",
       { $inc: { seq: 1 } },
-      { new: true, upsert: true }
+      { returnDocument: "after", upsert: true }
     );
 
     return `SB-${updated.seq}`;

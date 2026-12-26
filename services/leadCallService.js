@@ -188,7 +188,7 @@ export const recordLeadCallAtomic = async ({
           }),
         },
         updateOps,
-        { new: true, returnDocument: "after" }
+        { returnDocument: "after" }
       );
     } else {
       updatedLead = lead;
@@ -263,7 +263,7 @@ export const recordLeadCallAtomic = async ({
     updatedLead = await LeadModel.findOneAndUpdate(
       insertFilter,
       updateOps,
-      { new: true, returnDocument: "after" }
+      { returnDocument: "after" }
     );
   } else {
     // Rep does NOT exist in array yet. Atomically $push new subdocument and call entry.
@@ -290,7 +290,7 @@ export const recordLeadCallAtomic = async ({
     updatedLead = await LeadModel.findOneAndUpdate(
       insertFilter,
       pushOps,
-      { new: true, returnDocument: "after" }
+      { returnDocument: "after" }
     );
   }
 

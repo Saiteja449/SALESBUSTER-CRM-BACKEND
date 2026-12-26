@@ -1518,7 +1518,7 @@ Return ONLY the JSON object. Do not include any other text.`;
   await ConversationModel.findOneAndUpdate(
     { leadId },
     { $set: { chatSummary: result } },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   );
 
   console.log(

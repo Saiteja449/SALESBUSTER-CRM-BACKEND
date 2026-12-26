@@ -392,7 +392,7 @@ export const creditAiWallet = async ({
         "aiWallet.lastRechargedAt": new Date(),
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   const balanceAfterInr = roundInr(Number(updatedOrg?.aiWallet?.balanceInr) || balanceBeforeInr + creditAmount, 6);
@@ -478,14 +478,14 @@ export const deductAiWalletUsage = async ({
           "aiWallet.lastDeductedAt": new Date(),
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (updatedOrg && Number(updatedOrg.aiWallet?.balanceInr) < 0) {
       updatedOrg = await Organization.findOneAndUpdate(
         { _id: organizationId, "aiWallet.balanceInr": { $lt: 0 } },
         { $set: { "aiWallet.balanceInr": 0 } },
-        { new: true }
+        { returnDocument: "after" }
       );
     }
 

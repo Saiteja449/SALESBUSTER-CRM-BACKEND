@@ -207,7 +207,7 @@ export const updateLogResolution = async (req, res) => {
           resolutionNote: note !== undefined ? String(note).slice(0, 500) : "",
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     ).lean();
 
     if (!updated) {

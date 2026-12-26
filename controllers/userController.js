@@ -85,7 +85,7 @@ export const setSalesPersonSeatAccess = async (req, res) => {
     const updated = await Organization.findOneAndUpdate(
       { _id: org._id, ...(org.__v == null ? {} : { __v: org.__v }) },
       { $set: changes, $inc: { __v: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!updated) return res.status(409).json({ success: false, message: "Seat access changed. Refresh and try again." });
     const seatAccessPaused = isSeatAccessPaused(updated, rep);

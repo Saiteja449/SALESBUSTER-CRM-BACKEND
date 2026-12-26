@@ -296,7 +296,7 @@ export const recordCallEvent = async ({
 
         if (typeof AnalyticsModel.findOneAndUpdate === "function") {
           repairedAnalytics = await AnalyticsModel.findOneAndUpdate(queryFilter, update, {
-            new: true,
+            returnDocument: "after",
             upsert: true,
           });
           if (repairedAnalytics) {
@@ -398,7 +398,7 @@ export const recordCallEvent = async ({
 
       if (typeof AnalyticsModel.findOneAndUpdate === "function") {
         updatedAnalytics = await AnalyticsModel.findOneAndUpdate(queryFilter, update, {
-          new: true,
+          returnDocument: "after",
           upsert: true,
         });
       }

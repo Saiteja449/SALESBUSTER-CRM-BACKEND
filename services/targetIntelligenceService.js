@@ -168,7 +168,7 @@ export const saveSearchAndCacheCompaniesService = async ({
               resolvedByName: "",
             },
           },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
+          { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
         );
       } catch (_) {}
     }
@@ -213,7 +213,7 @@ export const resolveProspectCoreService = async ({
           resolutionNotes: notes,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
     );
   }
 
@@ -233,7 +233,7 @@ export const resolveProspectCoreService = async ({
             notes,
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
     } catch (_) {}
   }

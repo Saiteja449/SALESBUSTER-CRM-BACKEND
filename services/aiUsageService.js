@@ -205,7 +205,7 @@ export const reserveAiQuota = async (orgOrId, type = "whatsapp", count = 1) => {
     const updatedOrg = await Organization.findOneAndUpdate(
       { _id: orgId },
       { $inc: incUpdates },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     try {
@@ -260,7 +260,7 @@ export const releaseAiQuota = async (orgOrId, type = "whatsapp", count = 1) => {
     const updatedOrg = await Organization.findOneAndUpdate(
       { _id: orgId },
       { $inc: decUpdates },
-      { new: true }
+      { returnDocument: "after" }
     );
     return updatedOrg?.aiSettings?.dailyAiUsage || null;
   } catch (err) {

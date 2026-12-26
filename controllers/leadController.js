@@ -63,10 +63,10 @@ const syncRecordingCallToAnalytics = async ({
     };
 
     try {
-      await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true, upsert: true });
+      await AnalyticsModel.findOneAndUpdate(queryFilter, update, { returnDocument: "after", upsert: true });
     } catch (upsertErr) {
       if (upsertErr?.code === 11000) {
-        await AnalyticsModel.findOneAndUpdate(queryFilter, update, { new: true });
+        await AnalyticsModel.findOneAndUpdate(queryFilter, update, { returnDocument: "after" });
       } else {
         throw upsertErr;
       }

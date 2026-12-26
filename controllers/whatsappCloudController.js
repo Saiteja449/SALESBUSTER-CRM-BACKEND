@@ -231,7 +231,7 @@ export const syncTemplates = async (req, res) => {
       const doc = await WhatsAppTemplate.findOneAndUpdate(
         { name: mt.name, language: templateData.language },
         templateData,
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: "after" },
       );
       syncedTemplates.push(doc);
     }
@@ -434,7 +434,7 @@ export const createTemplate = async (req, res) => {
         variableNames,
         lastSyncedAt: new Date(),
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: "after" },
     );
 
     res.status(201).json({

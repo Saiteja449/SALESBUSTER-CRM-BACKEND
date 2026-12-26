@@ -174,7 +174,7 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
             workerId: `worker_${process.pid}_${Date.now()}`,
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       // If no queued recipients left, check if any are still in "Sending"

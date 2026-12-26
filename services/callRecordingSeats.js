@@ -107,7 +107,7 @@ export async function setRecordingSeats(req, res, next) {
         callRecordingAssignmentExpiresAt: assignmentExpiresAt ? new Date(assignmentExpiresAt) : null,
         "addonEntitlements.$[grant].userIds": [],
       } },
-      { arrayFilters: [{ "grant.addonId": CALL_RECORDING_ADDON, "grant.startsAt": { $lte: new Date() } }], new: true }
+      { arrayFilters: [{ "grant.addonId": CALL_RECORDING_ADDON, "grant.startsAt": { $lte: new Date() } }], returnDocument: "after" }
     );
     if (!org) return res.status(409).json({ message: "Seat access changed. Reload the roster and try again." });
     return res.json({ users, ...recordingSeats(org, users) });

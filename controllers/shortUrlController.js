@@ -155,7 +155,7 @@ export const redirectShortUrl = async (req, res) => {
         $inc: { clicks: 1 },
         $set: { lastClickedAt: new Date() },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!record || !record.originalUrl) {

@@ -216,14 +216,14 @@ export const logCall = async (req, res) => {
       analytics = await AnalyticsModel.findOneAndUpdate(
         queryFilter,
         update,
-        { new: true, upsert: true },
+        { returnDocument: "after", upsert: true },
       );
     } catch (upsertErr) {
       if (upsertErr?.code === 11000) {
         analytics = await AnalyticsModel.findOneAndUpdate(
           queryFilter,
           update,
-          { new: true },
+          { returnDocument: "after" },
         );
       } else {
         throw upsertErr;
@@ -271,7 +271,7 @@ export const logCall = async (req, res) => {
               source: "Call",
             },
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: "after" }
         );
       } catch (crErr) {
         console.warn("[logCall] Note updating CallRecord:", crErr.message);

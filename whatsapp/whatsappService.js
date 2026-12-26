@@ -831,7 +831,7 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
     await ConversationModel.findOneAndUpdate(
       { leadId: lead._id },
       { leadId: lead._id, lastMessage: renderedText, lastMessageTime: timestamp, unreadCount: 0 },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: "after" },
     );
 
     const io = getIO();

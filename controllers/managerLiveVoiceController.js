@@ -288,7 +288,7 @@ export const captureAndSendLiveVoiceWhatsApp = async (req, res) => {
           unreadCount: 0,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
     );
 
     // 8. Store Message in CRM (Linked to conversation _id without creating a Lead)

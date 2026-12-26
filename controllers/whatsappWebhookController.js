@@ -223,7 +223,7 @@ export const claimOrPersistWebhookEvent = async (
           lockedAt: new Date(),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     return { shouldProcess: true, isDuplicate: false, doc };
