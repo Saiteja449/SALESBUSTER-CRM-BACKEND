@@ -110,12 +110,19 @@ export const createFollowupService = async ({
   const sanitizedAuthor = cleanText(author, defaultAuthor);
   const sanitizedType = cleanText(type, "Call");
 
+  const AI_AUTHOR_LABELS = new Set([
+    "ai agent",
+    "ai assistant",
+    "ai bot",
+    "ai",
+    "bot",
+    "whatsapp ai",
+    "salesbuster ai",
+  ]);
   const isAiAuthor =
-    isAI ||
-    (sanitizedAuthor &&
-      (sanitizedAuthor.toLowerCase().includes("ai") ||
-        sanitizedAuthor.toLowerCase().includes("bot") ||
-        sanitizedAuthor.toLowerCase().includes("agent")));
+    sanitizedType !== "Lead Edited" &&
+    done !== true &&
+    (Boolean(isAI) || AI_AUTHOR_LABELS.has(sanitizedAuthor.toLowerCase()));
 
   let savedFollowup = null;
 

@@ -127,6 +127,97 @@ describe("Follow-up Module - Business Service Layer", () => {
     assert.equal(createdNotification.title, "New Follow-up Scheduled");
   });
 
+  it("createFollowupService does NOT treat manual Lead Edited logs or human names containing 'ai'/'agent' as AI follow-ups", async () => {
+    let findOneCalled = false;
+    let deleteManyCalled = false;
+    let createdFollowup = null;
+    const socketEvents = [];
+
+    const mockTenantModels = {
+      Followup: {
+        findOne: async () => {
+          findOneCalled = true;
+          return { _id: "existing_open_1", done: false, save: async function () { return this; } };
+        },
+        deleteMany: async () => {
+          deleteManyCalled = true;
+        },
+        create: async (doc) => {
+          createdFollowup = { ...doc, _id: "f_edited_1" };
+          return createdFollowup;
+        },
+      },
+      Notification: { create: async () => ({}) },
+      Lead: { findById: () => ({ lean: () => Promise.resolve({ _id: "lead_1", name: "Test Lead", assignedTo: "rep_1" }) }) },
+    };
+
+    const mockIo = {
+      to: (room) => ({
+        emit: (event, payload) => socketEvents.push({ room, event, payload }),
+      }),
+    };
+
+    const res = await createFollowupService({
+      tenantModels: mockTenantModels,
+      data: {
+        leadId: "lead_1",
+        leadName: "Test Lead",
+        type: "Lead Edited",
+        date: "2026-12-26",
+        time: "12:00 PM",
+        priority: "Low",
+        notes: 'Updated properties: status to "Qualified" by Vaibhav',
+        author: "Vaibhav",
+        done: true,
+      },
+      creatorUser: { name: "Vaibhav", role: "sales manager" },
+      organizationId: "org_1",
+      io: mockIo,
+    });
+
+    assert.equal(findOneCalled, false);
+    assert.equal(deleteManyCalled, false);
+    assert.equal(createdFollowup.done, true);
+    assert.equal(res.type, "Lead Edited");
+    assert.equal(socketEvents.length, 0);
+  });
+
+  it("createFollowupService emits ai_new_followup for genuine AI Agent follow-ups", async () => {
+    const socketEvents = [];
+
+    const mockTenantModels = {
+      Followup: {
+        findOne: async () => null,
+        create: async (doc) => ({ ...doc, _id: "f_ai_1" }),
+      },
+      Notification: { create: async () => ({}) },
+      Lead: { findById: () => ({ lean: () => Promise.resolve({ _id: "lead_2", name: "AI Lead", assignedTo: "rep_2" }) }) },
+    };
+
+    const mockIo = {
+      to: (room) => ({
+        emit: (event, payload) => socketEvents.push({ room, event, payload }),
+      }),
+    };
+
+    await createFollowupService({
+      tenantModels: mockTenantModels,
+      data: {
+        leadId: "lead_2",
+        leadName: "AI Lead",
+        type: "WhatsApp",
+        date: "2026-12-26",
+        author: "AI Agent",
+        done: false,
+      },
+      organizationId: "org_2",
+      io: mockIo,
+    });
+
+    assert.ok(socketEvents.some((e) => e.event === "ai_new_followup" && e.room === "org_2_admins"));
+    assert.ok(socketEvents.some((e) => e.event === "ai_new_followup" && e.room === "user_rep_2"));
+  });
+
   it("updateFollowupService updates existing followup and throws NotFoundError for unknown ID", async () => {
     let saved = false;
     const existingDoc = {
