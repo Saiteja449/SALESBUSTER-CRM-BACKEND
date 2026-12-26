@@ -485,6 +485,71 @@ export const deleteTemplate = async (req, res) => {
 };
 
 /**
+ * Uploads a reusable media file (image, video, or PDF) for WhatsApp template headers
+ * and returns a public URL served from /uploads/whatsapp-headers/.
+ */
+export const uploadHeaderMedia = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "No file provided.",
+      });
+    }
+
+    const mimeType = req.file.mimetype || "";
+    if (mimeType.startsWith("image/") && req.file.size > 5 * 1024 * 1024) {
+      return res.status(400).json({
+        success: false,
+        message: "Image size must not exceed 5 MB (Meta limit).",
+      });
+    }
+
+    const relativeUrl = `/uploads/whatsapp-headers/${req.file.filename}`;
+    const configuredBase = String(
+      process.env.BACKEND_URL || process.env.API_BASE_URL || "",
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    let baseUrl = configuredBase;
+    if (!baseUrl) {
+      const host = req.get("host") || "";
+      const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
+        .split(",")[0]
+        .trim();
+      const isLocal =
+        host.includes("localhost") ||
+        host.includes("127.0.0.1") ||
+        host.startsWith("192.168.");
+      const protocol = forwardedProto || (host && !isLocal ? "https" : req.protocol);
+      baseUrl = `${protocol}://${host}`;
+    }
+
+    const fullUrl = `${baseUrl}${relativeUrl}`;
+    const isLocalhost =
+      /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.)/i.test(fullUrl);
+
+    return res.status(200).json({
+      success: true,
+      url: fullUrl,
+      relativeUrl,
+      fileName: req.file.filename,
+      originalName: req.file.originalname,
+      mimeType,
+      size: req.file.size,
+      isLocalhost,
+    });
+  } catch (error) {
+    console.error("Error in uploadHeaderMedia:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to upload header media.",
+    });
+  }
+};
+
+/**
  * Estimates audience size and excludes opted-out/invalid contacts based on filter criteria.
  */
 export const estimateAudience = async (req, res) => {

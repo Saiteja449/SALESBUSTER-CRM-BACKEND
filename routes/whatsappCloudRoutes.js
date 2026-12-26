@@ -1,5 +1,7 @@
 import express from "express";
 import multer from "multer";
+import path from "path";
+import fs from "fs";
 import { protect, requireCrmAccount } from "../middleware/authMiddleware.js";
 import {
   getCloudStatus,
@@ -8,6 +10,7 @@ import {
   getTemplates,
   createTemplate,
   deleteTemplate,
+  uploadHeaderMedia,
   estimateAudience,
   getAudienceBatches,
 } from "../controllers/whatsappCloudController.js";
@@ -50,6 +53,64 @@ const upload = multer({
   limits: { fileSize: 100 * 1024 * 1024 }, // 100MB max
 });
 
+// Disk upload handler for reusable WhatsApp automation/template header media
+const headerMediaDir = path.resolve(process.cwd(), "uploads", "whatsapp-headers");
+if (!fs.existsSync(headerMediaDir)) {
+  fs.mkdirSync(headerMediaDir, { recursive: true });
+}
+
+const headerMediaStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, headerMediaDir),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const base = path
+      .basename(file.originalname || "header", ext)
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 40);
+    const unique = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+    cb(null, `header_${base}_${unique}${ext}`);
+  },
+});
+
+const headerMediaFilter = (_req, file, cb) => {
+  const allowedMimes = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "video/mp4",
+    "application/pdf",
+  ];
+  const allowedExts = [".jpg", ".jpeg", ".png", ".webp", ".mp4", ".pdf"];
+  const ext = path.extname(file.originalname || "").toLowerCase();
+  if (allowedMimes.includes(file.mimetype) || allowedExts.includes(ext)) {
+    cb(null, true);
+  } else {
+    cb(new Error("Unsupported file type. Upload JPG, PNG, WEBP, MP4, or PDF."));
+  }
+};
+
+const headerMediaUpload = multer({
+  storage: headerMediaStorage,
+  limits: { fileSize: 16 * 1024 * 1024 }, // 16MB max (Meta video limit)
+  fileFilter: headerMediaFilter,
+});
+
+const handleHeaderMediaUpload = (req, res, next) => {
+  headerMediaUpload.single("file")(req, res, (err) => {
+    if (err instanceof multer.MulterError) {
+      const message =
+        err.code === "LIMIT_FILE_SIZE"
+          ? "File too large. Maximum allowed size is 16 MB."
+          : err.message;
+      return res.status(400).json({ success: false, message });
+    }
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    return next();
+  });
+};
+
 // Account setup and message templates also power basic automations, so they are
 // available on every plan. Bulk audience and campaign operations stay gated.
 router.use(protect);
@@ -67,6 +128,12 @@ router.post(
   requireManagerOrOwner,
   upload.single("sampleFile"),
   createTemplate
+);
+router.post(
+  "/header-media",
+  requireManagerOrOwner,
+  handleHeaderMediaUpload,
+  uploadHeaderMedia
 );
 router.delete("/templates/:id", requireManagerOrOwner, deleteTemplate);
 router.post("/templates/sync", requireManagerOrOwner, syncTemplates);
