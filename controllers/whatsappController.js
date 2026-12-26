@@ -1306,7 +1306,32 @@ export const sendTemplateToLead = async (req, res) => {
         paramsArray = keys.map((k) => variables[k]);
       }
 
-      if (paramsArray.length === 0 && (templateDoc.variableCount === 1 || templateDoc.variableNames?.length === 1)) {
+      const bodyCompForCount = templateDoc.components?.find(
+        (c) => String(c.type).toUpperCase() === "BODY"
+      );
+      let expectedBodyParamCount = null;
+      if (typeof bodyCompForCount?.text === "string") {
+        const matches = bodyCompForCount.text.match(/\{\{(\d+)\}\}/g) || [];
+        expectedBodyParamCount = new Set(matches.map((m) => m.replace(/\D/g, ""))).size;
+      } else if (typeof templateDoc.variableCount === "number") {
+        expectedBodyParamCount = templateDoc.variableCount;
+      } else if (Array.isArray(templateDoc.variableNames)) {
+        expectedBodyParamCount = templateDoc.variableNames.length;
+      }
+
+      if (expectedBodyParamCount === 0) {
+        paramsArray = [];
+      } else if (
+        expectedBodyParamCount !== null &&
+        paramsArray.length > expectedBodyParamCount
+      ) {
+        paramsArray = paramsArray.slice(0, expectedBodyParamCount);
+      } else if (
+        paramsArray.length === 0 &&
+        (expectedBodyParamCount === 1 ||
+          templateDoc.variableCount === 1 ||
+          templateDoc.variableNames?.length === 1)
+      ) {
         paramsArray = [lead.name || "Customer"];
       }
 
