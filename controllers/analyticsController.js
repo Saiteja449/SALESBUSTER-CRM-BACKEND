@@ -1458,7 +1458,9 @@ const collectSalespersonLeadCallsInRange = async ({
             salespersonName: rec.salespersonName || repName || "Sales Representative",
             uploadedAt: rec.uploadedAt || rec.createdAt || null,
             analysisStatus: rec.analysisStatus || null,
+            analysisError: rec.analysisError || "",
             transcription: rec.transcription || "",
+            analysis: rec.analysis || "",
           });
         }
       }
