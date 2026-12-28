@@ -297,6 +297,9 @@ export const markEventFailed = async (WAWebhookEvent, eventId, errorMessage) => 
 export const makeMessageEventId = (entryId, wamid) =>
   `msg_${entryId}_${wamid}`;
 
+export const makeEchoEventId = (entryId, wamid) =>
+  `echo_${entryId}_${wamid}`;
+
 export const makeStatusEventId = (entryId, wamid, statusType) =>
   `status_${entryId}_${wamid}_${statusType}`;
 
@@ -356,13 +359,21 @@ export const receiveWhatsAppWebhook = async (req, res) => {
         value.metadata?.display_phone_number;
 
       const historyMeta = Array.isArray(value.history) ? value.history[0]?.metadata : value.history?.metadata;
+      const firstEcho = value.message_echoes?.[0] || value.messages?.[0];
       const chunkSuffix =
         field === "history" && historyMeta
           ? `_p${historyMeta.phase ?? 0}_c${historyMeta.chunk_order ?? 0}`
           : field === "smb_app_state_sync" && Array.isArray(value.state_sync)
           ? `_s${value.state_sync.length}_${value.state_sync[0]?.metadata?.timestamp || ""}`
+          : field === "smb_message_echoes" && firstEcho?.id
+          ? `_${firstEcho.id}`
           : "";
-      const timestamp = entry.time || value.statuses?.[0]?.timestamp || value.messages?.[0]?.timestamp || "0";
+      const timestamp =
+        entry.time ||
+        value.statuses?.[0]?.timestamp ||
+        value.messages?.[0]?.timestamp ||
+        value.message_echoes?.[0]?.timestamp ||
+        "0";
       const changeLevelId = makeChangeLevelEventId(
         entry.id || "entry",
         field,
@@ -529,18 +540,16 @@ export const processChangeItem = async (
         );
       }
     } else if (field === "smb_message_echoes") {
-      const claim = await claimOrPersistWebhookEvent(
-        WAWebhookEvent,
-        changeLevelEventId,
-        field,
-        value,
-        "processing"
-      );
-      if (claim.shouldProcess) {
-        const echoes = value.messages || value.message_echoes || [];
-        if (Array.isArray(echoes) && echoes.length > 0) {
-          await processMobileAppEchoes(echoes, tenantModels, org, waAccount);
-        }
+      const echoes = value.messages || value.message_echoes || [];
+      if (Array.isArray(echoes) && echoes.length > 0) {
+        await processMobileAppEchoes(
+          echoes,
+          tenantModels,
+          org,
+          waAccount,
+          entryId,
+          WAWebhookEvent
+        );
       }
     } else if (field === "smb_app_state_sync") {
       const claim = await claimOrPersistWebhookEvent(
@@ -1408,7 +1417,14 @@ export const processInboundMessages = async (
  * Handles smb_message_echoes: messages sent by sales rep from their physical WhatsApp Business phone app.
  * Persists with source: "business_app", triggers 60-minute AI pause, and emits live updates.
  */
-const processMobileAppEchoes = async (echoes, tenantModels, org, waAccount) => {
+const processMobileAppEchoes = async (
+  echoes,
+  tenantModels,
+  org,
+  waAccount,
+  entryId = "entry",
+  WAWebhookEvent = null
+) => {
   const { Lead, Message, Conversation } = tenantModels;
   const io = getIO();
   const now = new Date();
@@ -1419,105 +1435,149 @@ const processMobileAppEchoes = async (echoes, tenantModels, org, waAccount) => {
     if (!cleanPhone) continue;
 
     const wamid = echo.id;
-    if (wamid) {
-      const existing = await Message.findOne({
-        $or: [{ wamid }, { messageId: wamid }],
-      });
-      if (existing) continue; // Deduplication
-    }
+    const echoEventId = wamid ? makeEchoEventId(entryId || "entry", wamid) : null;
+    let claimed = false;
 
-    let echoText = "";
-    let messageType = "text";
-    if (echo.type === "text") {
-      echoText = echo.text?.body || "";
-    } else if (echo.type === "image") {
-      messageType = "image";
-      echoText = echo.image?.caption || "[Image sent from phone]";
-    } else if (echo.type === "audio") {
-      messageType = "audio";
-      echoText = "[Audio sent from phone]";
-    } else {
-      echoText = `[${echo.type || "Message"} sent from phone]`;
-    }
-
-    // Resolve or create lead
-    const intlPhone = toInternationalPhone(rawRecipient);
-    let lead = await Lead.findOne({
-      $or: [
-        { phone: cleanPhone },
-        { phone: `+91${cleanPhone}` },
-        { phone: `91${cleanPhone}` },
-        { phone: rawRecipient },
-      ],
-    });
-
-    if (!lead) {
-      const assignedTo = await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId);
-      lead = await Lead.create({
-        name: cleanPhone,
-        phone: cleanPhone,
-        phoneNormalized: intlPhone,
-        source: "WhatsApp",
-        service: "General Enquiry",
-        status: "Contacted",
-        assignedTo,
-        joinedAt: now,
-        lastActivity: now,
-      });
-    } else if (!lead.phoneNormalized) {
-      lead.phoneNormalized = intlPhone;
-    }
-
-    // SMART AI PAUSE: When a human sales rep replies directly from their phone, pause AI for 60 minutes
-    const pauseUntil = new Date(now.getTime() + 60 * 60 * 1000);
-    lead.aiPausedUntil = pauseUntil;
-    lead.lastActivity = now;
-    await lead.save();
-
-    console.log(
-      `[WhatsAppCoexistence] Captured mobile echo for ${cleanPhone}. AI paused for 60m until ${pauseUntil.toISOString()}`
-    );
-
-    // Insert Outbound message record with source: "business_app"
-    const timestamp = echo.timestamp
-      ? new Date(parseInt(echo.timestamp) * 1000)
-      : now;
-    const echoRecord = await Message.create({
-      messageId: wamid || `echo_${Date.now()}`,
-      wamid: wamid || null,
-      leadId: lead._id,
-      sender: "Sales Representative (Phone App)",
-      senderName: waAccount?.displayPhone || "WhatsApp Business App",
-      direction: "outgoing",
-      messageType,
-      text: echoText,
-      timestamp,
-      source: "business_app",
-      status: "sent",
-      salesRepId: waAccount?.userId || null,
-      rawPayload: echo,
-    });
-
-    // Update Conversation
-    await Conversation.findOneAndUpdate(
-      { leadId: lead._id },
-      {
-        lastMessage: echoText,
-        lastMessageTime: timestamp,
-      },
-      { upsert: true }
-    );
-
-    if (io) {
-      io.to(lead._id.toString()).emit("new_message", echoRecord);
-      io.to(`org_${org._id}`).emit("conversation_updated", {
-        leadId: lead._id,
-        lastMessage: echoText,
-        lastMessageTime: timestamp,
-      });
-      if (waAccount?.userId) {
-        io.to(`user_${waAccount.userId}`).emit("new_message", echoRecord);
+    if (wamid && WAWebhookEvent) {
+      const claim = await claimOrPersistWebhookEvent(
+        WAWebhookEvent,
+        echoEventId,
+        "smb_message_echoes",
+        echo,
+        "processing"
+      );
+      if (!claim.shouldProcess) {
+        logWhatsAppMessage("echo_duplicate_skipped", {
+          organizationId: String(org._id),
+          eventId: echoEventId,
+          wamid,
+          recipient: cleanPhone,
+        });
+        continue;
       }
+      claimed = true;
+    }
+
+    try {
+      if (wamid) {
+        const existing = await Message.findOne({
+          $or: [{ wamid }, { messageId: wamid }],
+        });
+        if (existing) {
+          logWhatsAppMessage("echo_already_stored", {
+            organizationId: String(org._id),
+            wamid,
+            recipient: cleanPhone,
+          });
+          if (claimed && echoEventId) {
+            await markEventProcessed(WAWebhookEvent, echoEventId);
+          }
+          continue; // Deduplication
+        }
+      }
+
+      let echoText = "";
+      let messageType = "text";
+      if (echo.type === "text") {
+        echoText = echo.text?.body || "";
+      } else if (echo.type === "image") {
+        messageType = "image";
+        echoText = echo.image?.caption || "[Image sent from phone]";
+      } else if (echo.type === "audio") {
+        messageType = "audio";
+        echoText = "[Audio sent from phone]";
+      } else {
+        echoText = `[${echo.type || "Message"} sent from phone]`;
+      }
+
+      // Resolve or create lead
+      const intlPhone = toInternationalPhone(rawRecipient);
+      let lead = await Lead.findOne({
+        $or: [
+          { phone: cleanPhone },
+          { phone: `+91${cleanPhone}` },
+          { phone: `91${cleanPhone}` },
+          { phone: rawRecipient },
+        ],
+      });
+
+      if (!lead) {
+        const assignedTo = await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId);
+        lead = await Lead.create({
+          name: cleanPhone,
+          phone: cleanPhone,
+          phoneNormalized: intlPhone,
+          source: "WhatsApp",
+          service: "General Enquiry",
+          status: "New",
+          assignedTo,
+          joinedAt: now,
+          lastActivity: now,
+        });
+      } else if (!lead.phoneNormalized) {
+        lead.phoneNormalized = intlPhone;
+      }
+
+      // SMART AI PAUSE: When a human sales rep replies directly from their phone, pause AI for 60 minutes
+      const pauseUntil = new Date(now.getTime() + 60 * 60 * 1000);
+      lead.aiPausedUntil = pauseUntil;
+      lead.lastActivity = now;
+      await lead.save();
+
+      console.log(
+        `[WhatsAppCoexistence] Captured mobile echo for ${cleanPhone}. AI paused for 60m until ${pauseUntil.toISOString()}`
+      );
+
+      // Insert Outbound message record with source: "business_app"
+      const timestamp = echo.timestamp
+        ? new Date(parseInt(echo.timestamp) * 1000)
+        : now;
+      const echoRecord = await Message.create({
+        messageId: wamid || `echo_${Date.now()}`,
+        wamid: wamid || null,
+        leadId: lead._id,
+        sender: "Sales Representative (Phone App)",
+        senderName: waAccount?.displayPhone || "WhatsApp Business App",
+        direction: "outgoing",
+        messageType,
+        text: echoText,
+        timestamp,
+        source: "business_app",
+        status: "sent",
+        salesRepId: waAccount?.userId || null,
+        rawPayload: echo,
+      });
+
+      // Update Conversation
+      await Conversation.findOneAndUpdate(
+        { leadId: lead._id },
+        {
+          lastMessage: echoText,
+          lastMessageTime: timestamp,
+        },
+        { upsert: true }
+      );
+
+      if (claimed && echoEventId) {
+        await markEventProcessed(WAWebhookEvent, echoEventId);
+      }
+
+      if (io) {
+        io.to(lead._id.toString()).emit("new_message", echoRecord);
+        io.to(`org_${org._id}`).emit("conversation_updated", {
+          leadId: lead._id,
+          lastMessage: echoText,
+          lastMessageTime: timestamp,
+        });
+        if (waAccount?.userId) {
+          io.to(`user_${waAccount.userId}`).emit("new_message", echoRecord);
+        }
+      }
+    } catch (error) {
+      if (claimed && echoEventId) {
+        await markEventFailed(WAWebhookEvent, echoEventId, error.message);
+      }
+      throw error;
     }
   }
 };
@@ -1585,8 +1645,8 @@ const processAppStateContacts = async (
           name: name || waId,
           phone: waId,
           phoneNormalized: intlPhone || waId,
-          source: "WhatsApp Coexistence",
-          status: "Existing Client",
+          source: "WhatsApp",
+          status: "New",
           assignedTo: await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId),
           joinedAt: new Date(),
         });
@@ -1729,8 +1789,8 @@ const processChatHistoryChunk = async (value, tenantModels, org, waAccount) => {
           name: cleanPhone,
           phone: cleanPhone,
           phoneNormalized: intlPhone || cleanPhone,
-          source: "WhatsApp History",
-          status: "Existing Client",
+          source: "WhatsApp",
+          status: "New",
           assignedTo: await getIntegrationAssignee(tenantModels.User, org, waAccount?.userId),
           joinedAt: new Date(),
         });
