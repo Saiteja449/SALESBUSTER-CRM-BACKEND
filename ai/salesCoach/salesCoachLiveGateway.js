@@ -89,6 +89,9 @@ export class SalesCoachLiveSessionManager {
       organization: this.organization,
       query: kbQuery,
       limit: 5,
+      tenantModels: this.tenantModels,
+      materialIds: this.coachSession?.materialIds || [],
+      serviceName: this.coachSession?.targetService || "",
     });
 
     const systemPrompt = buildLeadSystemPrompt({
@@ -221,6 +224,9 @@ export class SalesCoachLiveSessionManager {
               organization: this.organization,
               query: q,
               limit: 3,
+              tenantModels: this.tenantModels,
+              materialIds: this.coachSession?.materialIds || [],
+              serviceName: this.coachSession?.targetService || "",
             });
             return {
               id: fc.id,
@@ -400,12 +406,14 @@ export class SalesCoachDebriefLiveSessionManager {
     socket,
     user,
     organization,
+    tenantModels = null,
     coachSession,
     voiceName = "Kore",
   }) {
     this.socket = socket;
     this.user = user;
     this.organization = organization;
+    this.tenantModels = tenantModels;
     this.coachSession = coachSession;
     this.voiceName = voiceName || "Kore";
     this.session = null;
@@ -437,6 +445,9 @@ export class SalesCoachDebriefLiveSessionManager {
       organization: this.organization,
       query: kbQuery,
       limit: 4,
+      tenantModels: this.tenantModels,
+      materialIds: this.coachSession?.materialIds || [],
+      serviceName: this.coachSession?.targetService || "",
     });
 
     const systemPrompt = buildPostCallCoachSystemPrompt({
@@ -553,6 +564,9 @@ export class SalesCoachDebriefLiveSessionManager {
               organization: this.organization,
               query: q,
               limit: 3,
+              tenantModels: this.tenantModels,
+              materialIds: this.coachSession?.materialIds || [],
+              serviceName: this.coachSession?.targetService || "",
             });
             return {
               id: fc.id,

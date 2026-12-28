@@ -4,6 +4,7 @@ import { QdrantClient } from "@qdrant/js-client-rest";
 import { QdrantVectorStore } from "@langchain/qdrant";
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { getOrgCollectionName } from "./knowledgeService.js";
+import { retrieveSalesCoachMaterialContext } from "./salesCoachMaterialService.js";
 import {
   DEFAULT_PASSING_SCORE,
   OBJECTION_TAGS,
@@ -138,20 +139,50 @@ export const hasActiveRecordingSeat = (organization, userId, now = new Date()) =
 };
 
 /**
- * Retrieves organization Knowledge Base excerpts from Qdrant, with graceful fallback
- * to structured organization services & description if Qdrant is empty/unconfigured.
+ * Retrieves Sales Coach training material excerpts FIRST (tenant MongoDB, zero Qdrant).
+ * Falls back to organization Knowledge Base (Qdrant + structured services) when fewer
+ * than `limit` material excerpts are found or no Sales Coach materials exist.
  */
 export const retrieveOrgKbContext = async ({
   organization,
   query = "products services pricing features benefits",
   limit = 5,
+  tenantModels = null,
+  materialIds = [],
+  serviceName = "",
 }) => {
   const snippets = [];
+
+  // 1. Check Sales Coach-specific materials first (tenant MongoDB only — zero Qdrant)
+  if (tenantModels?.SalesCoachMaterialChunk) {
+    try {
+      const materialSnippets = await retrieveSalesCoachMaterialContext({
+        tenantModels,
+        query,
+        materialIds,
+        serviceName,
+        limit,
+      });
+      for (const s of materialSnippets) {
+        snippets.push(s);
+      }
+    } catch (err) {
+      console.warn("[SalesCoach] Material context retrieval warning:", err.message);
+    }
+  }
+
+  // If attached scenario materials already filled the context window, return immediately
+  if (snippets.length >= limit) {
+    return snippets.slice(0, limit);
+  }
+
+  // 2. Fallback to existing org Qdrant Knowledge Base (only when more context is needed)
+  const remaining = limit - snippets.length;
   const qdrantUrl = process.env.CLUSTER_ENDPOINT;
   const qdrantApiKey = process.env.QDRANT_API_KEY;
   const geminiApiKey = process.env.GEMINI_API_KEY;
 
-  if (qdrantUrl && qdrantApiKey && geminiApiKey && organization?._id) {
+  if (qdrantUrl && qdrantApiKey && geminiApiKey && organization?._id && remaining > 0) {
     try {
       const client = new QdrantClient({ url: qdrantUrl, apiKey: qdrantApiKey });
       const collectionName = getOrgCollectionName(organization);
@@ -164,7 +195,7 @@ export const retrieveOrgKbContext = async ({
           model: "gemini-embedding-2",
         });
         const store = new QdrantVectorStore(embeddings, { client, collectionName });
-        const docs = await store.similaritySearch(query, limit);
+        const docs = await store.similaritySearch(query, remaining);
         for (const doc of docs) {
           if (doc?.pageContent?.trim()) {
             snippets.push({
@@ -269,6 +300,11 @@ export const createCoachSession = async ({
     : Array.isArray(payload.objectionFocus)
       ? payload.objectionFocus
       : [];
+  const materialIds = Array.isArray(assignment?.materialIds) && assignment.materialIds.length > 0
+    ? assignment.materialIds
+    : Array.isArray(payload.materialIds)
+      ? payload.materialIds
+      : [];
   const customScenarioBrief = String(
     assignment?.description || payload.customScenarioBrief || insight?.suggestedScenarioBrief || ""
   ).trim();
@@ -279,7 +315,14 @@ export const createCoachSession = async ({
     : [];
 
   const kbQuery = [targetService, customScenarioBrief, ...objectionFocus].filter(Boolean).join(" ") || "services pricing features";
-  const kbSnippets = await retrieveOrgKbContext({ organization, query: kbQuery, limit: 5 });
+  const kbSnippets = await retrieveOrgKbContext({
+    organization,
+    query: kbQuery,
+    limit: 5,
+    tenantModels,
+    materialIds,
+    serviceName: targetService,
+  });
   const previousCallCount = await SalesCoachSession.countDocuments({ userId });
 
   const session = await SalesCoachSession.create({
@@ -291,6 +334,7 @@ export const createCoachSession = async ({
     persona: persona === "auto" ? levelConfig.defaultPersona : persona,
     targetService,
     objectionFocus,
+    materialIds,
     customScenarioBrief,
     callVariationIndex: previousCallCount % CALL_VARIATIONS.length,
     hiddenFocusAreas,
@@ -376,7 +420,10 @@ export const evaluateCoachSession = async ({
   const kbSnippets = await retrieveOrgKbContext({
     organization,
     query: session.targetService || "services pricing features",
-    limit: 4,
+    limit: 5,
+    tenantModels,
+    materialIds: session.materialIds || [],
+    serviceName: session.targetService || "",
   });
 
   if (!session.transcript || session.transcript.length === 0) {

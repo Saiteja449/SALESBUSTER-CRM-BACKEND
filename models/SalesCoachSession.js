@@ -146,6 +146,10 @@ const salesCoachSessionSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    materialIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "SalesCoachMaterial" }],
+      default: [],
+    },
     customScenarioBrief: {
       type: String,
       default: "",

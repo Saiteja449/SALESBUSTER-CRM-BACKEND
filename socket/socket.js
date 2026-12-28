@@ -563,6 +563,7 @@ export const initSocket = (server) => {
             socket,
             user: socket.user,
             organization,
+            tenantModels,
             coachSession,
           });
           socket.coachDebriefSession = liveDebrief;

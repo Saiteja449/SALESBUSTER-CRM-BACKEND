@@ -292,10 +292,30 @@ export const listAssignments = async (req, res) => {
       }
     }
     const assignments = await SalesCoachAssignment.find(filter)
+      .populate("materialIds", "title type serviceName filePath originalName mimeType videoUrl status")
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
-    return res.status(200).json({ success: true, data: assignments });
+    const formatted = assignments.map((a) => ({
+      ...a,
+      materials: (Array.isArray(a.materialIds) ? a.materialIds : [])
+        .filter((m) => m && typeof m === "object" && m._id)
+        .map((m) => ({
+          _id: m._id,
+          title: m.title,
+          type: m.type,
+          serviceName: m.serviceName || "",
+          hasFile: Boolean(m.filePath),
+          originalName: m.originalName || "",
+          mimeType: m.mimeType || "",
+          videoUrl: m.videoUrl || "",
+          status: m.status || "ready",
+        })),
+      materialIds: (Array.isArray(a.materialIds) ? a.materialIds : []).map((m) =>
+        m && typeof m === "object" && m._id ? String(m._id) : String(m)
+      ),
+    }));
+    return res.status(200).json({ success: true, data: formatted });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -312,9 +332,14 @@ export const createAssignments = async (req, res) => {
       persona = "auto",
       targetService = "",
       objectionFocus = [],
+      materialIds = [],
       dueDate = null,
       minimumPassingScore = DEFAULT_PASSING_SCORE,
     } = req.body || {};
+
+    const validMaterialIds = Array.isArray(materialIds)
+      ? materialIds.filter((id) => mongoose.Types.ObjectId.isValid(id))
+      : [];
 
     if (!title || !String(title).trim()) {
       return res.status(400).json({ success: false, message: "Scenario title is required." });
@@ -345,6 +370,7 @@ export const createAssignments = async (req, res) => {
         persona: String(persona || "auto").trim(),
         targetService: String(targetService || "").trim(),
         objectionFocus: Array.isArray(objectionFocus) ? objectionFocus : [],
+        materialIds: validMaterialIds,
         dueDate: dueDate ? new Date(dueDate) : null,
         minimumPassingScore: Math.min(100, Math.max(0, Number(minimumPassingScore) || DEFAULT_PASSING_SCORE)),
         status: "pending",

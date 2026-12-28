@@ -30,6 +30,8 @@ import CallRecord from "../models/CallRecord.js";
 import SalesCoachSession from "../models/SalesCoachSession.js";
 import SalesCoachAssignment from "../models/SalesCoachAssignment.js";
 import SalesCoachInsight from "../models/SalesCoachInsight.js";
+import SalesCoachMaterial from "../models/SalesCoachMaterial.js";
+import SalesCoachMaterialChunk from "../models/SalesCoachMaterialChunk.js";
 import Organization, { organizationSchema } from "../models/Organization.js";
 import AuthUser, { authUserSchema } from "../models/AuthUser.js";
 import AppRelease, { appReleaseSchema } from "../models/AppRelease.js";
@@ -254,6 +256,12 @@ export const getTenantModels = (tenantDbName) => {
     SalesCoachInsight:
       db.models.SalesCoachInsight ||
       db.model("SalesCoachInsight", SalesCoachInsight.schema),
+    SalesCoachMaterial:
+      db.models.SalesCoachMaterial ||
+      db.model("SalesCoachMaterial", SalesCoachMaterial.schema),
+    SalesCoachMaterialChunk:
+      db.models.SalesCoachMaterialChunk ||
+      db.model("SalesCoachMaterialChunk", SalesCoachMaterialChunk.schema),
     MarketingCampaign:
       db.models.MarketingCampaign ||
       db.model("MarketingCampaign", marketingCampaignSchema),

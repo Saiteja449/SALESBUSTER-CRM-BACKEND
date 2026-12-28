@@ -65,6 +65,10 @@ const salesCoachAssignmentSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    materialIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "SalesCoachMaterial" }],
+      default: [],
+    },
     dueDate: {
       type: Date,
       default: null,

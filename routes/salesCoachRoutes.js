@@ -1,6 +1,9 @@
 import express from "express";
+import multer from "multer";
+import path from "path";
 import { protect, requireManagerOrOwner } from "../middleware/authMiddleware.js";
 import { isAddonActive } from "../services/addonEntitlementService.js";
+import { ensureOrgMaterialDir } from "../services/salesCoachMaterialService.js";
 import {
   getMeta,
   startSession,
@@ -16,6 +19,57 @@ import {
   deleteAssignment,
   getDashboard,
 } from "../controllers/salesCoachController.js";
+import {
+  listMaterials,
+  createMaterial,
+  updateMaterial,
+  streamMaterialFile,
+  deleteMaterial,
+} from "../controllers/salesCoachMaterialController.js";
+
+const ALLOWED_MATERIAL_EXTENSIONS = new Set([
+  ".pdf",
+  ".docx",
+  ".txt",
+  ".md",
+  ".csv",
+  ".json",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".m4v",
+]);
+
+const materialStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const orgId = req.organization?._id || req.user?.organizationId || "default";
+    cb(null, ensureOrgMaterialDir(orgId));
+  },
+  filename: (req, file, cb) => {
+    const sanitized = String(file.originalname || "file").replace(/[^a-zA-Z0-9.\-_]/g, "_");
+    cb(null, `${Date.now()}-${sanitized}`);
+  },
+});
+
+const uploadMaterial = multer({
+  storage: materialStorage,
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB max (supports direct MP4 uploads)
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (ALLOWED_MATERIAL_EXTENSIONS.has(ext)) {
+      return cb(null, true);
+    }
+    return cb(
+      new Error("Unsupported file type. Allowed: PDF, DOCX, TXT, MD, CSV, PNG, JPG, WEBP, GIF, MP4, WEBM, MOV."),
+      false
+    );
+  },
+});
 
 const router = express.Router();
 
@@ -54,5 +108,12 @@ router.post("/assignments", requireManagerOrOwner, createAssignments);
 router.delete("/assignments/:id", requireManagerOrOwner, deleteAssignment);
 
 router.get("/dashboard", requireManagerOrOwner, getDashboard);
+
+// Product Learning Library (tenant MongoDB only — completely separate from Qdrant)
+router.get("/materials", listMaterials);
+router.post("/materials", requireManagerOrOwner, uploadMaterial.single("file"), createMaterial);
+router.put("/materials/:id", requireManagerOrOwner, updateMaterial);
+router.get("/materials/:id/file", streamMaterialFile);
+router.delete("/materials/:id", requireManagerOrOwner, deleteMaterial);
 
 export default router;
