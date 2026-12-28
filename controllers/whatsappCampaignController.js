@@ -7,6 +7,7 @@ import { processCampaignQueue } from "../services/whatsappCampaignWorker.js";
 import { computeNextRunDate } from "../services/whatsappCampaignScheduler.js";
 import { getIO } from "../socket/socket.js";
 import { resolveActiveWabaId } from "../services/whatsappTemplateSyncService.js";
+import { assertMetaPaymentReady } from "../services/whatsappPaymentGuardService.js";
 
 /**
  * Renders dynamic parameter values for a single lead based on template variable mappings.
@@ -195,6 +196,21 @@ export const createCampaign = async (req, res) => {
 
     // 5. Determine Campaign Status & Execution Timestamps
     const shouldStartNow = !isScheduled && (!!autoStart || req.body.status === "Running");
+
+    if (shouldStartNow || isScheduled) {
+      const paymentGate = await assertMetaPaymentReady(req.organization);
+      if (!paymentGate.allowed) {
+        return res.status(402).json({
+          success: false,
+          code: paymentGate.code,
+          message:
+            "Enable payment in Meta Business Manager before running or scheduling WhatsApp campaigns.",
+          billingUrl: paymentGate.billingUrl,
+          wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+        });
+      }
+    }
+
     let campaignStatus = "Draft";
     if (shouldStartNow) {
       campaignStatus = "Running";
@@ -430,6 +446,18 @@ export const startCampaign = async (req, res) => {
       return res.status(400).json({ success: false, message: "Campaign is already completed." });
     }
 
+    const paymentGate = await assertMetaPaymentReady(req.organization);
+    if (!paymentGate.allowed) {
+      return res.status(402).json({
+        success: false,
+        code: paymentGate.code,
+        message:
+          "Enable payment in Meta Business Manager before starting WhatsApp campaigns.",
+        billingUrl: paymentGate.billingUrl,
+        wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+      });
+    }
+
     campaign.status = "Running";
     campaign.startedAt = campaign.startedAt || new Date();
     await campaign.save();
@@ -517,6 +545,18 @@ export const resumeCampaign = async (req, res) => {
       });
     }
 
+    const paymentGate = await assertMetaPaymentReady(req.organization);
+    if (!paymentGate.allowed) {
+      return res.status(402).json({
+        success: false,
+        code: paymentGate.code,
+        message:
+          "Enable payment in Meta Business Manager before resuming WhatsApp campaigns.",
+        billingUrl: paymentGate.billingUrl,
+        wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+      });
+    }
+
     campaign.status = "Running";
     await campaign.save();
 
@@ -599,6 +639,18 @@ export const retryFailedRecipients = async (req, res) => {
     const campaign = await WhatsAppCampaign.findById(id);
     if (!campaign) {
       return res.status(404).json({ success: false, message: "Campaign not found." });
+    }
+
+    const paymentGate = await assertMetaPaymentReady(req.organization);
+    if (!paymentGate.allowed) {
+      return res.status(402).json({
+        success: false,
+        code: paymentGate.code,
+        message:
+          "Enable payment in Meta Business Manager before retrying failed recipients.",
+        billingUrl: paymentGate.billingUrl,
+        wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+      });
     }
 
     // Re-queue failed recipients
@@ -789,6 +841,18 @@ export const rescheduleCampaign = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: `Cannot reschedule campaign with status '${campaign.status}'.`,
+      });
+    }
+
+    const paymentGate = await assertMetaPaymentReady(req.organization);
+    if (!paymentGate.allowed) {
+      return res.status(402).json({
+        success: false,
+        code: paymentGate.code,
+        message:
+          "Enable payment in Meta Business Manager before scheduling WhatsApp campaigns.",
+        billingUrl: paymentGate.billingUrl,
+        wabaSettingsUrl: paymentGate.wabaSettingsUrl,
       });
     }
 

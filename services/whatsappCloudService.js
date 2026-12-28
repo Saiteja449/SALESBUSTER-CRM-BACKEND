@@ -4,6 +4,117 @@ const getGraphApiVersion = () => process.env.META_GRAPH_API_VERSION;
 const getGraphApiBaseUrl = () =>
   `https://graph.facebook.com/${getGraphApiVersion()}`;
 
+export const META_PAYMENT_ERROR_CODES = new Set([131042, 141006]);
+export const META_BILLING_SETTINGS_URL =
+  "https://business.facebook.com/billing_hub/payment_settings";
+export const META_WABA_SETTINGS_URL =
+  "https://business.facebook.com/settings/whatsapp-accounts";
+
+/**
+ * Checks whether an error object or Meta error payload indicates a missing or
+ * invalid WhatsApp Business Account payment method.
+ */
+export const isMetaPaymentError = (errorLike) => {
+  if (!errorLike) return false;
+  const code = Number(
+    errorLike?.meta?.code ?? errorLike?.error_code ?? errorLike?.code
+  );
+  if (Number.isFinite(code) && META_PAYMENT_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const message = String(
+    errorLike?.meta?.message ||
+      errorLike?.error_description ||
+      errorLike?.message ||
+      ""
+  );
+  return /payment method|eligibility payment|billing/i.test(message);
+};
+
+/**
+ * Queries Meta Graph API health_status for a phone number to determine whether
+ * the WABA has a valid payment method attached for outbound messaging.
+ */
+export const checkWabaPaymentStatus = async ({
+  phoneNumberId,
+  accessToken,
+  fetchImpl = fetch,
+}) => {
+  const checkedAt = new Date();
+  if (!phoneNumberId || !accessToken) {
+    return {
+      hasPaymentMethod: null,
+      status: "unknown",
+      canSendMessage: "UNKNOWN",
+      errorCode: null,
+      errorMessage: "",
+      billingUrl: META_BILLING_SETTINGS_URL,
+      wabaSettingsUrl: META_WABA_SETTINGS_URL,
+      checkedAt,
+    };
+  }
+
+  const url = `${getGraphApiBaseUrl()}/${phoneNumberId}?fields=health_status`;
+  const res = await fetchImpl(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+  });
+
+  const data = await res.json();
+  if (!res.ok || data?.error) {
+    const parsed = parseMetaError(data, res.status);
+    const err = new Error(`Meta API error (${parsed.code}): ${parsed.message}`);
+    err.meta = parsed;
+    throw err;
+  }
+
+  const healthStatus = data?.health_status || {};
+  const canSendMessage = String(healthStatus.can_send_message || "UNKNOWN").toUpperCase();
+  const entities = Array.isArray(healthStatus.entities) ? healthStatus.entities : [];
+
+  let paymentError = null;
+  for (const entity of entities) {
+    const errors = Array.isArray(entity?.errors) ? entity.errors : [];
+    for (const err of errors) {
+      if (isMetaPaymentError(err)) {
+        paymentError = err;
+        break;
+      }
+    }
+    if (paymentError) break;
+  }
+
+  if (paymentError) {
+    return {
+      hasPaymentMethod: false,
+      status: "missing",
+      canSendMessage,
+      errorCode: Number(paymentError.error_code) || 141006,
+      errorMessage:
+        paymentError.error_description ||
+        paymentError.possible_solution ||
+        "There is an error with the payment method in Meta Business Manager.",
+      billingUrl: META_BILLING_SETTINGS_URL,
+      wabaSettingsUrl: META_WABA_SETTINGS_URL,
+      checkedAt,
+    };
+  }
+
+  return {
+    hasPaymentMethod: canSendMessage === "AVAILABLE" ? true : null,
+    status: canSendMessage === "AVAILABLE" ? "active" : "unknown",
+    canSendMessage,
+    errorCode: null,
+    errorMessage: "",
+    billingUrl: META_BILLING_SETTINGS_URL,
+    wabaSettingsUrl: META_WABA_SETTINGS_URL,
+    checkedAt,
+  };
+};
+
 /**
  * Parses standard Meta Graph API errors into a normalized object.
  */

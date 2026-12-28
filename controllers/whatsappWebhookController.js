@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { getMasterModels, getTenantModels } from "../services/tenantManager.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { sendTextMessage } from "../services/whatsappCloudService.js";
+import { markMetaPaymentMissing } from "../services/whatsappPaymentGuardService.js";
 import { generateAIResponse } from "../ai/aiService.js";
 import { getIO } from "../socket/socket.js";
 import { handleInstagramWebhook } from "./instagramController.js";
@@ -709,6 +710,7 @@ const processStatusUpdates = async (
 
       if (recipient.status !== "Failed") {
         const errDetail = statusObj.errors?.[0] || {};
+        const errCodeNum = Number(errDetail.code);
         updateFields = {
           status: "Failed",
           failedAt: timestamp,
@@ -717,6 +719,16 @@ const processStatusUpdates = async (
             errDetail.title || errDetail.message || "Meta delivery failure",
         };
         campaignInc.failedCount = 1;
+
+        if (errCodeNum === 131042 && org?._id) {
+          await markMetaPaymentMissing(org._id, {
+            errorCode: 131042,
+            errorMessage:
+              errDetail.title ||
+              errDetail.message ||
+              "Business eligibility payment issue (131042).",
+          });
+        }
       }
     }
 

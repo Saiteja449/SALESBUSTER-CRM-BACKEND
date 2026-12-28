@@ -3,6 +3,7 @@ import {
   createMessageTemplate,
   deleteMessageTemplate,
 } from "../services/whatsappCloudService.js";
+import { getMetaPaymentStatus } from "../services/whatsappPaymentGuardService.js";
 import {
   extractTemplateVariables,
   resolveActiveWabaId,
@@ -95,6 +96,11 @@ export const getCloudStatus = async (req, res) => {
       }
     }
 
+    const paymentStatusInfo = await getMetaPaymentStatus(
+      { ...org.toObject?.() || org, whatsappCloudSettings: cloud },
+      { forceRefresh: req.query?.refresh === "true" }
+    );
+
     res.status(200).json({
       success: true,
       data: {
@@ -117,6 +123,7 @@ export const getCloudStatus = async (req, res) => {
           ? maskApiKey(cloud.webhookVerifyToken)
           : "",
         lastSyncedAt: cloud.lastSyncedAt || null,
+        ...paymentStatusInfo,
       },
     });
   } catch (error) {

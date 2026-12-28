@@ -532,6 +532,23 @@ const organizationSchema = new mongoose.Schema(
         type: Date,
         default: null,
       },
+      paymentStatus: {
+        type: String,
+        enum: ["unknown", "active", "missing"],
+        default: "unknown",
+      },
+      paymentErrorCode: {
+        type: Number,
+        default: null,
+      },
+      paymentErrorMessage: {
+        type: String,
+        default: "",
+      },
+      paymentCheckedAt: {
+        type: Date,
+        default: null,
+      },
     },
     webhookKey: {
       type: String,

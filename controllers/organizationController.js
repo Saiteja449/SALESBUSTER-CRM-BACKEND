@@ -29,6 +29,7 @@ import {
   getCurrentAddonEntitlement,
   isAddonActive,
 } from "../services/addonEntitlementService.js";
+import { assertMetaPaymentReady } from "../services/whatsappPaymentGuardService.js";
 
 const ADDON_KEY_TO_ID = {
   whatsappCampaigns: "whatsapp_campaigns",
@@ -1563,6 +1564,25 @@ export const updateMyAISettings = async (req, res) => {
       org.aiSettings.dailyAiUsage.dailyQuotaLimit = 500;
       org.markModified("aiSettings");
     }
+    const enablingAutomation =
+      (welcomeMessageEnabled === true && org.aiSettings.welcomeMessageEnabled !== true) ||
+      (missedCallMessageEnabled === true && org.aiSettings.missedCallMessageEnabled !== true) ||
+      (unansweredFollowupEnabled === true && org.aiSettings.unansweredFollowupEnabled !== true);
+
+    if (enablingAutomation) {
+      const paymentGate = await assertMetaPaymentReady(org);
+      if (!paymentGate.allowed) {
+        return res.status(402).json({
+          success: false,
+          code: paymentGate.code,
+          message:
+            "Enable payment in Meta Business Manager before enabling WhatsApp template automations.",
+          billingUrl: paymentGate.billingUrl,
+          wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+        });
+      }
+    }
+
     if (welcomeMessageEnabled !== undefined) {
       org.aiSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
     }
@@ -1915,6 +1935,25 @@ export const updateOrgAISettings = async (req, res) => {
         org.markModified("aiSettings");
       }
     }
+    const enablingAutomation =
+      (welcomeMessageEnabled === true && org.aiSettings.welcomeMessageEnabled !== true) ||
+      (missedCallMessageEnabled === true && org.aiSettings.missedCallMessageEnabled !== true) ||
+      (unansweredFollowupEnabled === true && org.aiSettings.unansweredFollowupEnabled !== true);
+
+    if (enablingAutomation) {
+      const paymentGate = await assertMetaPaymentReady(org);
+      if (!paymentGate.allowed) {
+        return res.status(402).json({
+          success: false,
+          code: paymentGate.code,
+          message:
+            "Enable payment in Meta Business Manager before enabling WhatsApp template automations.",
+          billingUrl: paymentGate.billingUrl,
+          wabaSettingsUrl: paymentGate.wabaSettingsUrl,
+        });
+      }
+    }
+
     if (welcomeMessageEnabled !== undefined) {
       org.aiSettings.welcomeMessageEnabled = Boolean(welcomeMessageEnabled);
     }

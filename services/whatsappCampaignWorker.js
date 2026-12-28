@@ -1,4 +1,9 @@
-import { sendTemplateMessage } from "./whatsappCloudService.js";
+import {
+  sendTemplateMessage,
+  isMetaPaymentError,
+  META_BILLING_SETTINGS_URL,
+} from "./whatsappCloudService.js";
+import { markMetaPaymentMissing } from "./whatsappPaymentGuardService.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
@@ -426,6 +431,44 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
             io.to(`org_${organizationId}_admins`).emit("campaign_paused", {
               campaignId,
               reason: "Meta messaging tier limit reached (131049). Campaign paused automatically.",
+            });
+          }
+          break;
+        }
+
+        // B2. Meta Payment Method Missing (131042) -> PAUSE CAMPAIGN IMMEDIATELY & FLAG ORG
+        if (Number(metaCode) === 131042 || isMetaPaymentError(err)) {
+          await markMetaPaymentMissing(organizationId, {
+            errorCode: 131042,
+            errorMessage: metaMessage,
+          });
+
+          await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
+            status: "Paused",
+            statusNote:
+              "Campaign paused: Enable payment method in Meta Business Manager.",
+          });
+
+          await WhatsAppCampaignRecipient.findByIdAndUpdate(recipient._id, {
+            status: "Failed",
+            errorCode: String(metaCode || 131042),
+            errorMessage: metaMessage,
+            lockedAt: null,
+            failedAt: new Date(),
+          });
+
+          await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
+            $inc: { failedCount: 1, queuedCount: -1 },
+          });
+
+          const io = getIO();
+          if (io) {
+            io.to(`org_${organizationId}_admins`).emit("campaign_paused", {
+              campaignId,
+              code: "META_PAYMENT_REQUIRED",
+              billingUrl: META_BILLING_SETTINGS_URL,
+              reason:
+                "Enable payment method in Meta Business Manager (error 131042). Campaign paused automatically.",
             });
           }
           break;
