@@ -1,5 +1,5 @@
 import { getMasterModels } from "../services/tenantManager.js";
-import { isAddonActive } from "../services/addonEntitlementService.js";
+import { isFeatureEnabledForOrg } from "../services/addonEntitlementService.js";
 
 /**
  * Middleware to require a specific Organization Add-on.
@@ -43,8 +43,8 @@ export const requireAddon = (addonKey) => async (req, res, next) => {
       });
     }
 
-    // 3. Verify add-on status
-    if (!isAddonActive(org, addonKey)) {
+    // 3. Verify add-on status (honors global Basic-plan inclusion first)
+    if (!(await isFeatureEnabledForOrg(org, addonKey))) {
       const addonLabels = {
         whatsappCampaigns: "WhatsApp Campaigns",
         biAnalyst: "BI Analyst",

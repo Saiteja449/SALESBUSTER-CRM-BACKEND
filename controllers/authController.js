@@ -5,6 +5,7 @@ import User from "../models/User.js";
 import { getMasterModels, getTenantModels, generateTenantDbName } from "../services/tenantManager.js";
 import {
   getEffectiveOrganizationSeats,
+  getIncludedInBasicAddonIds,
   isSeatAccessPaused,
 } from "../services/addonEntitlementService.js";
 import { sendLoginAlertEmail, sendPasswordResetEmail } from "../helpers/emailHelper.js";
@@ -46,6 +47,7 @@ export const getAccessSummary = async (req, res) => {
         : [],
       hasWhatsAppCampaignsAddon: Boolean(org.hasWhatsAppCampaignsAddon),
       hasInstagramAddon: Boolean(org.hasInstagramAddon),
+      includedInBasicAddons: await getIncludedInBasicAddonIds(),
       isTrial: Boolean(org.isTrial),
       trialEndsAt: org.trialEndsAt,
       subscriptionEndDate: org.subscriptionEndDate,
@@ -175,6 +177,7 @@ export const login = async (req, res) => {
             : [],
           hasWhatsAppCampaignsAddon: Boolean(org.hasWhatsAppCampaignsAddon),
           hasInstagramAddon: Boolean(org.hasInstagramAddon),
+          includedInBasicAddons: await getIncludedInBasicAddonIds(),
           status: org.status,
           isExpired,
           isOrgOwner: !!user.isOrgOwner,

@@ -43,6 +43,7 @@ const systemSettingsSchema = new mongoose.Schema(
         icon: { type: String, default: "Sparkles", trim: true },
         features: [{ type: String, trim: true }],
         isActive: { type: Boolean, default: true },
+        isAddon: { type: Boolean, default: true },
       },
     ],
     planCatalogConfigured: {

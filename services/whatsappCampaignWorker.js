@@ -7,7 +7,10 @@ import { markMetaPaymentMissing } from "./whatsappPaymentGuardService.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { getIO } from "../socket/socket.js";
-import { isAddonActive, isOrganizationSubscriptionActive } from "./addonEntitlementService.js";
+import {
+  isFeatureEnabledForOrg,
+  isOrganizationSubscriptionActive,
+} from "./addonEntitlementService.js";
 import { canUseChannel } from "./channelConnectionService.js";
 
 const STALE_LOCK_MS = 120000; // 2 minutes for stale lease recovery
@@ -84,7 +87,7 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
       return;
     }
 
-    if (!isAddonActive(org, "whatsappCampaigns")) {
+    if (!(await isFeatureEnabledForOrg(org, "whatsappCampaigns"))) {
       // console.error(`[CampaignWorker] Organization ${organizationId} does not have WhatsApp Campaigns add-on active.`);
       await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
         status: "Paused",
@@ -163,7 +166,7 @@ export const processCampaignQueue = async (campaignId, tenantDbName, organizatio
     while (isRunning) {
       const currentOrg = await Organization.findById(organizationId).lean();
       if (!currentOrg || !isOrganizationSubscriptionActive(currentOrg) ||
-          !isAddonActive(currentOrg, "whatsappCampaigns") ||
+          !(await isFeatureEnabledForOrg(currentOrg, "whatsappCampaigns")) ||
           !(await canUseChannel(currentOrg, tenantModels, "whatsapp"))) {
         await WhatsAppCampaign.findByIdAndUpdate(campaignId, {
           status: "Paused", statusNote: "Campaign paused because WhatsApp access is unavailable.",

@@ -13,6 +13,8 @@ import { getOrganizationChannelConnectionStatus, getScheduledChannel } from "../
 import {
   getEffectiveOrganizationSeats,
   getCurrentAddonEntitlement,
+  getIncludedInBasicAddonIds,
+  invalidateAddonCatalogCache,
   isSeatAccessPaused,
 } from "../services/addonEntitlementService.js";
 import { sendPaymentReceiptEmail } from "../helpers/emailHelper.js";
@@ -115,6 +117,7 @@ export const getEffectiveAddonCatalog = (sysSettings) => {
     return {
       ...raw,
       price: Number.isFinite(Number(raw.price)) ? Number(raw.price) : legacyPrice,
+      isAddon: raw.isAddon !== false,
     };
   };
   if (Array.isArray(sysSettings?.addonCatalog)) {
@@ -555,6 +558,9 @@ export const buildAddonOrderItems = ({ addonIds, term, durationMonths, catalog, 
   return uniqueIds.map((addonId) => {
     const addon = catalog.find((item) => item.id === addonId && item.isActive !== false);
     if (!addon) throw new Error(`Add-on '${addonId}' is unavailable.`);
+    if (addon.isAddon === false) {
+      throw new Error(`${addon.title} is already included in the base plan.`);
+    }
     const isRecording = addonId === CALL_RECORDING_ADDON;
     const seatCount = recordingUserIds.length > 0
       ? recordingUserIds.length
@@ -1456,40 +1462,62 @@ export const createOrderHandler = async (req, res) => {
         cycle,
         prorate: true,
       });
-    } else if (purpose === "subscription" && Array.isArray(addonIds) && addonIds.length) {
-      const matchedSubPlan = findPlanInCatalog(planId, planCatalog);
-      if (!matchedSubPlan) {
-        throw new Error(`Invalid or unsupported subscription plan: '${planId}'`);
+    } else if (purpose === "subscription") {
+      const includedBasicItems = catalog.filter((item) => item.isActive !== false && item.isAddon === false);
+      const hasPaidAddons = Array.isArray(addonIds) && addonIds.length > 0;
+      if (hasPaidAddons || includedBasicItems.length > 0) {
+        const matchedSubPlan = findPlanInCatalog(planId, planCatalog);
+        if (!matchedSubPlan) {
+          throw new Error(`Invalid or unsupported subscription plan: '${planId}'`);
+        }
+        const { term, durationMonths } = resolvePlanTermAndMonths(matchedSubPlan, planId);
+        resolvedAddonTerm = term;
+        resolvedAddonTermDurationMonths = durationMonths;
+        const periodStart = !billingOrganization?.isTrial && billingOrganization?.subscriptionEndDate && new Date(billingOrganization.subscriptionEndDate) > new Date()
+          ? new Date(billingOrganization.subscriptionEndDate)
+          : new Date();
+        const periodEnd = new Date(periodStart);
+        periodEnd.setMonth(periodEnd.getMonth() + resolvedAddonTermDurationMonths);
+        if (hasPaidAddons) {
+          const maxPublicRecordingSeats = 5 + Math.max(0, parseInt(additionalReps, 10) || 0);
+          const requestedPublicRecordingSeats = Math.max(0, Math.floor(Number(recordingSeats) || 0));
+          if (addonIds.includes(CALL_RECORDING_ADDON) && !req.organization && requestedPublicRecordingSeats > maxPublicRecordingSeats) {
+            throw new Error(`Call recording seats cannot exceed your total plan seats (${maxPublicRecordingSeats}).`);
+          }
+          addonItems = buildAddonOrderItems({
+            addonIds,
+            recordingUserIds:
+              addonIds.includes(CALL_RECORDING_ADDON) && req.organization
+                ? await validateRecordingPurchase(req, recordingUserIds, { allowAssigned: true })
+                : [],
+            recordingSeatCount:
+              addonIds.includes(CALL_RECORDING_ADDON) && !req.organization
+                ? requestedPublicRecordingSeats
+                : 0,
+            term: resolvedAddonTerm,
+            durationMonths: resolvedAddonTermDurationMonths,
+            catalog,
+            now: periodStart,
+            cycle: { startsAt: periodStart, expiresAt: periodEnd, durationMonths: resolvedAddonTermDurationMonths },
+          });
+        }
+        // Grandfather features currently included in Basic for the purchased plan duration at ₹0
+        const totalTermDays = Math.max(1, Math.round((periodEnd.getTime() - periodStart.getTime()) / 86400000));
+        const existingAddonIds = new Set(addonItems.map((item) => item.addonId));
+        for (const basicItem of includedBasicItems) {
+          if (existingAddonIds.has(basicItem.id)) continue;
+          addonItems.push({
+            addonId: basicItem.id,
+            title: basicItem.title,
+            term: resolvedAddonTerm,
+            baseAmount: 0,
+            daysCovered: totalTermDays,
+            totalTermDays,
+            startsAt: periodStart,
+            expiresAt: periodEnd,
+          });
+        }
       }
-      const { term, durationMonths } = resolvePlanTermAndMonths(matchedSubPlan, planId);
-      resolvedAddonTerm = term;
-      resolvedAddonTermDurationMonths = durationMonths;
-      const periodStart = !billingOrganization?.isTrial && billingOrganization?.subscriptionEndDate && new Date(billingOrganization.subscriptionEndDate) > new Date()
-        ? new Date(billingOrganization.subscriptionEndDate)
-        : new Date();
-      const periodEnd = new Date(periodStart);
-      periodEnd.setMonth(periodEnd.getMonth() + resolvedAddonTermDurationMonths);
-      const maxPublicRecordingSeats = 5 + Math.max(0, parseInt(additionalReps, 10) || 0);
-      const requestedPublicRecordingSeats = Math.max(0, Math.floor(Number(recordingSeats) || 0));
-      if (addonIds.includes(CALL_RECORDING_ADDON) && !req.organization && requestedPublicRecordingSeats > maxPublicRecordingSeats) {
-        throw new Error(`Call recording seats cannot exceed your total plan seats (${maxPublicRecordingSeats}).`);
-      }
-      addonItems = buildAddonOrderItems({
-        addonIds,
-        recordingUserIds:
-          addonIds.includes(CALL_RECORDING_ADDON) && req.organization
-            ? await validateRecordingPurchase(req, recordingUserIds, { allowAssigned: true })
-            : [],
-        recordingSeatCount:
-          addonIds.includes(CALL_RECORDING_ADDON) && !req.organization
-            ? requestedPublicRecordingSeats
-            : 0,
-        term: resolvedAddonTerm,
-        durationMonths: resolvedAddonTermDurationMonths,
-        catalog,
-        now: periodStart,
-        cycle: { startsAt: periodStart, expiresAt: periodEnd, durationMonths: resolvedAddonTermDurationMonths },
-      });
     } else if (purpose === "extra_reps") {
       const orgTerm = getAddonTerm(billingOrganization?.subscriptionPlan || billingOrganization?.plan);
       cycle = getActivePlanCycle(
@@ -2397,7 +2425,8 @@ export const getPublicPricingConfigHandler = async (req, res) => {
         ? settings.extraRepMonthlyPriceQuarterly
         : 1199;
 
-    const effectiveAddons = getEffectiveAddonCatalog(settings).filter((a) => a.isActive !== false);
+    const effectiveAddons = getEffectiveAddonCatalog(settings).filter((a) => a.isActive !== false && a.isAddon !== false);
+    const includedInBasicAddons = await getIncludedInBasicAddonIds();
     const effectivePlans = getEffectivePlanCatalog(settings).filter((p) => p.isActive !== false);
     const plansById = Object.fromEntries(
       effectivePlans.map((p) => [
@@ -2422,6 +2451,7 @@ export const getPublicPricingConfigHandler = async (req, res) => {
         plans: plansById,
         planCatalog: effectivePlans,
         addons: effectiveAddons,
+        includedInBasicAddons,
       },
     });
   } catch (error) {
@@ -2634,7 +2664,7 @@ const loadOrInitAddonSettings = async (SystemSettings, user) => {
  */
 export const createAdminAddonHandler = async (req, res) => {
   try {
-    const { id, title, price, description = "", icon = "Sparkles", features = [], isActive = true } = req.body;
+    const { id, title, price, description = "", icon = "Sparkles", features = [], isActive = true, isAddon = true } = req.body;
     const oneTimePrice = Number(price);
     if (!title || !Number.isFinite(oneTimePrice) || oneTimePrice < 0) {
       return res.status(400).json({ success: false, message: "Title and a valid monthly price are required." });
@@ -2675,9 +2705,11 @@ export const createAdminAddonHandler = async (req, res) => {
       icon: String(icon || "Sparkles").trim(),
       features: parsedFeatures,
       isActive: Boolean(isActive),
+      isAddon: isAddon !== false,
     });
 
     await settings.save();
+    invalidateAddonCatalogCache();
 
     return res.status(201).json({
       success: true,
@@ -2697,7 +2729,7 @@ export const createAdminAddonHandler = async (req, res) => {
 export const updateAdminAddonHandler = async (req, res) => {
   try {
     const { addonId } = req.params;
-    const { title, price, description, icon, features, isActive } = req.body;
+    const { title, price, description, icon, features, isActive, isAddon } = req.body;
 
     const { SystemSettings } = getMasterModels();
     const settings = await loadOrInitAddonSettings(SystemSettings, req.user);
@@ -2715,6 +2747,7 @@ export const updateAdminAddonHandler = async (req, res) => {
     if (description !== undefined) target.description = String(description).trim();
     if (icon !== undefined) target.icon = String(icon).trim();
     if (isActive !== undefined) target.isActive = Boolean(isActive);
+    if (isAddon !== undefined) target.isAddon = Boolean(isAddon);
     if (features !== undefined) {
       target.features = Array.isArray(features)
         ? features.map((f) => String(f).trim()).filter(Boolean)
@@ -2726,6 +2759,7 @@ export const updateAdminAddonHandler = async (req, res) => {
 
     settings.markModified("addonCatalog");
     await settings.save();
+    invalidateAddonCatalogCache();
 
     return res.status(200).json({
       success: true,
@@ -2757,6 +2791,7 @@ export const deleteAdminAddonHandler = async (req, res) => {
     settings.addonCatalogConfigured = true;
     settings.markModified("addonCatalog");
     await settings.save();
+    invalidateAddonCatalogCache();
 
     return res.status(200).json({
       success: true,
@@ -2903,6 +2938,7 @@ export const updateAdminPlanHandler = async (req, res) => {
     if (popular !== undefined) target.popular = Boolean(popular);
     if (saveBadge !== undefined) target.saveBadge = String(saveBadge).trim();
     if (isActive !== undefined) target.isActive = Boolean(isActive);
+    if (isAddon !== undefined) target.isAddon = Boolean(isAddon);
     if (features !== undefined) target.features = parseFeaturesList(features);
     if (aiWalletCreditsInr !== undefined && Number.isFinite(Number(aiWalletCreditsInr)) && Number(aiWalletCreditsInr) >= 0) {
       target.aiWalletCreditsInr = Number(aiWalletCreditsInr);

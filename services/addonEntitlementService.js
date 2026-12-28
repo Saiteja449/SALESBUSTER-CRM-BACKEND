@@ -1,3 +1,5 @@
+import { getMasterModels } from "./tenantManager.js";
+
 const ADDON_KEYS = {
   whatsappCampaigns: "whatsapp_campaigns",
   biAnalyst: "bi_analyst",
@@ -6,6 +8,62 @@ const ADDON_KEYS = {
   marketingRoi: "marketing_roi",
   extraAppConnections: "extra_app_connections",
   salesCoach: "sales_coach",
+};
+
+const ADDON_CATALOG_CACHE_TTL_MS = 60 * 1000;
+let includedInBasicCache = null;
+let includedInBasicCacheExpiresAt = 0;
+
+export const invalidateAddonCatalogCache = () => {
+  includedInBasicCache = null;
+  includedInBasicCacheExpiresAt = 0;
+};
+
+/**
+ * Returns snake_case addon IDs whose SystemSettings.addonCatalog entry has
+ * `isAddon === false` (i.e. included in Basic / base plan for all orgs).
+ */
+export const getIncludedInBasicAddonIds = async () => {
+  const nowMs = Date.now();
+  if (includedInBasicCache && nowMs < includedInBasicCacheExpiresAt) {
+    return [...includedInBasicCache];
+  }
+  try {
+    const { SystemSettings } = getMasterModels();
+    if (
+      !SystemSettings ||
+      typeof SystemSettings.findOne !== "function" ||
+      (SystemSettings.db && SystemSettings.db.readyState !== 1)
+    ) {
+      return [];
+    }
+    const settings = await SystemSettings.findOne().lean().catch(() => null);
+    const ids = Array.isArray(settings?.addonCatalog)
+      ? settings.addonCatalog
+          .filter((item) => item && item.isActive !== false && item.isAddon === false)
+          .map((item) => String(item.id || "").trim())
+          .filter(Boolean)
+      : [];
+    includedInBasicCache = new Set(ids);
+    includedInBasicCacheExpiresAt = nowMs + ADDON_CATALOG_CACHE_TTL_MS;
+    return ids;
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Checks whether a feature/add-on is enabled for an organization, honoring
+ * global Basic-plan inclusion (`isAddon === false`) first, then per-org
+ * entitlements and legacy flags.
+ */
+export const isFeatureEnabledForOrg = async (org, addonKey, now = new Date()) => {
+  const addonId = ADDON_KEYS[addonKey] || addonKey;
+  const includedIds = await getIncludedInBasicAddonIds();
+  if (includedIds.includes(addonId) || includedIds.includes(addonKey)) {
+    return true;
+  }
+  return isAddonActive(org, addonKey, now);
 };
 
 /** Latest entitlement that has started; future renewals do not replace current access early. */

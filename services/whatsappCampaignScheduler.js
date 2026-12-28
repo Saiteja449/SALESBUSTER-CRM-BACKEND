@@ -5,7 +5,10 @@ import { buildLeadAudienceQuery } from "../controllers/whatsappCloudController.j
 import { normalizePhoneNumber } from "../controllers/whatsappCloudController.js";
 import { renderRecipientParameters } from "../controllers/whatsappCampaignController.js";
 import { processCampaignQueue } from "./whatsappCampaignWorker.js";
-import { isAddonActive } from "./addonEntitlementService.js";
+import {
+  getIncludedInBasicAddonIds,
+  isFeatureEnabledForOrg,
+} from "./addonEntitlementService.js";
 import { getIO } from "../socket/socket.js";
 
 let schedulerTask = null;
@@ -267,16 +270,19 @@ export const checkAndRunScheduledCampaigns = async () => {
 
   try {
     const { Organization } = getMasterModels();
-    const organizations = await Organization.find({
+    const includedInBasicIds = await getIncludedInBasicAddonIds();
+    const campaignsInBasic = includedInBasicIds.includes("whatsapp_campaigns");
+    const orgQuery = {
       "whatsappCloudSettings.isConfigured": true,
-      "addons.whatsappCampaigns": true,
-    }).lean();
+      ...(campaignsInBasic ? {} : { "addons.whatsappCampaigns": true }),
+    };
+    const organizations = await Organization.find(orgQuery).lean();
 
     const now = new Date();
 
     for (const org of organizations) {
       if (!org.tenantDbName) continue;
-      if (!isAddonActive(org, "whatsappCampaigns")) continue;
+      if (!(await isFeatureEnabledForOrg(org, "whatsappCampaigns"))) continue;
       try {
         const tenantModels = getTenantModels(org.tenantDbName);
         const { WhatsAppCampaign } = tenantModels;
