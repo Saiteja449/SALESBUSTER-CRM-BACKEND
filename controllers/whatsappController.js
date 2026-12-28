@@ -8,6 +8,7 @@ import { getIO } from "../socket/socket.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { sendTextMessage } from "../services/whatsappCloudService.js";
 import { sendTemplateMessage } from "../services/whatsappCloudService.js";
+import { getMetaPaymentStatus } from "../services/whatsappPaymentGuardService.js";
 import { clearAIPauseForLead, getSystemSettings, updateSystemSettings } from "../whatsapp/whatsappService.js";
 import { decryptApiKey } from "../utils/encryption.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
@@ -1259,6 +1260,12 @@ export const getApprovedTemplatesForChat = async (req, res) => {
       } catch (_) {}
     }
 
+    const payment = req.organization
+      ? await getMetaPaymentStatus(req.organization, {
+          forceRefresh: req.query?.refresh === "true",
+        }).catch(() => null)
+      : null;
+
     if (isReengagement) {
       const aiSettings = await resolveOrgAiSettings(req, orgId);
       const enabled = aiSettings?.unansweredFollowupEnabled === true;
@@ -1270,6 +1277,7 @@ export const getApprovedTemplatesForChat = async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
+          payment,
           reengagement: {
             enabled: false,
             configured: Boolean(targetName),
@@ -1285,6 +1293,7 @@ export const getApprovedTemplatesForChat = async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
+          payment,
           reengagement: {
             enabled: true,
             configured: false,
@@ -1308,6 +1317,7 @@ export const getApprovedTemplatesForChat = async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
+          payment,
           reengagement: {
             enabled: true,
             configured: true,
@@ -1322,6 +1332,7 @@ export const getApprovedTemplatesForChat = async (req, res) => {
       return res.status(200).json({
         success: true,
         data: [matched],
+        payment,
         reengagement: {
           enabled: true,
           configured: true,
@@ -1333,7 +1344,7 @@ export const getApprovedTemplatesForChat = async (req, res) => {
       });
     }
 
-    return res.status(200).json({ success: true, data: templates || [] });
+    return res.status(200).json({ success: true, data: templates || [], payment });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
