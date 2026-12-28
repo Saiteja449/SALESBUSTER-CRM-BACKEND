@@ -1447,7 +1447,7 @@ export const syncRecentInstagramComments = async (organizationId, io = null) => 
     let syncedCount = 0;
 
     // 1. Fetch recent media (posts and reels)
-    const mediaUrl = `${getGraphApiBaseUrl()}/${igId}/media?fields=id,caption,media_type,media_product_type,comments_count,timestamp,shortcode&limit=20&access_token=${token}`;
+    const mediaUrl = `${getGraphApiBaseUrl()}/${igId}/media?fields=id,caption,media_type,media_product_type,comments_count,timestamp,shortcode&limit=5&access_token=${token}`;
     const mediaRes = await fetch(mediaUrl);
     const mediaJson = await mediaRes.json();
 
@@ -1460,7 +1460,7 @@ export const syncRecentInstagramComments = async (organizationId, io = null) => 
       if (media.comments_count !== undefined && media.comments_count === 0) continue;
 
       // 2. Fetch comments with explicit subfield expansion for from{id,username}
-      const commentsUrl = `${getGraphApiBaseUrl()}/${media.id}/comments?fields=id,text,timestamp,from{id,username},username,parent_id&limit=40&access_token=${token}`;
+      const commentsUrl = `${getGraphApiBaseUrl()}/${media.id}/comments?fields=id,text,timestamp,from{id,username},username,parent_id&limit=10&access_token=${token}`;
       const comRes = await fetch(commentsUrl);
       const comJson = await comRes.json();
 
