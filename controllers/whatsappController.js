@@ -6,8 +6,7 @@ import User from "../models/User.js";
 import { getMasterModels } from "../services/tenantManager.js";
 import { getIO } from "../socket/socket.js";
 import WAAccount from "../models/WhatsAppAccount.js";
-import { sendTextMessage } from "../services/whatsappCloudService.js";
-import { sendTemplateMessage } from "../services/whatsappCloudService.js";
+import { sendTextMessage, sendTemplateMessage, isMetaPaymentError } from "../services/whatsappCloudService.js";
 import { getMetaPaymentStatus } from "../services/whatsappPaymentGuardService.js";
 import { clearAIPauseForLead, getSystemSettings, updateSystemSettings } from "../whatsapp/whatsappService.js";
 import { decryptApiKey } from "../utils/encryption.js";
@@ -636,38 +635,17 @@ export const sendDocumentMessage = async (req, res) => {
       });
     }
 
-    // Resolve organization
-    let orgId = req.user?.organizationId
+    // Resolve organization from authenticated CRM session (JWT)
+    const orgId = req.user?.organizationId
       ? req.user.organizationId.toString()
       : req.organization?._id
         ? req.organization._id.toString()
         : null;
 
     if (!orgId) {
-      const { Organization } = getMasterModels();
-      const secretOrKey =
-        req.headers["x-webhook-secret"] ||
-        req.headers["x-api-key"] ||
-        req.query?.secret ||
-        req.query?.apiKey ||
-        req.body?.secret ||
-        req.body?.apiKey;
-
-      if (secretOrKey) {
-        const orgBySecret = await Organization.findOne({ webhookKey: secretOrKey });
-        if (orgBySecret) {
-          orgId = orgBySecret._id.toString();
-          req.organization = orgBySecret;
-          const { getTenantModels } = await import("../services/tenantManager.js");
-          req.tenantModels = await getTenantModels(orgBySecret.tenantDbName);
-        }
-      }
-    }
-
-    if (!orgId) {
       return res.status(401).json({
         success: false,
-        message: "Organization authentication required. Please provide a valid Bearer token, x-webhook-secret, or x-api-key.",
+        message: "Organization authentication required. Please provide a valid Bearer token.",
       });
     }
 
@@ -1730,6 +1708,603 @@ export const sendTemplateToLead = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: error.message || "Failed to send template message",
+    });
+  }
+};
+
+/**
+ * Helper to resolve active WABA ID for an organization
+ */
+const resolveActiveWabaId = async (req, orgId) => {
+  let activeWabaId = req.organization?.whatsappCloudSettings?.isConfigured
+    ? String(req.organization.whatsappCloudSettings.wabaId || "").trim()
+    : "";
+
+  if (!activeWabaId && orgId && mongoose.connection?.readyState === 1) {
+    try {
+      const waForScope = await findActiveWhatsAppAccount(
+        [req.tenantModels?.WAAccount, getMasterModels().WAAccount, WAAccount],
+        orgId
+      );
+      if (waForScope?.wabaId) activeWabaId = String(waForScope.wabaId).trim();
+    } catch (_) {}
+  }
+
+  return activeWabaId;
+};
+
+/**
+ * Helper to extract expected body variable count from a template document
+ */
+const getTemplateBodyVarCount = (templateDoc) => {
+  const bodyComp = templateDoc?.components?.find(
+    (c) => String(c.type || "").toUpperCase() === "BODY"
+  );
+  if (typeof bodyComp?.text === "string") {
+    const matches = bodyComp.text.match(/\{\{(\d+)\}\}/g) || [];
+    return new Set(matches.map((m) => m.replace(/\D/g, ""))).size;
+  }
+  if (typeof templateDoc?.variableCount === "number") {
+    return templateDoc.variableCount;
+  }
+  if (Array.isArray(templateDoc?.variableNames)) {
+    return templateDoc.variableNames.length;
+  }
+  return 0;
+};
+
+// @desc    List approved WhatsApp templates for an organization's external panel (Webhook API)
+// @route   GET /api/whatsapp/webhook/templates
+// @access  Webhook (x-webhook-secret / x-api-key)
+export const getApprovedTemplatesForWebhook = async (req, res) => {
+  try {
+    const orgId = req.organization?._id?.toString() || req.user?.organizationId?.toString() || null;
+    if (!orgId) {
+      return res.status(401).json({
+        success: false,
+        code: "WEBHOOK_AUTH_REQUIRED",
+        message: "Valid Organization Webhook Secret is required in the 'x-webhook-secret' header.",
+      });
+    }
+
+    const activeWabaId = await resolveActiveWabaId(req, orgId);
+    if (!activeWabaId) {
+      return res.status(200).json({
+        success: true,
+        message:
+          "WhatsApp Business Account is not connected yet. Please connect your WhatsApp Business Account in CRM Settings before fetching templates.",
+        count: 0,
+        data: [],
+      });
+    }
+
+    const { WhatsAppTemplate } = req.tenantModels || {};
+    const filter = {
+      status: "APPROVED",
+      wabaId: activeWabaId,
+      isActive: true,
+    };
+
+    let templates = [];
+    if (WhatsAppTemplate && typeof WhatsAppTemplate.find === "function") {
+      templates = await WhatsAppTemplate.find(filter)
+        .select("wabaId name language category components variableCount variableNames status isActive")
+        .sort({ name: 1 })
+        .lean();
+    }
+
+    if ((!templates || templates.length === 0) && mongoose.connection?.readyState === 1) {
+      try {
+        const { WhatsAppTemplate: MasterTpl } = getMasterModels();
+        if (MasterTpl && typeof MasterTpl.find === "function") {
+          templates = await MasterTpl.find(filter)
+            .select("wabaId name language category components variableCount variableNames status isActive")
+            .sort({ name: 1 })
+            .lean();
+        }
+      } catch (_) {}
+    }
+
+    const formatted = (templates || []).map((tpl) => {
+      const headerComp = tpl.components?.find(
+        (c) => String(c.type || "").toUpperCase() === "HEADER"
+      );
+      const bodyComp = tpl.components?.find(
+        (c) => String(c.type || "").toUpperCase() === "BODY"
+      );
+      const footerComp = tpl.components?.find(
+        (c) => String(c.type || "").toUpperCase() === "FOOTER"
+      );
+      const buttonsComp = tpl.components?.find(
+        (c) => String(c.type || "").toUpperCase() === "BUTTONS"
+      );
+      const headerFormat = headerComp ? String(headerComp.format || "TEXT").toUpperCase() : "NONE";
+      const requiresHeaderMedia = ["IMAGE", "VIDEO", "DOCUMENT"].includes(headerFormat);
+
+      return {
+        name: tpl.name,
+        language: tpl.language || "en_US",
+        category: tpl.category,
+        headerFormat,
+        requiresHeaderMedia,
+        bodyText: bodyComp?.text || "",
+        footerText: footerComp?.text || "",
+        variableCount: getTemplateBodyVarCount(tpl),
+        variableNames: Array.isArray(tpl.variableNames) ? tpl.variableNames : [],
+        buttons: Array.isArray(buttonsComp?.buttons) ? buttonsComp.buttons : [],
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      message:
+        formatted.length > 0
+          ? `Found ${formatted.length} approved WhatsApp template(s) ready to send.`
+          : "No approved templates found. Create or sync templates in CRM → WhatsApp Templates.",
+      count: formatted.length,
+      data: formatted,
+    });
+  } catch (err) {
+    console.error("[getApprovedTemplatesForWebhook error]:", err);
+    return res.status(500).json({
+      success: false,
+      code: "TEMPLATES_FETCH_FAILED",
+      message: "Unable to load approved WhatsApp templates right now. Please try again.",
+    });
+  }
+};
+
+// @desc    Send an approved WhatsApp template (text, image, video, or document header) via Webhook API
+// @route   POST /api/whatsapp/webhook/send-template
+// @access  Webhook (x-webhook-secret / x-api-key)
+export const sendTemplateByWebhook = async (req, res) => {
+  try {
+    const orgId = req.organization?._id?.toString() || req.user?.organizationId?.toString() || null;
+    if (!orgId) {
+      return res.status(401).json({
+        success: false,
+        code: "WEBHOOK_AUTH_REQUIRED",
+        message: "Valid Organization Webhook Secret is required in the 'x-webhook-secret' header.",
+      });
+    }
+
+    const {
+      phone,
+      phoneNumber,
+      mobile,
+      to,
+      leadId,
+      templateName,
+      languageCode,
+      language,
+      variables,
+      parameters,
+      components: customComponents,
+      headerMediaUrl,
+      documentUrl,
+      fileUrl,
+      headerFileName,
+      fileName,
+      recipientName,
+      name,
+      createLeadIfMissing = true,
+      senderName,
+    } = req.body || {};
+
+    const rawPhone = String(phone || phoneNumber || mobile || to || "").trim();
+    const effectiveTemplateName = String(templateName || "").trim();
+    const effectiveLanguage = String(languageCode || language || "").trim();
+
+    if (!rawPhone && !leadId) {
+      return res.status(400).json({
+        success: false,
+        code: "RECIPIENT_REQUIRED",
+        message: "Please provide the recipient's 'phone' number (or an existing 'leadId').",
+      });
+    }
+
+    if (!effectiveTemplateName) {
+      return res.status(400).json({
+        success: false,
+        code: "TEMPLATE_NAME_REQUIRED",
+        message:
+          "Please provide 'templateName' (an approved template from GET /api/whatsapp/webhook/templates).",
+      });
+    }
+
+    const cleanDigits = rawPhone.replace(/\D/g, "");
+    const last10Digits = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : cleanDigits;
+
+    if (rawPhone && cleanDigits.length < 7) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_PHONE",
+        message: "Please provide a valid phone number with at least 7 digits (e.g. '9876543210' or '919876543210').",
+      });
+    }
+
+    const { LeadModel, MessageModel, ConversationModel } = getModels(req);
+    if (!LeadModel || !MessageModel || !ConversationModel) {
+      return res.status(500).json({
+        success: false,
+        code: "TENANT_DB_UNAVAILABLE",
+        message: "Organization database is temporarily unavailable. Please try again.",
+      });
+    }
+
+    // 1. Locate existing lead by leadId or phone number
+    let lead = null;
+    let leadCreated = false;
+
+    if (leadId && mongoose.Types.ObjectId.isValid(leadId)) {
+      lead = await LeadModel.findById(leadId);
+    }
+
+    if (!lead && rawPhone) {
+      const orConditions = [
+        { phone: rawPhone },
+        { phone: cleanDigits },
+        { phoneNormalized: last10Digits },
+      ];
+      if (last10Digits.length >= 7) {
+        orConditions.push({ phone: new RegExp(last10Digits + "$") });
+      }
+      lead = await LeadModel.findOne({ $or: orConditions });
+    }
+
+    // 2. Auto-create lead with default status "Converted" if missing and createLeadIfMissing !== false
+    if (!lead) {
+      if (createLeadIfMissing === false) {
+        return res.status(404).json({
+          success: false,
+          code: "LEAD_NOT_FOUND",
+          message:
+            "No lead found with this phone number. Omit 'createLeadIfMissing' (or set it to true) to automatically create the lead with status 'Converted'.",
+        });
+      }
+
+      if (!rawPhone) {
+        return res.status(404).json({
+          success: false,
+          code: "LEAD_NOT_FOUND",
+          message: "No lead found for the provided 'leadId'. Pass a valid 'phone' number to create a new lead.",
+        });
+      }
+
+      lead = await LeadModel.create({
+        name: String(recipientName || name || "").trim() || `Contact ${last10Digits}`,
+        phone: cleanDigits.length === 10 ? cleanDigits : rawPhone,
+        phoneNormalized: last10Digits,
+        status: "Converted",
+        source: "WhatsApp Template Webhook",
+        notes: `Lead auto-created via WhatsApp template webhook (${effectiveTemplateName}).`,
+        joinedAt: new Date(),
+      });
+      leadCreated = true;
+    }
+
+    // 3. Validate template against organization's connected WABA
+    const activeWabaId = await resolveActiveWabaId(req, orgId);
+    const { WhatsAppTemplate } = req.tenantModels || {};
+
+    const templateQuery = { name: effectiveTemplateName };
+    if (effectiveLanguage) {
+      templateQuery.language = effectiveLanguage;
+    }
+    if (activeWabaId) {
+      templateQuery.wabaId = activeWabaId;
+      templateQuery.isActive = true;
+    }
+
+    let templateDoc = null;
+    if (WhatsAppTemplate && typeof WhatsAppTemplate.findOne === "function") {
+      templateDoc = await WhatsAppTemplate.findOne(templateQuery);
+      if (!templateDoc && templateQuery.language) {
+        const fallbackQuery = { ...templateQuery };
+        delete fallbackQuery.language;
+        templateDoc = await WhatsAppTemplate.findOne(fallbackQuery);
+      }
+    }
+
+    if (!templateDoc && mongoose.connection?.readyState === 1) {
+      try {
+        const { WhatsAppTemplate: MasterTemplate } = getMasterModels();
+        if (MasterTemplate && typeof MasterTemplate.findOne === "function") {
+          templateDoc = await MasterTemplate.findOne(templateQuery);
+          if (!templateDoc && templateQuery.language) {
+            const fallbackQuery = { ...templateQuery };
+            delete fallbackQuery.language;
+            templateDoc = await MasterTemplate.findOne(fallbackQuery);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!templateDoc) {
+      return res.status(400).json({
+        success: false,
+        code: "TEMPLATE_NOT_FOUND",
+        message: `Template "${effectiveTemplateName}" was not found for your connected WhatsApp Business Account. Call GET /api/whatsapp/webhook/templates to see available approved templates, or sync templates in CRM.`,
+      });
+    }
+
+    if (templateDoc.isActive === false) {
+      return res.status(400).json({
+        success: false,
+        code: "TEMPLATE_INACTIVE",
+        message: `Template "${templateDoc.name}" is no longer active on your WhatsApp Business Account. Please sync templates in CRM and choose an active template.`,
+      });
+    }
+
+    if (activeWabaId && templateDoc.wabaId && templateDoc.wabaId !== activeWabaId) {
+      return res.status(400).json({
+        success: false,
+        code: "TEMPLATE_WABA_MISMATCH",
+        message: `Template "${templateDoc.name}" belongs to a previously connected WhatsApp Business Account. Please select a template from your currently connected account.`,
+      });
+    }
+
+    if (String(templateDoc.status).toUpperCase() !== "APPROVED") {
+      return res.status(400).json({
+        success: false,
+        code: "TEMPLATE_NOT_APPROVED",
+        message: `Template "${templateDoc.name}" cannot be sent because its Meta status is "${templateDoc.status}". Only APPROVED templates can be sent.`,
+      });
+    }
+
+    // 4. Resolve active WhatsApp Cloud API credentials
+    let waAccount = null;
+    const hasDbConnection = mongoose.connection && mongoose.connection.readyState === 1;
+    const AccountModel = req.tenantModels?.WAAccount || (hasDbConnection ? WAAccount : null);
+    if (orgId && AccountModel && typeof AccountModel.findOne === "function") {
+      try {
+        waAccount = await findActiveWhatsAppAccount(
+          [AccountModel, getMasterModels().WAAccount, WAAccount],
+          orgId
+        );
+      } catch (_) {}
+    }
+
+    let phoneNumberId = waAccount?.phoneNumberId;
+    let encryptedToken = waAccount?.accessTokenEncrypted;
+
+    if (!phoneNumberId || !encryptedToken) {
+      const org =
+        req.organization ||
+        (orgId && hasDbConnection
+          ? await getMasterModels().Organization.findById(orgId).lean()
+          : null);
+      if (org?.whatsappCloudSettings?.isConfigured && org.whatsappCloudSettings.phoneNumberId) {
+        phoneNumberId = org.whatsappCloudSettings.phoneNumberId;
+        encryptedToken = org.whatsappCloudSettings.accessTokenEncrypted;
+      }
+    }
+
+    if (!phoneNumberId || !encryptedToken) {
+      return res.status(400).json({
+        success: false,
+        code: "WHATSAPP_NOT_CONNECTED",
+        message:
+          "No active WhatsApp Cloud API connection found for your organization. Please connect your WhatsApp Business Account in CRM Settings before sending templates.",
+      });
+    }
+
+    const accessToken = decryptApiKey(encryptedToken);
+
+    // 5. Build Meta components (including DOCUMENT / IMAGE / VIDEO header support)
+    let metaComponents = [];
+    if (Array.isArray(customComponents) && customComponents.length > 0) {
+      metaComponents = customComponents;
+    } else {
+      const mediaHeaderComp = findMediaHeaderComponent(templateDoc);
+      const effectiveHeaderMediaUrl = String(
+        headerMediaUrl || documentUrl || fileUrl || ""
+      ).trim();
+      const effectiveHeaderFileName = String(
+        headerFileName || fileName || ""
+      ).trim();
+
+      if (mediaHeaderComp && !effectiveHeaderMediaUrl) {
+        const formatLabel = String(mediaHeaderComp.format || "DOCUMENT").toUpperCase();
+        return res.status(400).json({
+          success: false,
+          code: "HEADER_MEDIA_REQUIRED",
+          message: `Template "${templateDoc.name}" has a ${formatLabel} header and requires a publicly accessible 'headerMediaUrl'${
+            formatLabel === "DOCUMENT" ? " (and optional 'headerFileName', e.g. 'Proposal.pdf')" : ""
+          }.`,
+        });
+      }
+
+      if (effectiveHeaderMediaUrl && mediaHeaderComp) {
+        if (!/^https?:\/\/\S+$/i.test(effectiveHeaderMediaUrl)) {
+          return res.status(400).json({
+            success: false,
+            code: "INVALID_HEADER_MEDIA_URL",
+            message:
+              "Please provide a valid publicly accessible 'headerMediaUrl' starting with http:// or https:// (e.g. 'https://example.com/proposal.pdf').",
+          });
+        }
+        const mediaType = String(mediaHeaderComp.format || "DOCUMENT").toLowerCase();
+        const mediaObj = { link: effectiveHeaderMediaUrl };
+        if (mediaType === "document" && effectiveHeaderFileName) {
+          mediaObj.filename = effectiveHeaderFileName;
+        }
+        metaComponents.push({
+          type: "header",
+          parameters: [
+            {
+              type: mediaType,
+              [mediaType]: mediaObj,
+            },
+          ],
+        });
+      }
+
+      let paramsArray = [];
+      if (Array.isArray(variables)) {
+        paramsArray = variables;
+      } else if (Array.isArray(parameters)) {
+        paramsArray = parameters;
+      } else if (typeof variables === "object" && variables !== null) {
+        const keys = Object.keys(variables).sort((a, b) => Number(a) - Number(b));
+        paramsArray = keys.map((k) => variables[k]);
+      }
+
+      const expectedBodyParamCount = getTemplateBodyVarCount(templateDoc);
+      if (expectedBodyParamCount > 0 && paramsArray.length < expectedBodyParamCount) {
+        const varHint =
+          Array.isArray(templateDoc.variableNames) && templateDoc.variableNames.length > 0
+            ? ` (${templateDoc.variableNames.join(", ")})`
+            : "";
+        return res.status(400).json({
+          success: false,
+          code: "MISSING_TEMPLATE_VARIABLES",
+          message: `Template "${templateDoc.name}" requires ${expectedBodyParamCount} body variable(s)${varHint}, but ${paramsArray.length} provided. Pass them in the 'variables' array.`,
+        });
+      }
+
+      if (expectedBodyParamCount === 0) {
+        paramsArray = [];
+      } else if (paramsArray.length > expectedBodyParamCount) {
+        paramsArray = paramsArray.slice(0, expectedBodyParamCount);
+      }
+
+      if (paramsArray.length > 0) {
+        metaComponents.push({
+          type: "body",
+          parameters: paramsArray.map((val) => ({
+            type: "text",
+            text: String(val ?? ""),
+          })),
+        });
+      }
+    }
+
+    // 6. Render human-readable text for CRM chat history
+    let renderedText = "";
+    const bodyComp = templateDoc.components?.find(
+      (c) => String(c.type || "").toUpperCase() === "BODY"
+    );
+    if (bodyComp?.text) {
+      renderedText = bodyComp.text;
+      const bodyParams =
+        metaComponents.find((c) => String(c.type || "").toLowerCase() === "body")?.parameters || [];
+      bodyParams.forEach((param, idx) => {
+        const placeholder = new RegExp(`\\{\\{?${idx + 1}\\}?\\}`, "g");
+        renderedText = renderedText.replace(placeholder, param.text || "");
+      });
+    } else {
+      renderedText = `[Template: ${templateDoc.name}]`;
+    }
+
+    const recipientPhone = toInternationalPhone(lead.phoneNormalized || lead.phone || rawPhone);
+    const now = new Date();
+    const resolvedSenderName = String(
+      senderName || req.organization?.name || "Organization Panel"
+    ).trim();
+
+    // 7. Dispatch via Meta WhatsApp Cloud API
+    let sendResult;
+    try {
+      sendResult = await sendTemplateMessage({
+        phoneNumberId,
+        accessToken,
+        toPhone: recipientPhone,
+        templateName: templateDoc.name,
+        languageCode: effectiveLanguage || templateDoc.language || "en_US",
+        components: metaComponents,
+      });
+    } catch (metaErr) {
+      console.error("[sendTemplateByWebhook] Meta API send error:", metaErr);
+      if (isMetaPaymentError(metaErr)) {
+        return res.status(402).json({
+          success: false,
+          code: "META_PAYMENT_REQUIRED",
+          message:
+            "WhatsApp message could not be sent because there is a billing or payment method issue in Meta Business Manager. Please add or verify your payment method in Meta Business Suite → Billing & Payments and try again.",
+          metaError: metaErr.meta || null,
+        });
+      }
+
+      const metaMsg =
+        metaErr.meta?.userMsg ||
+        metaErr.meta?.message ||
+        metaErr.message ||
+        "Meta failed to send the WhatsApp template message.";
+      return res.status(400).json({
+        success: false,
+        code: "META_SEND_FAILED",
+        message: `WhatsApp could not deliver the template message: ${metaMsg}`,
+        metaError: metaErr.meta || null,
+      });
+    }
+
+    // 8. Persist outgoing message and update conversation
+    const messageRecord = await MessageModel.create({
+      messageId: sendResult.metaMessageId || `out_whk_tpl_${Date.now()}`,
+      wamid: sendResult.metaMessageId || null,
+      leadId: lead._id,
+      sender: resolvedSenderName,
+      senderName: resolvedSenderName,
+      direction: "outgoing",
+      messageType: "template",
+      text: renderedText,
+      timestamp: now,
+      source: "cloud_api",
+      status: "sent",
+      salesRepId: waAccount?.userId || null,
+      rawPayload: {
+        via: "webhook",
+        template: templateDoc.name,
+        language: effectiveLanguage || templateDoc.language || "en_US",
+        metaMessageId: sendResult.metaMessageId,
+        components: metaComponents,
+      },
+    });
+
+    await ConversationModel.findOneAndUpdate(
+      { leadId: lead._id },
+      {
+        lastMessage: renderedText,
+        lastMessageTime: now,
+      },
+      { upsert: true }
+    );
+
+    // 9. Broadcast real-time update via Socket.IO
+    const io = getIO();
+    if (io) {
+      io.to(lead._id.toString()).emit("new_message", messageRecord);
+      io.to(`org_${orgId}`).emit("conversation_updated", {
+        leadId: lead._id,
+        lastMessage: renderedText,
+        lastMessageTime: now,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: leadCreated
+        ? `WhatsApp template "${templateDoc.name}" sent successfully and a new lead was created with status "Converted".`
+        : `WhatsApp template "${templateDoc.name}" sent successfully.`,
+      data: {
+        messageId: messageRecord.messageId,
+        wamid: messageRecord.wamid,
+        leadId: lead._id,
+        leadCreated,
+        leadStatus: lead.status,
+        phone: recipientPhone,
+        templateName: templateDoc.name,
+        language: effectiveLanguage || templateDoc.language || "en_US",
+        status: "sent",
+      },
+    });
+  } catch (error) {
+    console.error("[sendTemplateByWebhook error]:", error);
+    return res.status(500).json({
+      success: false,
+      code: "TEMPLATE_SEND_ERROR",
+      message: error.message || "An unexpected error occurred while sending the template message.",
     });
   }
 };

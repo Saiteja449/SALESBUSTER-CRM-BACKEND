@@ -18,6 +18,8 @@ import {
   getTeamWhatsAppStatuses,
   getApprovedTemplatesForChat,
   sendTemplateToLead,
+  getApprovedTemplatesForWebhook,
+  sendTemplateByWebhook,
   markWhatsappConversationRead,
 } from "../controllers/whatsappController.js";
 import {
@@ -124,60 +126,81 @@ const handleDocumentUpload = (req, res, next) => {
   });
 };
 
-// Dual-mode authentication: Allows either User JWT Bearer token OR Organization webhookKey / x-api-key
-const authenticateUserOrWebhook = async (req, res, next) => {
-  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
-    return protect(req, res, next);
-  }
-
+// Webhook authentication using Organization webhookKey (x-webhook-secret / x-api-key header or query param)
+const authenticateWebhook = async (req, res, next) => {
   const secretOrKey =
     req.headers["x-webhook-secret"] ||
     req.headers["x-api-key"] ||
     req.query?.secret ||
-    req.query?.apiKey ||
-    req.body?.secret ||
-    req.body?.apiKey;
+    req.query?.apiKey;
 
-  if (secretOrKey) {
-    try {
-      const { Organization } = getMasterModels();
-      const org = await Organization.findOne({ webhookKey: secretOrKey });
-      if (org) {
-        req.organization = org;
-        const { getTenantModels } = await import("../services/tenantManager.js");
-        req.tenantModels = await getTenantModels(org.tenantDbName);
-        return next();
-      }
-    } catch (err) {
-      console.error("[WhatsApp send-document Auth error]:", err);
-    }
+  if (!secretOrKey || typeof secretOrKey !== "string") {
+    return res.status(401).json({
+      success: false,
+      code: "WEBHOOK_AUTH_REQUIRED",
+      message:
+        "Missing webhook secret. Please pass your Organization Webhook Secret in the 'x-webhook-secret' (or 'x-api-key') header.",
+    });
   }
 
-  return res.status(401).json({
-    success: false,
-    message: "Unauthorized: Valid Bearer token, x-webhook-secret, or x-api-key required.",
-  });
+  try {
+    const { Organization } = getMasterModels();
+    const org = await Organization.findOne({ webhookKey: secretOrKey.trim() });
+    if (!org?.tenantDbName) {
+      return res.status(401).json({
+        success: false,
+        code: "INVALID_WEBHOOK_SECRET",
+        message:
+          "Invalid webhook secret. Please copy the latest Organization Webhook Secret from CRM Settings → Integrations.",
+      });
+    }
+
+    req.organization = org;
+    req.tenantDbName = org.tenantDbName;
+    const { getTenantModels } = await import("../services/tenantManager.js");
+    req.tenantModels = await getTenantModels(org.tenantDbName);
+    return next();
+  } catch (err) {
+    console.error("[WhatsApp Webhook Auth error]:", err);
+    return res.status(500).json({
+      success: false,
+      code: "WEBHOOK_AUTH_ERROR",
+      message: "Unable to verify webhook credentials right now. Please try again.",
+    });
+  }
 };
 
-// Public/Webhook or User Authenticated: Send WhatsApp document with text/caption
+// Public/External Organization Webhooks: List & Send Approved WhatsApp Template Messages
+router.get(
+  "/webhook/templates",
+  authenticateWebhook,
+  requireChannelAccess("whatsapp"),
+  getApprovedTemplatesForWebhook
+);
+router.post(
+  "/webhook/send-template",
+  authenticateWebhook,
+  requireChannelAccess("whatsapp"),
+  sendTemplateByWebhook
+);
+
+// Standard authenticated CRM routes
+router.use(protect);
+router.use(requireCrmAccount);
+
+// Internal CRM Chat only (JWT authenticated, subject to Meta 24-hour customer service window)
 router.post(
   "/send-document",
-  authenticateUserOrWebhook,
   requireChannelAccess("whatsapp"),
   handleDocumentUpload,
   sendDocumentMessage
 );
 router.post(
   "/message/send-document",
-  authenticateUserOrWebhook,
   requireChannelAccess("whatsapp"),
   handleDocumentUpload,
   sendDocumentMessage
 );
-
-// Standard authenticated routes
-router.use(protect);
-router.use(requireCrmAccount);
 
 // Settings & Controls (Mutations restricted to manager/admin)
 router.get("/settings", getGlobalSettings);
