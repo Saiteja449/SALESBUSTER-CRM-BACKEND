@@ -8,6 +8,7 @@ const getExplicitAllowedOrigins = () => {
     "https://betaapp.salesbuster.ai",
     "https://app.salesbuster.ai",
     "https://salesbuster.ai",
+    "https://petsfolio.in",
   ];
 
   if (process.env.CLIENT_URL) defaults.push(process.env.CLIENT_URL.trim());
