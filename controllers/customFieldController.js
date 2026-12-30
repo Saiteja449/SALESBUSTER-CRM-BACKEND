@@ -66,15 +66,15 @@ export const getFeatureFlags = async (req, res) => {
     const org = await Organization.findById(organizationId).select("featureFlags").lean();
     return res.status(200).json({
       success: true,
-      data: org?.featureFlags || {
-        custom_fields_enabled: false,
-        custom_field_builder_enabled: false,
-        dynamic_layouts_enabled: false,
-        conditional_fields_enabled: false,
-        formula_fields_enabled: false,
-        custom_objects_enabled: false,
-        ai_field_extraction_enabled: false,
-        industry_templates_enabled: false,
+      data: {
+        custom_fields_enabled: org?.featureFlags?.custom_fields_enabled ?? true,
+        custom_field_builder_enabled: org?.featureFlags?.custom_field_builder_enabled ?? true,
+        dynamic_layouts_enabled: org?.featureFlags?.dynamic_layouts_enabled ?? true,
+        conditional_fields_enabled: org?.featureFlags?.conditional_fields_enabled ?? true,
+        formula_fields_enabled: org?.featureFlags?.formula_fields_enabled ?? true,
+        custom_objects_enabled: org?.featureFlags?.custom_objects_enabled ?? true,
+        ai_field_extraction_enabled: org?.featureFlags?.ai_field_extraction_enabled ?? true,
+        industry_templates_enabled: org?.featureFlags?.industry_templates_enabled ?? true,
       },
     });
   } catch (err) {
