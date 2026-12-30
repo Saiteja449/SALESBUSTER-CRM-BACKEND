@@ -558,6 +558,16 @@ const organizationSchema = new mongoose.Schema(
       index: true,
       default: () => "sb_whk_" + crypto.randomBytes(16).toString("hex"),
     },
+    featureFlags: {
+      custom_fields_enabled: { type: Boolean, default: false },
+      custom_field_builder_enabled: { type: Boolean, default: false },
+      dynamic_layouts_enabled: { type: Boolean, default: false },
+      conditional_fields_enabled: { type: Boolean, default: false },
+      formula_fields_enabled: { type: Boolean, default: false },
+      custom_objects_enabled: { type: Boolean, default: false },
+      ai_field_extraction_enabled: { type: Boolean, default: false },
+      industry_templates_enabled: { type: Boolean, default: false },
+    },
   },
   {
     timestamps: true,

@@ -51,6 +51,20 @@ import CashfreeWebhookEvent, { cashfreeWebhookEventSchema } from "../models/Cash
 import ApiActivityLog, { apiActivityLogSchema } from "../models/ApiActivityLog.js";
 import UserSession, { userSessionSchema } from "../models/UserSession.js";
 import WalletTransaction, { walletTransactionSchema } from "../models/WalletTransaction.js";
+import { crmObjectSchema } from "../models/customFields/CrmObject.js";
+import { crmFieldGroupSchema } from "../models/customFields/CrmFieldGroup.js";
+import { crmFieldDefinitionSchema } from "../models/customFields/CrmFieldDefinition.js";
+import { crmFieldOptionSchema } from "../models/customFields/CrmFieldOption.js";
+import { crmFieldValueSchema } from "../models/customFields/CrmFieldValue.js";
+import { crmFieldPermissionSchema } from "../models/customFields/CrmFieldPermission.js";
+import { crmFieldConditionSchema } from "../models/customFields/CrmFieldCondition.js";
+import { crmFieldHistorySchema } from "../models/customFields/CrmFieldHistory.js";
+import { crmFormLayoutSchema } from "../models/customFields/CrmFormLayout.js";
+import { crmCustomObjectRecordSchema } from "../models/customFields/CrmCustomObjectRecord.js";
+import { crmObjectAssociationSchema } from "../models/customFields/CrmObjectAssociation.js";
+import { crmTemplateInstallationSchema } from "../models/customFields/CrmTemplateInstallation.js";
+import { crmPropertyMappingSchema } from "../models/customFields/CrmPropertyMapping.js";
+import { crmSavedViewSchema } from "../models/customFields/CrmSavedView.js";
 
 let _masterModelsOverride = null;
 let _tenantModelsOverride = null;
@@ -271,6 +285,34 @@ export const getTenantModels = (tenantDbName) => {
     CashfreeWebhookEvent:
       db.models.CashfreeWebhookEvent ||
       db.model("CashfreeWebhookEvent", cashfreeWebhookEventSchema),
+    CrmObject:
+      db.models.CrmObject || db.model("CrmObject", crmObjectSchema),
+    CrmFieldGroup:
+      db.models.CrmFieldGroup || db.model("CrmFieldGroup", crmFieldGroupSchema),
+    CrmFieldDefinition:
+      db.models.CrmFieldDefinition || db.model("CrmFieldDefinition", crmFieldDefinitionSchema),
+    CrmFieldOption:
+      db.models.CrmFieldOption || db.model("CrmFieldOption", crmFieldOptionSchema),
+    CrmFieldValue:
+      db.models.CrmFieldValue || db.model("CrmFieldValue", crmFieldValueSchema),
+    CrmFieldPermission:
+      db.models.CrmFieldPermission || db.model("CrmFieldPermission", crmFieldPermissionSchema),
+    CrmFieldCondition:
+      db.models.CrmFieldCondition || db.model("CrmFieldCondition", crmFieldConditionSchema),
+    CrmFieldHistory:
+      db.models.CrmFieldHistory || db.model("CrmFieldHistory", crmFieldHistorySchema),
+    CrmFormLayout:
+      db.models.CrmFormLayout || db.model("CrmFormLayout", crmFormLayoutSchema),
+    CrmCustomObjectRecord:
+      db.models.CrmCustomObjectRecord || db.model("CrmCustomObjectRecord", crmCustomObjectRecordSchema),
+    CrmObjectAssociation:
+      db.models.CrmObjectAssociation || db.model("CrmObjectAssociation", crmObjectAssociationSchema),
+    CrmTemplateInstallation:
+      db.models.CrmTemplateInstallation || db.model("CrmTemplateInstallation", crmTemplateInstallationSchema),
+    CrmPropertyMapping:
+      db.models.CrmPropertyMapping || db.model("CrmPropertyMapping", crmPropertyMappingSchema),
+    CrmSavedView:
+      db.models.CrmSavedView || db.model("CrmSavedView", crmSavedViewSchema),
     db,
   };
   _tenantModelsCache.set(effectiveDbName, models);
