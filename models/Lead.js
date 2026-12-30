@@ -141,6 +141,22 @@ const leadSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    pipelineId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "CrmPipeline",
+      default: null,
+      index: true,
+    },
+    stageKey: {
+      type: String,
+      default: "",
+      trim: true,
+      index: true,
+    },
+    stageEnteredAt: {
+      type: Date,
+      default: null,
+    },
     leadType: {
       type: String,
       default: "Client",

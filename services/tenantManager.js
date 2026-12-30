@@ -65,6 +65,13 @@ import { crmObjectAssociationSchema } from "../models/customFields/CrmObjectAsso
 import { crmTemplateInstallationSchema } from "../models/customFields/CrmTemplateInstallation.js";
 import { crmPropertyMappingSchema } from "../models/customFields/CrmPropertyMapping.js";
 import { crmSavedViewSchema } from "../models/customFields/CrmSavedView.js";
+import { crmPipelineSchema } from "../models/orgCustomization/CrmPipeline.js";
+import { crmLeadStatusSchema } from "../models/orgCustomization/CrmLeadStatus.js";
+import { crmServiceConfigSchema } from "../models/orgCustomization/CrmServiceConfig.js";
+import { crmLeadActivitySchema } from "../models/orgCustomization/CrmLeadActivity.js";
+import { crmAutomationRuleSchema } from "../models/orgCustomization/CrmAutomationRule.js";
+import { crmCoachAndCallConfigSchema } from "../models/orgCustomization/CrmCoachAndCallConfig.js";
+import { crmDashboardLayoutSchema } from "../models/orgCustomization/CrmDashboardLayout.js";
 
 let _masterModelsOverride = null;
 let _tenantModelsOverride = null;
@@ -313,6 +320,20 @@ export const getTenantModels = (tenantDbName) => {
       db.models.CrmPropertyMapping || db.model("CrmPropertyMapping", crmPropertyMappingSchema),
     CrmSavedView:
       db.models.CrmSavedView || db.model("CrmSavedView", crmSavedViewSchema),
+    CrmPipeline:
+      db.models.CrmPipeline || db.model("CrmPipeline", crmPipelineSchema),
+    CrmLeadStatus:
+      db.models.CrmLeadStatus || db.model("CrmLeadStatus", crmLeadStatusSchema),
+    CrmServiceConfig:
+      db.models.CrmServiceConfig || db.model("CrmServiceConfig", crmServiceConfigSchema),
+    CrmLeadActivity:
+      db.models.CrmLeadActivity || db.model("CrmLeadActivity", crmLeadActivitySchema),
+    CrmAutomationRule:
+      db.models.CrmAutomationRule || db.model("CrmAutomationRule", crmAutomationRuleSchema),
+    CrmCoachAndCallConfig:
+      db.models.CrmCoachAndCallConfig || db.model("CrmCoachAndCallConfig", crmCoachAndCallConfigSchema),
+    CrmDashboardLayout:
+      db.models.CrmDashboardLayout || db.model("CrmDashboardLayout", crmDashboardLayoutSchema),
     db,
   };
   _tenantModelsCache.set(effectiveDbName, models);
