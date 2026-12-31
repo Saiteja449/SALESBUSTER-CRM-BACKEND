@@ -122,19 +122,21 @@ const leadSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: [
-        "New",
-        "Missed Call",
-        "Follow Up",
-        "Not Interested",
-        "Not Attended",
-        "Not Responding",
-        "Price Issue",
-        "Future Leads",
-        "DND",
-        "Converted",
-      ],
       default: "New",
+      trim: true,
+    },
+    statusKey: {
+      type: String,
+      default: "new",
+      trim: true,
+      lowercase: true,
+      index: true,
+    },
+    statusCategory: {
+      type: String,
+      enum: ["new", "active", "followup", "won", "lost", "dnd"],
+      default: "new",
+      index: true,
     },
     convertedAt: {
       type: Date,
@@ -169,6 +171,11 @@ const leadSchema = new mongoose.Schema(
     },
     followupTime: {
       type: String,
+    },
+    followupType: {
+      type: String,
+      default: "",
+      trim: true,
     },
     notes: {
       type: String,
@@ -419,8 +426,11 @@ const normalizeLeadPhone = function () {
 };
 
 leadSchema.pre("save", function setConversionTimestamp() {
-  if (this.isModified("status")) {
-    this.convertedAt = String(this.status || "").toLowerCase() === "converted" ? new Date() : null;
+  if (this.isModified("status") || this.isModified("statusCategory")) {
+    const isWon =
+      String(this.statusCategory || "").toLowerCase() === "won" ||
+      String(this.status || "").toLowerCase() === "converted";
+    this.convertedAt = isWon ? new Date() : null;
   }
 });
 
@@ -428,9 +438,13 @@ const syncConversionTimestampOnQueryUpdate = function () {
   const update = this.getUpdate();
   if (!update || Array.isArray(update)) return;
   const nextStatus = update.$set?.status ?? update.status;
-  if (nextStatus === undefined) return;
+  const nextCategory = update.$set?.statusCategory ?? update.statusCategory;
+  if (nextStatus === undefined && nextCategory === undefined) return;
   update.$set = update.$set || {};
-  update.$set.convertedAt = String(nextStatus).toLowerCase() === "converted" ? new Date() : null;
+  const isWon =
+    String(nextCategory || "").toLowerCase() === "won" ||
+    String(nextStatus || "").toLowerCase() === "converted";
+  update.$set.convertedAt = isWon ? new Date() : null;
   this.setUpdate(update);
 };
 leadSchema.pre("findOneAndUpdate", syncConversionTimestampOnQueryUpdate);

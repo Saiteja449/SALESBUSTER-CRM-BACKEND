@@ -144,15 +144,33 @@ export const searchLeadsAdvanced = async ({
     });
   }
 
-  // 5. Standard Lead Attributes (supports legacy Lost and statuses)
+  // 5. Standard & Custom Lead Attributes (supports legacy Lost and org CrmLeadStatus categories)
   if (status && status !== "all") {
     const sTrim = status.trim();
     if (sTrim.toLowerCase() === "lost") {
+      let lostLabels = ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "DND", "Lost", "lost"];
+      if (tenantModels.CrmLeadStatus && canQuery(tenantModels.CrmLeadStatus)) {
+        try {
+          const customLost = await tenantModels.CrmLeadStatus.find({ category: "lost", isActive: true }).select("label key").lean();
+          if (customLost.length > 0) {
+            lostLabels = Array.from(new Set([...lostLabels, ...customLost.map((c) => c.label)]));
+          }
+        } catch {}
+      }
       queryConditions.push({
-        status: { $in: ["Not Interested", "Price Issue", "Not Attended", "Not Responding", "DND", "Lost", "lost"] },
+        $or: [
+          { statusCategory: "lost" },
+          { status: { $in: lostLabels } },
+        ],
       });
     } else {
-      queryConditions.push({ status: new RegExp(`^${escapeRegex(sTrim)}$`, "i") });
+      const safeStatus = escapeRegex(sTrim);
+      queryConditions.push({
+        $or: [
+          { status: new RegExp(`^${safeStatus}$`, "i") },
+          { statusKey: new RegExp(`^${safeStatus.toLowerCase().replace(/\\s+/g, "_")}$`, "i") },
+        ],
+      });
     }
   }
   if (source && source !== "all") {

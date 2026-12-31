@@ -200,8 +200,11 @@ export function computeSalesInsights({ leads = [], followups = [], todayStr = ""
 
   for (const l of leads) {
     const status = String(l.status || "New");
+    const statusCategory = String(l.statusCategory || "").toLowerCase();
     statusCounts[status] = (statusCounts[status] || 0) + 1;
-    if (status.toLowerCase() === "converted") convertedLeads++;
+    if (statusCategory === "won" || status.toLowerCase() === "converted") {
+      convertedLeads++;
+    }
 
     const stageKey = String(l.stageKey || status.toLowerCase().replace(/\s+/g, "_"));
     stageCounts[stageKey] = (stageCounts[stageKey] || 0) + 1;

@@ -1,31 +1,57 @@
 import cron from "node-cron";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { NON_IMPORTED_LEAD_MATCH } from "../utils/leadFilters.js";
+import { resolveLeadStatus } from "./orgCustomization/leadConfigResolver.js";
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 let schedulerTask = null;
 let isSchedulerRunning = false;
 
 /**
- * Transitions "New" leads (excluding Old Leads) whose enquiry date (joinedAt || createdAt)
- * is older than 24 hours into "Not Attended".
+ * Transitions "New" leads (excluding Old Leads and terminal categories won/lost/dnd)
+ * whose enquiry date (joinedAt || createdAt) is older than 24 hours into "Not Attended".
  */
-export const expireNewLeadsToNotAttendedForTenant = async (LeadModel, now = new Date()) => {
+export const expireNewLeadsToNotAttendedForTenant = async (
+  LeadModel,
+  now = new Date(),
+  tenantModels = null,
+  organization = null
+) => {
   if (!LeadModel) return { modifiedCount: 0 };
   const cutoff = new Date(now.getTime() - TWENTY_FOUR_HOURS_MS);
 
+  const notAttended = tenantModels
+    ? await resolveLeadStatus(tenantModels, organization, "Not Attended")
+    : { status: "Not Attended", statusKey: "not_attended", statusCategory: "followup" };
+
+  const targetStatus = notAttended.status || "Not Attended";
+  const targetKey = notAttended.statusKey || "not_attended";
+  const targetCategory = notAttended.statusCategory || "followup";
+
   const result = await LeadModel.updateMany(
     {
-      status: { $regex: /^new$/i },
-      ...NON_IMPORTED_LEAD_MATCH,
       $or: [
-        { joinedAt: { $ne: null, $lte: cutoff } },
-        { joinedAt: null, createdAt: { $lte: cutoff } },
-        { joinedAt: { $exists: false }, createdAt: { $lte: cutoff } },
+        { status: { $regex: /^new$/i } },
+        { statusKey: "new" },
+      ],
+      statusCategory: { $nin: ["won", "lost", "dnd"] },
+      ...NON_IMPORTED_LEAD_MATCH,
+      $and: [
+        {
+          $or: [
+            { joinedAt: { $ne: null, $lte: cutoff } },
+            { joinedAt: null, createdAt: { $lte: cutoff } },
+            { joinedAt: { $exists: false }, createdAt: { $lte: cutoff } },
+          ],
+        },
       ],
     },
     {
-      $set: { status: "Not Attended" },
+      $set: {
+        status: targetStatus,
+        statusKey: targetKey,
+        statusCategory: targetCategory,
+      },
     }
   );
 
@@ -49,8 +75,13 @@ export const checkAndExpireNewLeads = async () => {
     for (const org of organizations) {
       if (!org.tenantDbName) continue;
       try {
-        const { Lead } = getTenantModels(org.tenantDbName);
-        const { modifiedCount } = await expireNewLeadsToNotAttendedForTenant(Lead, now);
+        const tenantModels = getTenantModels(org.tenantDbName);
+        const { modifiedCount } = await expireNewLeadsToNotAttendedForTenant(
+          tenantModels.Lead,
+          now,
+          tenantModels,
+          org
+        );
         if (modifiedCount > 0) {
           console.log(
             `[LeadStatusScheduler] Moved ${modifiedCount} expired New lead(s) to "Not Attended" for tenant ${org.tenantDbName}.`

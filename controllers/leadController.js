@@ -31,6 +31,17 @@ import { createCallLead, isAndroidCallEvent, recordAndroidCall, recordCallEvent 
 import { EXCEL_IMPORT_MARKER_TAG, IMPORTED_LEAD_MATCH, NON_IMPORTED_LEAD_MATCH } from "../utils/leadFilters.js";
 import { getISTDateString } from "../ai/assistant/dateUtils.js";
 import { getAssignableSalesReps, getLeadAssigneeError, isAssignableSalesRep } from "../services/seatAssignmentService.js";
+import {
+  applyLeadDefaults,
+  getOrgLeadStatuses,
+  resolveLeadStatus,
+  syncCustomFieldValuesSafe,
+  logLeadActivitySafe,
+  getEffectiveServices,
+} from "../services/orgCustomization/leadConfigResolver.js";
+import { dispatchAutomationEvent } from "../services/orgCustomization/automationEngine.js";
+import { validateStageTransition } from "../services/orgCustomization/orgCustomizationService.js";
+import { getCustomFieldValuesMap } from "../services/customFields/customFieldValueService.js";
 
 const syncRecordingCallToAnalytics = async ({
   AnalyticsModel,
@@ -335,6 +346,10 @@ export const getPaginatedLeads = async (req, res) => {
       salesperson = "All",
       salespersonId = "",
       status = "All",
+      statusKey = "",
+      statusCategory = "",
+      pipelineId = "",
+      stageKey = "",
       leadTypeTab = "New",
       clientDate = "",
     } = req.query;
@@ -426,6 +441,12 @@ export const getPaginatedLeads = async (req, res) => {
 
     if (service !== "All") query.service = service;
     if (status !== "All") query.status = status;
+    if (statusKey) query.statusKey = String(statusKey).toLowerCase().trim();
+    if (statusCategory) query.statusCategory = String(statusCategory).toLowerCase().trim();
+    if (pipelineId && mongoose.Types.ObjectId.isValid(pipelineId)) {
+      query.pipelineId = new mongoose.Types.ObjectId(pipelineId);
+    }
+    if (stageKey) query.stageKey = String(stageKey).toLowerCase().trim();
 
     // Determine today's date in YYYY-MM-DD: prioritize valid clientDate, otherwise organization timezone or Asia/Kolkata
     let todayStr = clientDate && /^\d{4}-\d{2}-\d{2}$/.test(clientDate) ? clientDate : "";
@@ -682,8 +703,30 @@ export const getPaginatedLeads = async (req, res) => {
       },
     ]);
 
-    const leads = (leadResults.page || []).map((lead) => ({ ...lead, id: String(lead._id) }));
+    const leadsRaw = (leadResults.page || []).map((lead) => ({ ...lead, id: String(lead._id) }));
     const totalCount = leadResults.total?.[0]?.count || 0;
+
+    // Enrich leads with custom_fields and org configured statuses
+    const orgIdForCF = req.organization?._id || req.user?.organizationId;
+    let leads = leadsRaw;
+    if (orgIdForCF && req.tenantModels?.CrmFieldValue && leadsRaw.length > 0) {
+      try {
+        const cfMap = await getCustomFieldValuesMap(
+          req.tenantModels,
+          orgIdForCF,
+          "leads",
+          leadsRaw.map((l) => l._id)
+        );
+        leads = leadsRaw.map((l) => ({
+          ...l,
+          custom_fields: cfMap.get(String(l._id)) || {},
+        }));
+      } catch (cfErr) {
+        console.warn("[getPaginatedLeads] custom_fields enrich warning:", cfErr.message);
+      }
+    }
+
+    const configuredStatuses = await getOrgLeadStatuses(req.tenantModels, req.organization);
 
     const counts = {
       OldLeads: leadResults.OldLeads?.[0]?.count || 0,
@@ -709,6 +752,7 @@ export const getPaginatedLeads = async (req, res) => {
       totalPages: Math.ceil(totalCount / limitNum),
       currentPage: pageNum,
       tabCounts: counts,
+      configuredStatuses,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -947,14 +991,56 @@ export const createLead = async (req, res) => {
     }
 
     // Save lead document
-    console.log("[createLead] [Step 8] Saving new lead to database...");
+    const customFieldsInput =
+      leadData.custom_fields && typeof leadData.custom_fields === "object"
+        ? { ...leadData.custom_fields }
+        : null;
+    delete leadData.custom_fields;
+
     const organizationId = req.organization?._id || req.user?.organizationId;
+    await applyLeadDefaults({
+      leadData,
+      tenantModels: req.tenantModels,
+      organization: req.organization || organizationId,
+    });
+
+    console.log("[createLead] [Step 8] Saving new lead to database...");
     const saved = leadData.source === "Call"
       ? await createCallLead(LeadModel, leadData, organizationId)
       : { lead: await LeadModel.create(leadData), created: true };
     const { lead } = saved;
     if (!saved.created) {
       return res.status(409).json({ success: false, message: "A lead already exists for this phone number." });
+    }
+    if (customFieldsInput && organizationId) {
+      await syncCustomFieldValuesSafe({
+        tenantModels: req.tenantModels,
+        organizationId,
+        leadId: lead._id,
+        values: customFieldsInput,
+        source: "manual",
+        userId: req.user?._id || req.user?.id || null,
+        userName: req.user?.name || "User",
+      });
+    }
+    if (organizationId) {
+      logLeadActivitySafe({
+        tenantModels: req.tenantModels,
+        organizationId,
+        leadId: lead._id,
+        eventType: "lead_created",
+        title: "Lead Created",
+        summary: `Source: ${lead.source || "Manual Entry"} · Service: ${lead.service || "General Enquiry"} · Status: ${lead.status}`,
+        source: "manual",
+        actorId: req.user?._id || req.user?.id || null,
+        actorName: req.user?.name || "User",
+      }).catch(() => {});
+      dispatchAutomationEvent({
+        eventType: "lead_created",
+        lead,
+        tenantModels: req.tenantModels,
+        organization: req.organization || organizationId,
+      }).catch(() => {});
     }
     console.log(`[createLead] [Step 8] Lead saved successfully. ID: ${lead._id}, Name: "${lead.name}", Status: "${lead.status}"`);
 
@@ -1077,11 +1163,23 @@ export const getLeadById = async (req, res) => {
       });
     }
 
+    let customFields = {};
+    const orgId = req.organization?._id || req.user?.organizationId;
+    if (orgId && req.tenantModels?.CrmFieldValue) {
+      try {
+        const cfMap = await getCustomFieldValuesMap(req.tenantModels, orgId, "leads", [lead._id]);
+        customFields = cfMap.get(String(lead._id)) || {};
+      } catch (cfErr) {
+        console.warn("[getLeadById] custom_fields fetch warning:", cfErr.message);
+      }
+    }
+
     res.json({
       success: true,
       data: {
         ...lead,
         id: String(lead._id),
+        custom_fields: customFields,
       },
     });
   } catch (error) {
@@ -1222,6 +1320,54 @@ export const updateLead = async (req, res) => {
     }
 
     const previousStatus = lead.status;
+    const previousLeadSnapshot = lead.toObject();
+    const customFieldsUpdate =
+      updateData.custom_fields && typeof updateData.custom_fields === "object"
+        ? { ...updateData.custom_fields }
+        : null;
+    delete updateData.custom_fields;
+
+    // Resolve status against organization's CrmLeadStatus customization
+    if (updateData.status !== undefined || updateData.statusKey !== undefined) {
+      const resolvedStatus = await resolveLeadStatus(
+        req.tenantModels,
+        req.organization,
+        updateData.statusKey || updateData.status
+      );
+      if (!resolvedStatus.matched) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid status "${updateData.statusKey || updateData.status}". Allowed statuses: ${resolvedStatus.allowedLabels.join(", ")}`,
+        });
+      }
+      updateData.status = resolvedStatus.status;
+      updateData.statusKey = resolvedStatus.statusKey;
+      updateData.statusCategory = resolvedStatus.statusCategory;
+    }
+
+    // Validate pipeline stage transition if stageKey changed
+    if (updateData.stageKey && updateData.stageKey !== lead.stageKey && req.tenantModels?.CrmPipeline) {
+      const targetPipelineId = updateData.pipelineId || lead.pipelineId;
+      if (targetPipelineId) {
+        const pipeline = await req.tenantModels.CrmPipeline.findById(targetPipelineId).lean();
+        if (pipeline) {
+          const check = validateStageTransition(pipeline, updateData.stageKey, {
+            ...lead.toObject(),
+            ...updateData,
+            custom_fields: customFieldsUpdate || {},
+          });
+          if (!check.valid) {
+            return res.status(400).json({
+              success: false,
+              message: check.message,
+              missingFields: check.missingFields,
+            });
+          }
+          updateData.stageEnteredAt = new Date();
+        }
+      }
+    }
+
     if (lead.isOldLead && updateData.isOldLead !== true) {
       updateData.isOldLead = false;
     }
@@ -1229,6 +1375,67 @@ export const updateLead = async (req, res) => {
     lead.set(updateData);
     await lead.save();
     console.log(`[updateLead] [Step 6] Lead document saved to DB. ID: ${lead._id}, Previous Status: "${previousStatus}", Current Status: "${lead.status}"`);
+
+    const updateOrgId = req.organization?._id || req.user?.organizationId;
+    if (customFieldsUpdate && updateOrgId) {
+      await syncCustomFieldValuesSafe({
+        tenantModels: req.tenantModels,
+        organizationId: updateOrgId,
+        leadId: lead._id,
+        values: customFieldsUpdate,
+        source: "manual",
+        userId: req.user?._id || req.user?.id || null,
+        userName: req.user?.name || "User",
+      });
+      dispatchAutomationEvent({
+        eventType: "custom_field_changed",
+        lead,
+        previousLead: previousLeadSnapshot,
+        tenantModels: req.tenantModels,
+        organization: req.organization || updateOrgId,
+        metadata: { changedFields: Object.keys(customFieldsUpdate) },
+      }).catch(() => {});
+    }
+    if (updateOrgId && updateData.status && updateData.status !== previousStatus) {
+      logLeadActivitySafe({
+        tenantModels: req.tenantModels,
+        organizationId: updateOrgId,
+        leadId: lead._id,
+        eventType: "status_changed",
+        title: `Status Changed: ${previousStatus} → ${lead.status}`,
+        summary: `Updated by ${req.user?.name || "User"}`,
+        source: "manual",
+        actorId: req.user?._id || req.user?.id || null,
+        actorName: req.user?.name || "User",
+      }).catch(() => {});
+      dispatchAutomationEvent({
+        eventType: "status_changed",
+        lead,
+        previousLead: previousLeadSnapshot,
+        tenantModels: req.tenantModels,
+        organization: req.organization || updateOrgId,
+      }).catch(() => {});
+    }
+    if (updateOrgId && updateData.stageKey && updateData.stageKey !== previousLeadSnapshot.stageKey) {
+      logLeadActivitySafe({
+        tenantModels: req.tenantModels,
+        organizationId: updateOrgId,
+        leadId: lead._id,
+        eventType: "stage_changed",
+        title: `Stage Changed: ${previousLeadSnapshot.stageKey || "none"} → ${lead.stageKey}`,
+        summary: `Updated by ${req.user?.name || "User"}`,
+        source: "manual",
+        actorId: req.user?._id || req.user?.id || null,
+        actorName: req.user?.name || "User",
+      }).catch(() => {});
+      dispatchAutomationEvent({
+        eventType: "stage_changed",
+        lead,
+        previousLead: previousLeadSnapshot,
+        tenantModels: req.tenantModels,
+        organization: req.organization || updateOrgId,
+      }).catch(() => {});
+    }
 
     let finalLead = lead;
     let newRecording = null;
@@ -1461,41 +1668,20 @@ export const updateStatusByWebhook = async (req, res) => {
       });
     }
 
-    const statusMap = {
-      "new": "New",
-      "missed call": "Missed Call",
-      "missed_call": "Missed Call",
-      "follow up": "Follow Up",
-      "followup": "Follow Up",
-      "follow_up": "Follow Up",
-      "not interested": "Not Interested",
-      "not_interested": "Not Interested",
-      "not attended": "Not Attended",
-      "not_attended": "Not Attended",
-      "not responding": "Not Responding",
-      "not_responding": "Not Responding",
-      "notresponding": "Not Responding",
-      "price issue": "Price Issue",
-      "price_issue": "Price Issue",
-      "future leads": "Future Leads",
-      "future_leads": "Future Leads",
-      "futureleads": "Future Leads",
-      "dnd": "DND",
-      "do not disturb": "DND",
-      "do_not_disturb": "DND",
-      "converted": "Converted",
-    };
+    const resolvedWebhookStatus = await resolveLeadStatus(
+      req.tenantModels,
+      req.organization,
+      rawStatus
+    );
 
-    const normalizedStatusKey = String(rawStatus).trim().toLowerCase();
-    const targetStatus = statusMap[normalizedStatusKey];
-
-    if (!targetStatus) {
+    if (!resolvedWebhookStatus.matched) {
       return res.status(400).json({
         success: false,
-        message:
-          'Invalid status. Allowed statuses are: "New", "Missed Call", "Follow Up", "Not Interested", "Not Attended", "Not Responding", "Price Issue", "Future Leads", "DND", "Converted".',
+        message: `Invalid status "${rawStatus}". Allowed statuses are: ${resolvedWebhookStatus.allowedLabels.join(", ")}.`,
       });
     }
+
+    const targetStatus = resolvedWebhookStatus.status;
 
     // 4. Resolve Tenant Models & Locate Lead
     const { LeadModel, NotificationModel } = getModels(req);
@@ -1552,13 +1738,35 @@ export const updateStatusByWebhook = async (req, res) => {
 
     const previousStatus = lead.status;
 
-    // 6. STRICT UPDATE GUARD: Only the status field is updated!
+    // 6. STRICT UPDATE GUARD: Only the status fields are updated!
     // Explicitly do not modify name, phone, email, assignedTo, notes, dealValue, etc.
     lead.status = targetStatus;
+    lead.statusKey = resolvedWebhookStatus.statusKey;
+    lead.statusCategory = resolvedWebhookStatus.statusCategory;
     if (lead.isOldLead) {
       lead.isOldLead = false;
     }
     await lead.save();
+
+    const webhookOrgId = req.organization?._id || req.user?.organizationId;
+    if (webhookOrgId) {
+      logLeadActivitySafe({
+        tenantModels: req.tenantModels,
+        organizationId: webhookOrgId,
+        leadId: lead._id,
+        eventType: "status_changed",
+        title: `Status Updated via Webhook: ${previousStatus} → ${targetStatus}`,
+        summary: `Webhook status update`,
+        source: "webhook",
+      }).catch(() => {});
+      dispatchAutomationEvent({
+        eventType: "status_changed",
+        lead,
+        previousLead: { status: previousStatus },
+        tenantModels: req.tenantModels,
+        organization: req.organization || webhookOrgId,
+      }).catch(() => {});
+    }
 
     // 7. Notification and Real-time Socket Dispatch
     const targetUsers =
@@ -2558,9 +2766,16 @@ export const handleMissedCall = async (req, res) => {
     let callerName = name && name.trim() ? name.trim() : "";
     if (lead) {
       if (!callerName) callerName = lead.name || `Caller ${last10Digits.slice(-4)}`;
-      // Existing Lead: Update notes and set status to Missed Call if not already converted
-      if (lead.status !== "Converted") {
-        lead.status = "Missed Call";
+      // Existing Lead: Update notes and set status to Missed Call if not already in a terminal won/dnd category
+      const isTerminal =
+        String(lead.statusCategory || "").toLowerCase() === "won" ||
+        String(lead.statusCategory || "").toLowerCase() === "dnd" ||
+        String(lead.status || "").toLowerCase() === "converted";
+      if (!isTerminal) {
+        const missedResolved = await resolveLeadStatus(req.tenantModels, req.organization, "Missed Call");
+        lead.status = missedResolved.status || "Missed Call";
+        lead.statusKey = missedResolved.statusKey || "missed_call";
+        lead.statusCategory = missedResolved.statusCategory || "followup";
       }
       if (assignedUserId && (!lead.assignedTo || lead.assignedTo === "Unassigned")) {
         lead.assignedTo = assignedUserId;
@@ -2576,7 +2791,7 @@ export const handleMissedCall = async (req, res) => {
       isNewLead = true;
       if (!callerName) callerName = `Caller ${last10Digits.slice(-4)}`;
 
-      const savedLead = await createCallLead(LeadModel, {
+      const missedLeadData = {
         name: callerName,
         phone: rawPhone.startsWith("+") ? rawPhone : `+91${last10Digits}`,
         source: "Call",
@@ -2589,9 +2804,35 @@ export const handleMissedCall = async (req, res) => {
         assignedTo: assignedUserId || "Unassigned",
         joinedAt: missedTime,
         notes: `New lead created from missed call received on ${missedTime.toLocaleDateString()} at ${timeFormatted}.`,
-      }, orgId);
+      };
+      await applyLeadDefaults({
+        leadData: missedLeadData,
+        tenantModels: req.tenantModels,
+        organization: req.organization || orgId,
+      });
+
+      const savedLead = await createCallLead(LeadModel, missedLeadData, orgId);
       lead = savedLead.lead;
       isNewLead = savedLead.created;
+    }
+
+    if (orgId) {
+      logLeadActivitySafe({
+        tenantModels: req.tenantModels,
+        organizationId: orgId,
+        leadId: lead._id,
+        eventType: "missed_call",
+        title: "Missed Call Received",
+        summary: `Missed call from ${rawPhone} at ${timeFormatted}. Follow-up scheduled for ${todayStr} ${followupTimeFormatted}.`,
+        source: "call",
+        actorName: effectiveRepName,
+      }).catch(() => {});
+      dispatchAutomationEvent({
+        eventType: "missed_call",
+        lead,
+        tenantModels: req.tenantModels,
+        organization: req.organization || orgId,
+      }).catch(() => {});
     }
 
     const callPayload = {

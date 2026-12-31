@@ -30,6 +30,14 @@ import {
   estimateTokensFromText,
 } from "../services/aiWalletService.js";
 import { getIO } from "../socket/socket.js";
+import {
+  getEffectiveServices,
+  getEffectiveQualificationFields,
+  resolveLeadStatus,
+  syncCustomFieldValuesSafe,
+  logLeadActivitySafe,
+} from "../services/orgCustomization/leadConfigResolver.js";
+import { dispatchAutomationEvent } from "../services/orgCustomization/automationEngine.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -578,6 +586,9 @@ export const generateAIResponse = async (
       return "Thank you for reaching out! Our automated assistant is currently paused. A sales representative will be with you shortly.";
     }
 
+    const effectiveServices = await getEffectiveServices(tenantModels, organization);
+    const effectiveQualFields = await getEffectiveQualificationFields(tenantModels, organization);
+
     const effectiveSettings = {
       companyName:
         organization?.aiSettings?.companyName ||
@@ -593,14 +604,10 @@ export const generateAIResponse = async (
         organization?.aiSettings?.customInstructions ||
         defaults.customInstructions,
       services:
-        organization?.aiSettings?.services &&
-        organization.aiSettings.services.length > 0
-          ? organization.aiSettings.services
-          : defaults.services,
+        effectiveServices.length > 0 ? effectiveServices : defaults.services,
       qualificationFields:
-        organization?.aiSettings?.qualificationFields &&
-        organization.aiSettings.qualificationFields.length > 0
-          ? organization.aiSettings.qualificationFields
+        effectiveQualFields.length > 0
+          ? effectiveQualFields
           : defaults.qualificationFields,
       qdrantCollection:
         organization?.aiSettings?.qdrantCollection || defaults.qdrantCollection,
@@ -920,6 +927,16 @@ Latest Message: ${incomingText}`;
 
       if (matchedService) {
         updatePayload.service = matchedService;
+        const matchedSvcObj = services.find(
+          (s) => s.name && s.name.toLowerCase() === matchedService.toLowerCase()
+        );
+        if (matchedSvcObj?.defaultPipelineId && !lead.pipelineId) {
+          updatePayload.pipelineId = matchedSvcObj.defaultPipelineId;
+          if (matchedSvcObj.defaultStageKey && !lead.stageKey) {
+            updatePayload.stageKey = matchedSvcObj.defaultStageKey;
+            updatePayload.stageEnteredAt = new Date();
+          }
+        }
       }
 
       const resolvedCity = aiData.city || prevQual.city;
@@ -934,8 +951,9 @@ Latest Message: ${incomingText}`;
 
     if (parsed.summary) updatePayload.conversationSummary = parsed.summary;
     if (parsed.sentiment) updatePayload.sentiment = parsed.sentiment;
-    if (parsed.probabilityOfConversion)
+    if (parsed.probabilityOfConversion !== undefined && parsed.probabilityOfConversion !== null) {
       updatePayload.probabilityOfConversion = parsed.probabilityOfConversion;
+    }
     if (parsed.nextAction) updatePayload.nextAction = parsed.nextAction;
 
     if (parsed.disableAI) {
@@ -951,9 +969,56 @@ Latest Message: ${incomingText}`;
         targetRoles: ["sales manager"],
         targetUsers,
       });
+      if (organization?._id) {
+        logLeadActivitySafe({
+          tenantModels,
+          organizationId: organization._id,
+          leadId: lead._id,
+          eventType: "ai_handoff",
+          title: "AI Disabled — Human Takeover Requested",
+          summary: parsed.summary || "Customer requested human assistance.",
+          source: "ai_whatsapp",
+          actorName: "AI Agent",
+        }).catch(() => {});
+      }
     }
 
     await LeadModel.findByIdAndUpdate(leadId, updatePayload);
+
+    // Sync AI-extracted custom fields into CrmFieldValue (non-destructive)
+    if (organization?._id && parsed.qualification) {
+      const customFieldUpdates = {};
+      for (const qf of effectiveSettings.qualificationFields || []) {
+        if (!qf?.isCustomField || !qf?.internalName) continue;
+        const val = parsed.qualification[qf.key];
+        if (val !== undefined && val !== null && val !== "") {
+          const strVal = String(val).trim().toLowerCase();
+          if (strVal !== "null" && strVal !== "undefined" && strVal !== "none" && strVal !== "n/a") {
+            customFieldUpdates[qf.internalName] = val;
+          }
+        }
+      }
+      if (Object.keys(customFieldUpdates).length > 0) {
+        syncCustomFieldValuesSafe({
+          tenantModels,
+          organizationId: organization._id,
+          leadId: lead._id,
+          values: customFieldUpdates,
+          source: "ai_whatsapp",
+          userName: "AI Agent",
+        }).catch((err) => console.warn("[AI Service] custom field sync warning:", err.message));
+        logLeadActivitySafe({
+          tenantModels,
+          organizationId: organization._id,
+          leadId: lead._id,
+          eventType: "ai_qualification_updated",
+          title: "AI Updated Qualification Fields",
+          summary: `Extracted: ${Object.keys(customFieldUpdates).join(", ")}`,
+          source: "ai_whatsapp",
+          actorName: "AI Agent",
+        }).catch(() => {});
+      }
+    }
 
     // Helper to sanitize text fields from AI response so "null" is never treated as a valid string
     const cleanText = (val, fallback = "") => {
@@ -1154,13 +1219,43 @@ Latest Message: ${incomingText}`;
         });
       }
 
-      // Sync lead next follow-up and status in CRM
-      await LeadModel.findByIdAndUpdate(leadId, {
+      // Sync lead next follow-up and status in CRM (never overwrite terminal won/lost/dnd statuses)
+      const isTerminalStatus =
+        ["won", "lost", "dnd"].includes(String(lead.statusCategory || "").toLowerCase()) ||
+        ["converted", "dnd"].includes(String(lead.status || "").toLowerCase());
+      const followUpLeadUpdate = {
         nextFollowUp: followUpDate,
         followupTime: prefTime,
         followupType: followUpType,
-        status: "Follow Up",
-      });
+      };
+      if (!isTerminalStatus) {
+        const fuResolved = await resolveLeadStatus(tenantModels, organization, "Follow Up");
+        followUpLeadUpdate.status = fuResolved.status || "Follow Up";
+        followUpLeadUpdate.statusKey = fuResolved.statusKey || "follow_up";
+        followUpLeadUpdate.statusCategory = fuResolved.statusCategory || "followup";
+      }
+      await LeadModel.findByIdAndUpdate(leadId, followUpLeadUpdate);
+      if (organization?._id) {
+        logLeadActivitySafe({
+          tenantModels,
+          organizationId: organization._id,
+          leadId: lead._id,
+          eventType: "followup_scheduled",
+          title: "Follow-up Scheduled by AI",
+          summary: `${followUpType} on ${followUpDate} at ${prefTime} — ${notesVal}`,
+          source: "ai_whatsapp",
+          actorName: "AI Agent",
+        }).catch(() => {});
+        if (!isTerminalStatus && lead.status !== followUpLeadUpdate.status) {
+          dispatchAutomationEvent({
+            eventType: "status_changed",
+            lead: { ...lead.toObject(), ...followUpLeadUpdate },
+            previousLead: lead.toObject(),
+            tenantModels,
+            organization,
+          }).catch(() => {});
+        }
+      }
 
       const targetUsers = await resolveNotificationUserIds(
         lead.assignedTo,

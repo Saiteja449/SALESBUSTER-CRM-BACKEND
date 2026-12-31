@@ -2,6 +2,12 @@ import mongoose from "mongoose";
 import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { BadRequestError, ForbiddenError, ConflictError } from "../utils/AppError.js";
 import { getAssignableSalesReps, getLeadAssigneeError } from "./seatAssignmentService.js";
+import {
+  applyLeadDefaults,
+  syncCustomFieldValuesSafe,
+  logLeadActivitySafe,
+} from "./orgCustomization/leadConfigResolver.js";
+import { dispatchAutomationEvent } from "./orgCustomization/automationEngine.js";
 
 /**
  * Decoupled Lead Service for SalesBuster CRM.
@@ -182,8 +188,51 @@ export const createLeadCoreService = async ({
     leadData.joinedAt = new Date();
   }
 
+  const customFieldsPayload =
+    leadData.custom_fields && typeof leadData.custom_fields === "object"
+      ? { ...leadData.custom_fields }
+      : null;
+  delete leadData.custom_fields;
+
+  // Apply organization defaults (CrmLeadStatus, CrmServiceConfig, CrmPipeline)
+  await applyLeadDefaults({ leadData, tenantModels, organization });
+
   // 4. Persist lead document
   const lead = await Lead.create(leadData);
+
+  const orgId = organization?._id?.toString() || creatorUser?.organizationId?.toString();
+
+  // 4.5 Persist custom fields & log activity + dispatch automation rules
+  if (customFieldsPayload && orgId) {
+    await syncCustomFieldValuesSafe({
+      tenantModels,
+      organizationId: orgId,
+      leadId: lead._id,
+      values: customFieldsPayload,
+      source: lead.source || "manual",
+      userId: creatorUser?._id || creatorUser?.id || null,
+      userName: creatorUser?.name || "System",
+    });
+  }
+  if (orgId) {
+    await logLeadActivitySafe({
+      tenantModels,
+      organizationId: orgId,
+      leadId: lead._id,
+      eventType: "lead_created",
+      title: "Lead Created",
+      summary: `Source: ${lead.source || "Manual Entry"} · Service: ${lead.service || "General Enquiry"} · Status: ${lead.status}`,
+      source: "lead_service",
+      actorId: creatorUser?._id || creatorUser?.id || null,
+      actorName: creatorUser?.name || "System",
+    });
+    dispatchAutomationEvent({
+      eventType: "lead_created",
+      lead,
+      tenantModels,
+      organization: organization || orgId,
+    }).catch((err) => console.warn("[LeadService] Automation dispatch warning:", err.message));
+  }
 
   // 5. In-App Notification
   if (Notification) {
@@ -204,7 +253,6 @@ export const createLeadCoreService = async ({
   }
 
   // 6. Real-time Socket.io dispatch
-  const orgId = organization?._id?.toString() || creatorUser?.organizationId?.toString();
   if (io && orgId) {
     const room = `org_${orgId}`;
     const payload = {

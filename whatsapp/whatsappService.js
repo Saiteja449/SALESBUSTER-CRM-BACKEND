@@ -17,6 +17,8 @@ import { generateAIResponse } from "../ai/aiService.js";
 import { getTenantModels, getMasterModels } from "../services/tenantManager.js";
 import { sendTemplateMessage, sendTextMessage } from "../services/whatsappCloudService.js";
 import { buildAutomationTemplatePayload } from "../services/whatsappAutomationTemplate.js";
+import { logLeadActivitySafe } from "../services/orgCustomization/leadConfigResolver.js";
+import { slugifyKey } from "../services/orgCustomization/orgCustomizationService.js";
 import WAAccount from "../models/WhatsAppAccount.js";
 import { findActiveWhatsAppAccount } from "../utils/whatsappAccountLookup.js";
 import { decryptApiKey } from "../utils/encryption.js";
@@ -766,7 +768,22 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
     const automationSettings = orgDoc?.aiSettings || {};
     if (automationSettings.welcomeMessageEnabled !== true) return null;
 
-    const selectedTemplate = String(automationSettings.welcomeTemplateName || "").trim();
+    // Prefer per-service welcomeTemplateName from CrmServiceConfig if configured
+    let serviceWelcomeTemplate = "";
+    if (lead.service && models?.CrmServiceConfig && organizationId) {
+      try {
+        const svcCfg = await models.CrmServiceConfig.findOne({
+          organizationId,
+          key: slugifyKey(lead.service),
+          isActive: true,
+        }).select("welcomeTemplateName").lean();
+        if (svcCfg?.welcomeTemplateName) {
+          serviceWelcomeTemplate = String(svcCfg.welcomeTemplateName).trim();
+        }
+      } catch {}
+    }
+
+    const selectedTemplate = serviceWelcomeTemplate || String(automationSettings.welcomeTemplateName || "").trim();
     const [templateName, selectedLanguage] = selectedTemplate.split("::");
     if (!templateName) return null;
 
@@ -836,6 +853,19 @@ export const sendWelcomeEnquiryMessage = async (lead, context = {}) => {
       { leadId: lead._id, lastMessage: renderedText, lastMessageTime: timestamp, unreadCount: 0 },
       { upsert: true, returnDocument: "after" },
     );
+
+    if (organizationId) {
+      logLeadActivitySafe({
+        tenantModels: models,
+        organizationId,
+        leadId: lead._id,
+        eventType: "whatsapp_sent",
+        title: `Welcome Template Sent: ${template.name}`,
+        summary: renderedText.slice(0, 200),
+        source: "whatsapp_automation",
+        actorName: "Automated Welcome",
+      }).catch(() => {});
+    }
 
     const io = getIO();
     if (io) {

@@ -55,6 +55,33 @@ export const createOrgConfigTool = ({ organization, tenantModels }) => {
           : "N/A";
         const orgStatus = organization.status || "active";
 
+        // 5. Lead Customization Summary (Statuses, Pipelines, Services, Custom Fields)
+        let customization = {
+          leadStatusesCount: 0,
+          customStatuses: [],
+          pipelinesCount: 0,
+          configuredServicesCount: 0,
+          customFieldsCount: 0,
+        };
+        try {
+          if (tenantModels?.CrmLeadStatus) {
+            const st = await tenantModels.CrmLeadStatus.find({ organizationId: organization._id, isActive: true })
+              .select("key label category")
+              .lean();
+            customization.leadStatusesCount = st.length;
+            customization.customStatuses = st.map((s) => `${s.label} (${s.category})`);
+          }
+          if (tenantModels?.CrmPipeline) {
+            customization.pipelinesCount = await tenantModels.CrmPipeline.countDocuments({ organizationId: organization._id, isActive: true });
+          }
+          if (tenantModels?.CrmServiceConfig) {
+            customization.configuredServicesCount = await tenantModels.CrmServiceConfig.countDocuments({ organizationId: organization._id, isActive: true });
+          }
+          if (tenantModels?.CrmFieldDefinition) {
+            customization.customFieldsCount = await tenantModels.CrmFieldDefinition.countDocuments({ organizationId: organization._id, objectKey: "leads", isCustom: true, isActive: true });
+          }
+        } catch {}
+
         return JSON.stringify({
           organizationName: organization.name,
           workspaceStatus: orgStatus,
@@ -63,6 +90,7 @@ export const createOrgConfigTool = ({ organization, tenantModels }) => {
             seatsAllocated: totalSeats,
             subscriptionExpiresOnIST: expiryDateIST,
           },
+          customization,
           integrations: {
             metaWhatsAppCloudAPI: cloudDetails,
             whatsappConnections: {
