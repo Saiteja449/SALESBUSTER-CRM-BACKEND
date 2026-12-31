@@ -733,7 +733,18 @@ export const getDashboardSummary = async (req, res) => {
                   _id: null,
                   total: { $sum: 1 },
                   converted: {
-                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: ["$statusCategory", "won"] },
+                            { $eq: ["$status", "Converted"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
                   },
                   unassigned: {
                     $sum: {
@@ -756,7 +767,10 @@ export const getDashboardSummary = async (req, res) => {
                       $cond: [
                         {
                           $not: {
-                            $in: ["$status", ["Converted", "Lost", "Not Interested"]],
+                            $or: [
+                              { $in: ["$statusCategory", ["won", "lost"]] },
+                              { $in: ["$status", ["Converted", "Lost", "Not Interested"]] },
+                            ],
                           },
                         },
                         1,
@@ -781,7 +795,18 @@ export const getDashboardSummary = async (req, res) => {
                   _id: { $ifNull: ["$service", "General Enquiry"] },
                   count: { $sum: 1 },
                   won: {
-                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: ["$statusCategory", "won"] },
+                            { $eq: ["$status", "Converted"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
                   },
                 },
               },
@@ -800,7 +825,18 @@ export const getDashboardSummary = async (req, res) => {
                   _id: "$assignedTo",
                   assigned: { $sum: 1 },
                   won: {
-                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: ["$statusCategory", "won"] },
+                            { $eq: ["$status", "Converted"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
                   },
                 },
               },
@@ -865,7 +901,18 @@ export const getDashboardSummary = async (req, res) => {
                   _id: null,
                   total: { $sum: 1 },
                   converted: {
-                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: ["$statusCategory", "won"] },
+                            { $eq: ["$status", "Converted"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
                   },
                   newInquiries: {
                     $sum: { $cond: [{ $eq: ["$status", "New"] }, 1, 0] },
@@ -895,7 +942,18 @@ export const getDashboardSummary = async (req, res) => {
                   _id: "$assignedTo",
                   assigned: { $sum: 1 },
                   won: {
-                    $sum: { $cond: [{ $eq: ["$status", "Converted"] }, 1, 0] },
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: ["$statusCategory", "won"] },
+                            { $eq: ["$status", "Converted"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
                   },
                 },
               },
