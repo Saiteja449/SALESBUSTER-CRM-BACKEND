@@ -413,6 +413,7 @@ leadSchema.index({ service: 1 });
 leadSchema.index({ source: 1 });
 leadSchema.index({ phoneNormalized: 1, source: 1 });
 leadSchema.index({ assignedTo: 1, status: 1 });
+leadSchema.index({ assignedTo: 1, nextFollowUp: 1 });
 leadSchema.index({ status: 1, createdAt: -1 });
 leadSchema.index({ "recordings.uploadedAt": 1 });
 leadSchema.index({ "callHistory.recordingUrl": 1 }, { sparse: true });

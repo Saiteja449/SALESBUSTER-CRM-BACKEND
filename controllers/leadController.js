@@ -350,6 +350,7 @@ export const getPaginatedLeads = async (req, res) => {
       statusCategory = "",
       pipelineId = "",
       stageKey = "",
+      followUpQueue = "",
       leadTypeTab = "New",
       clientDate = "",
     } = req.query;
@@ -514,9 +515,19 @@ export const getPaginatedLeads = async (req, res) => {
       }
     };
 
-    // When filtering directly by custom org statusKey/statusCategory (or "All"),
-    // skip the legacy predefined tab filter so customized statuses fetch accurately.
-    if (!statusKey && !statusCategory && leadTypeTab !== "All") {
+    // When filtering directly by custom org statusKey/statusCategory, followUpQueue, or "All",
+    // skip the legacy predefined tab filter so customized statuses and queues fetch accurately.
+    const cleanQueue = String(followUpQueue || "").toLowerCase().trim();
+    if (cleanQueue === "overdue") {
+      query.statusCategory = { $nin: ["won", "lost", "dnd"] };
+      query.nextFollowUp = { $exists: true, $nin: [null, ""], $lt: todayStr };
+    } else if (cleanQueue === "today") {
+      query.statusCategory = { $nin: ["won", "lost", "dnd"] };
+      query.nextFollowUp = todayStr;
+    } else if (cleanQueue === "upcoming") {
+      query.statusCategory = { $nin: ["won", "lost", "dnd"] };
+      query.nextFollowUp = { $gt: todayStr };
+    } else if (!statusKey && !statusCategory && leadTypeTab !== "All") {
       applyTabFilter(query, leadTypeTab);
     }
 
@@ -563,7 +574,12 @@ export const getPaginatedLeads = async (req, res) => {
         $facet: {
           page: [
             { $match: query },
-            { $sort: { createdAt: -1, _id: -1 } },
+            {
+              $sort:
+                cleanQueue === "overdue" || cleanQueue === "today"
+                  ? { dealValue: -1, nextFollowUp: 1, _id: -1 }
+                  : { createdAt: -1, _id: -1 },
+            },
             { $skip: pageNum * limitNum },
             { $limit: limitNum },
           ],
@@ -711,6 +727,33 @@ export const getPaginatedLeads = async (req, res) => {
               },
             },
           ],
+          queueOverdue: [
+            {
+              $match: {
+                statusCategory: { $nin: ["won", "lost", "dnd"] },
+                nextFollowUp: { $exists: true, $nin: [null, ""], $lt: todayStr },
+              },
+            },
+            { $count: "count" },
+          ],
+          queueToday: [
+            {
+              $match: {
+                statusCategory: { $nin: ["won", "lost", "dnd"] },
+                nextFollowUp: todayStr,
+              },
+            },
+            { $count: "count" },
+          ],
+          queueUpcoming: [
+            {
+              $match: {
+                statusCategory: { $nin: ["won", "lost", "dnd"] },
+                nextFollowUp: { $gt: todayStr },
+              },
+            },
+            { $count: "count" },
+          ],
         },
       },
     ]);
@@ -772,6 +815,11 @@ export const getPaginatedLeads = async (req, res) => {
       currentPage: pageNum,
       tabCounts: counts,
       statusKeyCounts,
+      queueCounts: {
+        overdue: leadResults.queueOverdue?.[0]?.count || 0,
+        today: leadResults.queueToday?.[0]?.count || 0,
+        upcoming: leadResults.queueUpcoming?.[0]?.count || 0,
+      },
       configuredStatuses,
     });
   } catch (error) {
