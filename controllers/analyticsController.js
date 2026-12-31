@@ -1075,6 +1075,205 @@ export const getDashboardSummary = async (req, res) => {
       { totalCalls: 0, connected: 0, missed: 0, talkTime: 0 }
     );
 
+    // Optional org customization models for Collections / Payment-driven insights
+    const ActivityModel = req.tenantModels?.CrmLeadActivity || null;
+    const FieldDefModel = req.tenantModels?.CrmFieldDefinition || null;
+    const FieldValModel = req.tenantModels?.CrmFieldValue || null;
+    const orgId = req.organization?._id || req.user?.organizationId || null;
+
+    let isCollectionsOrg = false;
+    let collectionsSummary = null;
+    let repCollectionsMap = new Map();
+    let paymentCountByRep = new Map();
+
+    if (ActivityModel && orgId) {
+      const [allPaymentActivities, collectionsFieldDef] = await Promise.all([
+        ActivityModel.find({
+          organizationId: orgId,
+          eventType: "payment_collected",
+        })
+          .select("leadId actorId actorName metadata occurredAt")
+          .lean()
+          .catch(() => []),
+        FieldDefModel
+          ? FieldDefModel.findOne({
+              organizationId: orgId,
+              key: { $in: ["final_outstanding", "total_collected", "oldest_bill_date"] },
+              status: { $ne: "archived" },
+            })
+              .select("_id")
+              .lean()
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      isCollectionsOrg =
+        (Array.isArray(allPaymentActivities) && allPaymentActivities.length > 0) ||
+        Boolean(collectionsFieldDef);
+
+      if (isCollectionsOrg && LeadModel && typeof LeadModel.find === "function") {
+        const allOrgLeads = await LeadModel.find(leadFilter)
+          .select("_id assignedTo dealValue status statusCategory")
+          .lean()
+          .catch(() => []);
+
+        const leadById = new Map();
+        const leadIds = [];
+        for (const l of allOrgLeads) {
+          const lid = String(l._id);
+          leadById.set(lid, l);
+          leadIds.push(l._id);
+        }
+
+        // Load live final_outstanding custom field values if present
+        const outstandingByLead = new Map();
+        if (FieldValModel && leadIds.length > 0) {
+          const cfDocs = await FieldValModel.find({
+            organizationId: orgId,
+            recordId: { $in: leadIds },
+            fieldKey: "final_outstanding",
+          })
+            .select("recordId value")
+            .lean()
+            .catch(() => []);
+          for (const d of cfDocs) {
+            const num = Number(d.value);
+            if (Number.isFinite(num)) {
+              outstandingByLead.set(String(d.recordId), num);
+            }
+          }
+        }
+
+        const normalizeKey = (v) => String(v || "").trim().toLowerCase();
+        const ensureRepBucket = (key) => {
+          const k = normalizeKey(key);
+          if (!k) return null;
+          if (!repCollectionsMap.has(k)) {
+            repCollectionsMap.set(k, {
+              collectedPeriod: 0,
+              collectedAllTime: 0,
+              paymentsCountPeriod: 0,
+              outstanding: 0,
+            });
+          }
+          return repCollectionsMap.get(k);
+        };
+
+        let totalOutstanding = 0;
+        for (const l of allOrgLeads) {
+          const isWon =
+            l.statusCategory === "won" || String(l.status || "").toLowerCase() === "converted";
+          const isLost =
+            l.statusCategory === "lost" ||
+            ["lost", "not interested"].includes(String(l.status || "").toLowerCase());
+          const bal = Math.max(
+            0,
+            Number(
+              outstandingByLead.has(String(l._id))
+                ? outstandingByLead.get(String(l._id))
+                : l.dealValue ?? 0
+            ) || 0
+          );
+          if (!isWon && !isLost) {
+            totalOutstanding += bal;
+            const b = ensureRepBucket(l.assignedTo);
+            if (b) b.outstanding += bal;
+          }
+        }
+
+        let totalCollectedPeriod = 0;
+        let totalCollectedAllTime = 0;
+        let paymentsCountPeriod = 0;
+
+        for (const act of allPaymentActivities) {
+          const amt = Math.max(0, Number(act?.metadata?.amount) || 0);
+          if (amt <= 0) continue;
+          const actDateObj = act?.metadata?.collectedAt
+            ? new Date(act.metadata.collectedAt)
+            : act?.occurredAt
+            ? new Date(act.occurredAt)
+            : null;
+          const inPeriod =
+            !startDateObj ||
+            (actDateObj &&
+              actDateObj >= startDateObj &&
+              (!endDateObj || actDateObj <= endDateObj));
+
+          const leadDoc = act.leadId ? leadById.get(String(act.leadId)) : null;
+          // If scoped to a salesperson and lead isn't in their scope, skip
+          if (isSalesPerson && !leadDoc) continue;
+
+          totalCollectedAllTime += amt;
+          if (inPeriod) {
+            totalCollectedPeriod += amt;
+            paymentsCountPeriod += 1;
+          }
+
+          const ownerKey =
+            (leadDoc && leadDoc.assignedTo && leadDoc.assignedTo !== "Unassigned"
+              ? leadDoc.assignedTo
+              : act.actorId || act.actorName) || "";
+          const b = ensureRepBucket(ownerKey);
+          if (b) {
+            b.collectedAllTime += amt;
+            if (inPeriod) {
+              b.collectedPeriod += amt;
+              b.paymentsCountPeriod += 1;
+            }
+          }
+        }
+
+        const totalBook = totalCollectedPeriod + totalOutstanding;
+        const collectionRate =
+          totalBook > 0 ? Math.round((totalCollectedPeriod / totalBook) * 100) : 0;
+
+        collectionsSummary = {
+          totalCollected: Math.round(totalCollectedPeriod * 100) / 100,
+          totalCollectedAllTime: Math.round(totalCollectedAllTime * 100) / 100,
+          paymentsCount: paymentsCountPeriod,
+          totalOutstanding: Math.round(totalOutstanding * 100) / 100,
+          completedAccounts: totalWonCount,
+          collectionRate,
+        };
+      }
+    }
+
+    const insightsConfig = {
+      mode: isCollectionsOrg ? "collections" : "sales",
+      ratingWeights: isCollectionsOrg
+        ? { payments: 60, completed: 40 }
+        : { conversion: 70, calls: 30 },
+      labels: isCollectionsOrg
+        ? {
+            pageTitle: "Collections Insights",
+            wonColumn: "Completed",
+            wonKpi: "Completed Accounts",
+            winRateKpi: "Completion Rate",
+            collectedKpi: "Payments Collected",
+            outstandingKpi: "Outstanding Due",
+            ratingColumn: "Review",
+            ratingBasis: "Based on payments collected (60%) & completed accounts (40%)",
+          }
+        : {
+            pageTitle: "Performance & Reports",
+            wonColumn: "Deals Won",
+            wonKpi: "Deals Won",
+            winRateKpi: "Win Rate",
+            collectedKpi: "Revenue",
+            outstandingKpi: "Open Pipeline",
+            ratingColumn: "Rating",
+            ratingBasis: "Based on conversion rate (70%) & call activity (30%)",
+          },
+    };
+
+    const getReviewLabel = (scoreOutOf5) => {
+      if (scoreOutOf5 >= 4.0) return "Top Performer";
+      if (scoreOutOf5 >= 3.0) return "Strong";
+      if (scoreOutOf5 >= 2.0) return "On Track";
+      if (scoreOutOf5 >= 1.0) return "Needs Push";
+      return "Low Activity";
+    };
+
     // Build Performers Leaderboard (Manager/Admin only — never returned to sales reps)
     let performersList = [];
     if (!isSalesPerson) {
@@ -1135,6 +1334,65 @@ export const getDashboardSummary = async (req, res) => {
           const convPct = repAssigned > 0 ? Math.round((repWon / repAssigned) * 100) : 0;
           const callsCount = matchingAnalytics.reduce((sum, a) => sum + (a.totalCalls || 0), 0);
 
+          // Collections attribution (match by user id or name)
+          const byIdBucket = repCollectionsMap.get(uId.toLowerCase()) || null;
+          const byNameBucket = uName ? repCollectionsMap.get(uName) || null : null;
+          const collectedAmount = Math.round(
+            ((byIdBucket?.collectedPeriod || 0) +
+              (byNameBucket && byNameBucket !== byIdBucket ? byNameBucket.collectedPeriod || 0 : 0)) *
+              100
+          ) / 100;
+          const totalCollectedAllTime = Math.round(
+            ((byIdBucket?.collectedAllTime || 0) +
+              (byNameBucket && byNameBucket !== byIdBucket
+                ? byNameBucket.collectedAllTime || 0
+                : 0)) *
+              100
+          ) / 100;
+          const outstandingAmount = Math.round(
+            ((byIdBucket?.outstanding || 0) +
+              (byNameBucket && byNameBucket !== byIdBucket ? byNameBucket.outstanding || 0 : 0)) *
+              100
+          ) / 100;
+          const paymentsCount =
+            (byIdBucket?.paymentsCountPeriod || 0) +
+            (byNameBucket && byNameBucket !== byIdBucket
+              ? byNameBucket.paymentsCountPeriod || 0
+              : 0);
+
+          let activityScore;
+          let reviewBreakdown;
+          if (isCollectionsOrg) {
+            const repBook = collectedAmount + outstandingAmount;
+            const collectionPct =
+              repBook > 0
+                ? Math.min(100, Math.round((collectedAmount / repBook) * 100))
+                : repWon > 0
+                ? 100
+                : 0;
+            const weighted = Math.min(100, Math.round(collectionPct * 0.6 + convPct * 0.4));
+            activityScore = Number((weighted / 20).toFixed(1));
+            reviewBreakdown = {
+              collectionPct,
+              completionPct: convPct,
+              basis: "60% Payments Collected + 40% Completed Accounts",
+            };
+          } else {
+            activityScore = Number(
+              (
+                Math.min(
+                  100,
+                  Math.round(convPct * 0.7 + Math.min(callsPeriod * 2, 30))
+                ) / 20
+              ).toFixed(1)
+            );
+            reviewBreakdown = {
+              conversionPct: convPct,
+              callsScore: Math.min(callsPeriod * 2, 30),
+              basis: "70% Conversion Rate + 30% Call Activity",
+            };
+          }
+
           return {
             id: uId,
             name: user.name,
@@ -1147,17 +1405,20 @@ export const getDashboardSummary = async (req, res) => {
             callsMadePeriod: callsPeriod,
             completedFollowups,
             conversionRate: convPct,
-            activityScore: Number(
-              (
-                Math.min(
-                  100,
-                  Math.round(convPct * 0.7 + Math.min(callsPeriod * 2, 30))
-                ) / 20
-              ).toFixed(1)
-            ),
+            collectedAmount,
+            totalCollectedAllTime,
+            outstandingAmount,
+            paymentsCount,
+            activityScore,
+            reviewLabel: getReviewLabel(activityScore),
+            reviewBreakdown,
           };
         })
-        .sort((a, b) => b.won - a.won);
+        .sort((a, b) =>
+          isCollectionsOrg
+            ? b.collectedAmount - a.collectedAmount || b.won - a.won
+            : b.won - a.won
+        );
     }
 
     res.status(200).json({
@@ -1190,6 +1451,8 @@ export const getDashboardSummary = async (req, res) => {
         unassignedLeadsList,
         recentActivities,
         callsSummary,
+        insightsConfig,
+        collectionsSummary,
         performersList,
         todayAnalytics: isSalesPerson
           ? []
