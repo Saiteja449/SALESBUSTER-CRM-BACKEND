@@ -20,18 +20,13 @@ export const createLeadSchema = z.object({
     service: z.string().trim().optional().default("General Enquiry"),
     services: z.array(z.string()).optional().default([]),
     source: z.string().trim().optional().default("Manual Entry"),
-    status: z
-      .enum([
-        "New",
-        "Missed Call",
-        "Follow Up",
-        "Not Interested",
-        "Not Attended",
-        "Price Issue",
-        "Converted",
-      ])
-      .optional()
-      .default("New"),
+    status: z.string().trim().optional().default("New"),
+    statusKey: z.string().trim().optional(),
+    statusCategory: z.string().trim().optional(),
+    pipelineId: z.string().trim().optional(),
+    stageKey: z.string().trim().optional(),
+    dealValue: z.union([z.number(), z.string()]).optional(),
+    custom_fields: z.record(z.any()).optional(),
     assignedTo: z.string().trim().optional(),
     leadType: z.string().trim().optional().default("Client"),
     nextFollowUp: z.string().trim().optional(),
@@ -39,7 +34,7 @@ export const createLeadSchema = z.object({
     notes: z.string().trim().optional(),
     city: z.string().trim().optional(),
     preferredContactMethod: z.string().trim().optional(),
-  }),
+  }).passthrough(),
 });
 
 export const updateLeadSchema = z.object({
@@ -60,17 +55,13 @@ export const updateLeadSchema = z.object({
       service: z.string().trim().optional(),
       services: z.array(z.string()).optional(),
       source: z.string().trim().optional(),
-      status: z
-        .enum([
-          "New",
-          "Missed Call",
-          "Follow Up",
-          "Not Interested",
-          "Not Attended",
-          "Price Issue",
-          "Converted",
-        ])
-        .optional(),
+      status: z.string().trim().optional(),
+      statusKey: z.string().trim().optional(),
+      statusCategory: z.string().trim().optional(),
+      pipelineId: z.string().trim().optional(),
+      stageKey: z.string().trim().optional(),
+      dealValue: z.union([z.number(), z.string()]).optional(),
+      custom_fields: z.record(z.any()).optional(),
       assignedTo: z.string().trim().optional(),
       leadType: z.string().trim().optional(),
       nextFollowUp: z.string().trim().optional(),
