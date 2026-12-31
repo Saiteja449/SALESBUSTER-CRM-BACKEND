@@ -514,7 +514,11 @@ export const getPaginatedLeads = async (req, res) => {
       }
     };
 
-    applyTabFilter(query, leadTypeTab);
+    // When filtering directly by custom org statusKey/statusCategory (or "All"),
+    // skip the legacy predefined tab filter so customized statuses fetch accurately.
+    if (!statusKey && !statusCategory && leadTypeTab !== "All") {
+      applyTabFilter(query, leadTypeTab);
+    }
 
     const baseCountQuery = {};
     if (assigneeMatchConditions) {
@@ -699,6 +703,14 @@ export const getPaginatedLeads = async (req, res) => {
             },
             { $count: "count" },
           ],
+          byStatusKey: [
+            {
+              $group: {
+                _id: "$statusKey",
+                count: { $sum: 1 },
+              },
+            },
+          ],
         },
       },
     ]);
@@ -728,6 +740,13 @@ export const getPaginatedLeads = async (req, res) => {
 
     const configuredStatuses = await getOrgLeadStatuses(req.tenantModels, req.organization);
 
+    const statusKeyCounts = {};
+    for (const row of leadResults.byStatusKey || []) {
+      if (row?._id) {
+        statusKeyCounts[String(row._id).toLowerCase()] = row.count || 0;
+      }
+    }
+
     const counts = {
       OldLeads: leadResults.OldLeads?.[0]?.count || 0,
       New: leadResults.New?.[0]?.count || 0,
@@ -752,6 +771,7 @@ export const getPaginatedLeads = async (req, res) => {
       totalPages: Math.ceil(totalCount / limitNum),
       currentPage: pageNum,
       tabCounts: counts,
+      statusKeyCounts,
       configuredStatuses,
     });
   } catch (error) {
