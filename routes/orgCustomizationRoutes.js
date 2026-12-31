@@ -22,6 +22,9 @@ import {
   getDashboardLayout,
   updateDashboardLayout,
   getSalesInsights,
+  listLeadPayments,
+  recordLeadPaymentHandler,
+  addLeadRemarkHandler,
 } from "../controllers/orgCustomizationController.js";
 
 const router = express.Router();
@@ -48,6 +51,9 @@ router.post("/services", upsertService);
 // Wave B: End-to-End Lead Timeline & Automation Rules
 router.get("/leads/:leadId/timeline", getLeadTimeline);
 router.post("/leads/:leadId/timeline", addLeadTimelineEvent);
+router.get("/leads/:leadId/payments", listLeadPayments);
+router.post("/leads/:leadId/payments", recordLeadPaymentHandler);
+router.post("/leads/:leadId/remarks", addLeadRemarkHandler);
 router.get("/automations", listAutomations);
 router.post("/automations", createAutomation);
 router.put("/automations/:id", updateAutomation);

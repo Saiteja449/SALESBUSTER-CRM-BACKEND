@@ -6,6 +6,8 @@ import {
   mergeLeadTimelineEvents,
   computeSalesInsights,
 } from "../services/orgCustomization/orgCustomizationService.js";
+import { recordLeadPayment } from "../services/orgCustomization/paymentCollectionService.js";
+import { getCustomFieldValuesMap } from "../services/customFields/customFieldValueService.js";
 
 function canManage(user = {}) {
   return (
@@ -483,5 +485,147 @@ export const getSalesInsights = async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// --- Collections Payment Ledger & Daily/Monthly Remarks ---
+export const listLeadPayments = async (req, res) => {
+  try {
+    const { tenantModels, organizationId } = ctx(req);
+    const { leadId } = req.params;
+    const [lead, activityRows, cfMap] = await Promise.all([
+      tenantModels.Lead.findById(leadId).select("name phone dealValue status").lean(),
+      tenantModels.CrmLeadActivity
+        ? tenantModels.CrmLeadActivity.find({
+            organizationId,
+            leadId,
+            eventType: "payment_collected",
+          })
+            .sort({ occurredAt: -1, createdAt: -1 })
+            .lean()
+        : [],
+      tenantModels.CrmFieldValue
+        ? getCustomFieldValuesMap(tenantModels, organizationId, "leads", [leadId])
+        : new Map(),
+    ]);
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const payments = (activityRows || []).map((a) => ({
+      id: String(a._id),
+      amount: Number(a.metadata?.amount || 0),
+      type: a.metadata?.type || "payment",
+      mode: a.metadata?.mode || "upi",
+      reference: a.metadata?.reference || "",
+      collectedAt: a.metadata?.collectedAt || a.occurredAt || a.createdAt,
+      targetBucket: a.metadata?.targetBucket || "fifo",
+      bucketDeductions: a.metadata?.bucketDeductions || [],
+      previousBalance: Number(a.metadata?.previousBalance || 0),
+      newBalance: Number(a.metadata?.newBalance || 0),
+      remarks: a.metadata?.remarks || a.summary || "",
+      recordedByName: a.actorName || "User",
+    }));
+
+    const cf = cfMap.get(String(leadId)) || {};
+    const remainingBalance = Number(cf.final_outstanding ?? lead.dealValue ?? 0);
+    const totalCollected = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const totalTarget = Math.max(remainingBalance + totalCollected, Number(cf.final_outstanding ?? lead.dealValue ?? 0));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        payments,
+        summary: {
+          totalTarget,
+          totalCollected,
+          remainingBalance,
+          status: lead.status,
+          buckets: {
+            ageing_0_30: Number(cf.ageing_0_30 || 0),
+            ageing_30_60: Number(cf.ageing_30_60 || 0),
+            ageing_60_90: Number(cf.ageing_60_90 || 0),
+            ageing_90_120: Number(cf.ageing_90_120 || 0),
+            ageing_120_150: Number(cf.ageing_120_150 || 0),
+            ageing_150_180: Number(cf.ageing_150_180 || 0),
+            ageing_over_180: Number(cf.ageing_over_180 || 0),
+            on_account: Number(cf.on_account || 0),
+          },
+        },
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const recordLeadPaymentHandler = async (req, res) => {
+  try {
+    const { tenantModels, organization, organizationId, user } = ctx(req);
+    const { leadId } = req.params;
+    const result = await recordLeadPayment({
+      tenantModels,
+      organization: organization || organizationId,
+      leadId,
+      payload: req.body || {},
+      user,
+    });
+    return res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    return res.status(Number(err?.statusCode) || 400).json({
+      success: false,
+      message: err.message,
+    });
+  }
+};
+
+export const addLeadRemarkHandler = async (req, res) => {
+  try {
+    const { tenantModels, organizationId, user } = ctx(req);
+    const { leadId } = req.params;
+    const text = String(req.body?.text || req.body?.summary || "").trim();
+    if (!text) return res.status(400).json({ success: false, message: "Remark text is required." });
+
+    const period = req.body?.period === "monthly" ? "monthly" : "daily";
+    const remarkDate = req.body?.date || new Date().toISOString().slice(0, 10);
+    const eventType = period === "monthly" ? "monthly_remark" : "daily_remark";
+    const title = period === "monthly" ? `Monthly Remark (${remarkDate})` : `Daily Remark (${remarkDate})`;
+
+    const doc = await tenantModels.CrmLeadActivity.create({
+      organizationId,
+      leadId,
+      eventType,
+      title,
+      summary: text,
+      source: "manual",
+      actorId: user?._id || user?.id || null,
+      actorName: user?.name || "User",
+      occurredAt: new Date(),
+      metadata: { period, remarkDate },
+    });
+
+    if (req.body?.nextFollowUpDate && tenantModels.Followup) {
+      const lead = await tenantModels.Lead.findById(leadId).select("name phone").lean();
+      await tenantModels.Followup.create({
+        leadId,
+        leadName: lead?.name || lead?.phone || "Lead",
+        type: req.body?.followUpType || "Call",
+        date: String(req.body.nextFollowUpDate).trim(),
+        time: req.body?.nextFollowUpTime || "11:00 AM",
+        priority: req.body?.priority || "Medium",
+        notes: text,
+        author: user?.name || "User",
+        done: false,
+      }).catch(() => {});
+      await tenantModels.Lead.findByIdAndUpdate(leadId, {
+        $set: { nextFollowUp: String(req.body.nextFollowUpDate).trim(), lastActivity: new Date() },
+      }).catch(() => {});
+    } else {
+      await tenantModels.Lead.findByIdAndUpdate(leadId, {
+        $set: { lastActivity: new Date() },
+      }).catch(() => {});
+    }
+
+    return res.status(201).json({ success: true, data: doc });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message });
   }
 };

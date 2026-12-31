@@ -192,13 +192,17 @@ export const computeRootCauseAnalytics = async ({
   for (const lead of leads) {
     const leadId = String(lead._id || lead.id || "");
     const status = normalizeStatus(lead.status) || "New";
-    const isConverted = status.toLowerCase() === "converted";
-    const isLoss = LOSS_STATUSES.some(
-      (s) => s.toLowerCase() === status.toLowerCase(),
-    );
-    const isActive = ACTIVE_PIPELINE_STATUSES.some(
-      (s) => s.toLowerCase() === status.toLowerCase(),
-    );
+    const statusCategory = String(lead.statusCategory || "").toLowerCase();
+    const isConverted =
+      statusCategory === "won" || status.toLowerCase() === "converted";
+    const isLoss =
+      statusCategory === "lost" ||
+      LOSS_STATUSES.some((s) => s.toLowerCase() === status.toLowerCase());
+    const isActive =
+      ["new", "active", "followup"].includes(statusCategory) ||
+      ACTIVE_PIPELINE_STATUSES.some(
+        (s) => s.toLowerCase() === status.toLowerCase(),
+      );
     const dealValue = Number(lead.dealValue) || 0;
     if (dealValue > 0) hasDealValueData = true;
 
