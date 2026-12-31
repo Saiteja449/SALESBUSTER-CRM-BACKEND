@@ -528,7 +528,7 @@ export const listLeadPayments = async (req, res) => {
     const cf = cfMap.get(String(leadId)) || {};
     const remainingBalance = Number(cf.final_outstanding ?? lead.dealValue ?? 0);
     const totalCollected = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalTarget = Math.max(remainingBalance + totalCollected, Number(cf.final_outstanding ?? lead.dealValue ?? 0));
+    const totalTarget = Math.max(remainingBalance + totalCollected, remainingBalance);
 
     return res.status(200).json({
       success: true,
@@ -539,16 +539,6 @@ export const listLeadPayments = async (req, res) => {
           totalCollected,
           remainingBalance,
           status: lead.status,
-          buckets: {
-            ageing_0_30: Number(cf.ageing_0_30 || 0),
-            ageing_30_60: Number(cf.ageing_30_60 || 0),
-            ageing_60_90: Number(cf.ageing_60_90 || 0),
-            ageing_90_120: Number(cf.ageing_90_120 || 0),
-            ageing_120_150: Number(cf.ageing_120_150 || 0),
-            ageing_150_180: Number(cf.ageing_150_180 || 0),
-            ageing_over_180: Number(cf.ageing_over_180 || 0),
-            on_account: Number(cf.on_account || 0),
-          },
         },
       },
     });

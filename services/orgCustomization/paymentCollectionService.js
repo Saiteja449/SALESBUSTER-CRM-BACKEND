@@ -120,25 +120,15 @@ export async function recordLeadPayment({
   const previousBalance = round2(
     currentFields.final_outstanding ?? lead.dealValue ?? 0
   );
-  const hasBuckets = AGEING_BUCKETS_FIFO.some((b) => Number(currentFields[b] || 0) > 0);
-
-  const targetBucket = String(payload.targetBucket || "fifo").trim();
-  let result;
-  let newBalance;
-
-  if (hasBuckets) {
-    result = computeFifoBucketDeductions(currentFields, amount, targetBucket);
-    newBalance = result.computedBalance;
-  } else {
-    newBalance = Math.max(0, round2(previousBalance - amount));
-    result = {
-      updatedBuckets: {},
-      onAccount: Math.max(0, round2(currentFields.on_account || 0)),
-      deductions: [{ bucket: "balance", amount: Math.min(amount, previousBalance || amount) }],
-      excessToOnAccount: 0,
-      computedBalance: newBalance,
-    };
-  }
+  // Always deduct directly from the lead's live balance (never from archived ageing buckets)
+  const newBalance = Math.max(0, round2(previousBalance - amount));
+  const result = {
+    updatedBuckets: {},
+    onAccount: Math.max(0, round2(currentFields.on_account || 0)),
+    deductions: [{ bucket: "balance", amount: Math.min(amount, previousBalance || amount) }],
+    excessToOnAccount: 0,
+    computedBalance: newBalance,
+  };
 
   const prevCollected = round2(currentFields.total_collected || 0);
   const totalCollected = round2(prevCollected + amount);
@@ -147,15 +137,9 @@ export async function recordLeadPayment({
 
   // Update custom fields (existing CrmFieldValue)
   const cfUpdates = {
-    ...result.updatedBuckets,
     final_outstanding: newBalance,
-    last_payment_amount: amount,
-    last_payment_date: collectedDateStr,
     total_collected: totalCollected,
   };
-  if (hasBuckets || targetBucket === "on_account") {
-    cfUpdates.on_account = result.onAccount;
-  }
   await syncCustomFieldValuesSafe({
     tenantModels,
     organizationId: orgId,
@@ -188,8 +172,7 @@ export async function recordLeadPayment({
   // Log immutable payment entry directly in existing CrmLeadActivity (zero new models)
   const modeLabel = String(payload.mode || "upi").replace(/_/g, " ").toUpperCase();
   const refText = payload.reference ? ` · Ref ${payload.reference}` : "";
-  const activity = await logLeadActivitySafe({
-    tenantModels,
+  const activity = await tenantModels.CrmLeadActivity.create({
     organizationId: orgId,
     leadId: lead._id,
     eventType: "payment_collected",
@@ -204,12 +187,13 @@ export async function recordLeadPayment({
       mode: payload.mode || "upi",
       reference: String(payload.reference || "").trim(),
       collectedAt: collectedAt.toISOString(),
-      targetBucket,
+      targetBucket: "balance",
       bucketDeductions: result.deductions,
       previousBalance,
       newBalance,
       remarks: String(payload.remarks || "").trim(),
     },
+    occurredAt: new Date(),
   });
 
   const entry = {
@@ -219,7 +203,7 @@ export async function recordLeadPayment({
     mode: payload.mode || "upi",
     reference: String(payload.reference || "").trim(),
     collectedAt,
-    targetBucket,
+    targetBucket: "balance",
     bucketDeductions: result.deductions,
     previousBalance,
     newBalance,
