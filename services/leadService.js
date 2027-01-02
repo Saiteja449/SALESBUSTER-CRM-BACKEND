@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { toInternationalPhone } from "../utils/phoneUtils.js";
 import { BadRequestError, ForbiddenError, ConflictError } from "../utils/AppError.js";
 import { getAssignableSalesReps, getLeadAssigneeError } from "./seatAssignmentService.js";
+import { resolveOrgConfig } from "../utils/orgConfig.js";
 
 /**
  * Decoupled Lead Service for SalesBuster CRM.
@@ -67,6 +68,7 @@ export const resolveLeadAssignment = async ({
   requestedAssignedTo,
   creatorUser,
   organization = null,
+  leadData = {},
 }) => {
   // 1. If creator is a sales person, assign to self
   if (creatorUser?.role === "sales person" || creatorUser?.role === "Sales Representative") {
@@ -98,7 +100,48 @@ export const resolveLeadAssignment = async ({
     };
   }
 
-  // 3. Round-robin assignment among sales persons
+  // 3. Evaluate org-configured conditional routing rules (service / source / city)
+  const assignmentConfig = resolveOrgConfig(organization).crm.assignment;
+  if (Array.isArray(assignmentConfig.rules) && assignmentConfig.rules.length > 0) {
+    for (const rule of assignmentConfig.rules) {
+      if (!rule?.enabled || !rule.value || !rule.assignToUserId) continue;
+      const fieldVal = String(leadData?.[rule.field] || "").trim().toLowerCase();
+      const targetVal = String(rule.value).trim().toLowerCase();
+      if (!fieldVal || !targetVal) continue;
+      const matched =
+        rule.operator === "contains" ? fieldVal.includes(targetVal) : fieldVal === targetVal;
+      if (!matched) continue;
+
+      try {
+        const assignmentError = await getLeadAssigneeError(
+          UserModel,
+          organization,
+          rule.assignToUserId
+        );
+        if (assignmentError) continue;
+        const rep = mongoose.Types.ObjectId.isValid(rule.assignToUserId)
+          ? await UserModel.findById(rule.assignToUserId).select("name").lean()
+          : null;
+        if (rep) {
+          return {
+            assignedTo: rep._id.toString(),
+            assignedRepName: rep.name || "Sales Representative",
+            assignedUser: rep,
+          };
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 4. If org strategy is "unassigned", leave unmatched leads in the queue
+  if (assignmentConfig.strategy === "unassigned") {
+    return {
+      assignedTo: "Unassigned",
+      assignedRepName: "Unassigned",
+    };
+  }
+
+  // 5. Round-robin assignment among sales persons
   const reps = await getAssignableSalesReps(UserModel, organization);
 
   if (!reps || reps.length === 0) {
@@ -175,6 +218,7 @@ export const createLeadCoreService = async ({
     requestedAssignedTo: leadData.assignedTo,
     creatorUser,
     organization,
+    leadData,
   });
 
   leadData.assignedTo = assignedTo;

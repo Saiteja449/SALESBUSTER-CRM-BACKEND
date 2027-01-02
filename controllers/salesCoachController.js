@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { resolveOrgConfig } from "../utils/orgConfig.js";
 import { getIO } from "../socket/socket.js";
 import {
   getCoachMeta,
@@ -334,8 +335,13 @@ export const createAssignments = async (req, res) => {
       objectionFocus = [],
       materialIds = [],
       dueDate = null,
-      minimumPassingScore = DEFAULT_PASSING_SCORE,
+      minimumPassingScore,
     } = req.body || {};
+    const orgPassingScore = resolveOrgConfig(req.organization).salesCoach.passingScore;
+    const effectivePassingScore =
+      minimumPassingScore !== undefined && minimumPassingScore !== null && minimumPassingScore !== ""
+        ? minimumPassingScore
+        : orgPassingScore || DEFAULT_PASSING_SCORE;
 
     const validMaterialIds = Array.isArray(materialIds)
       ? materialIds.filter((id) => mongoose.Types.ObjectId.isValid(id))
@@ -372,7 +378,7 @@ export const createAssignments = async (req, res) => {
         objectionFocus: Array.isArray(objectionFocus) ? objectionFocus : [],
         materialIds: validMaterialIds,
         dueDate: dueDate ? new Date(dueDate) : null,
-        minimumPassingScore: Math.min(100, Math.max(0, Number(minimumPassingScore) || DEFAULT_PASSING_SCORE)),
+        minimumPassingScore: Math.min(100, Math.max(0, Number(effectivePassingScore) || DEFAULT_PASSING_SCORE)),
         status: "pending",
       });
       created.push(assignment);

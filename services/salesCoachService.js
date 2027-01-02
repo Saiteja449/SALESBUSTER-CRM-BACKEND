@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolveOrgConfig } from "../utils/orgConfig.js";
 import { GoogleGenAI } from "@google/genai";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { QdrantVectorStore } from "@langchain/qdrant";
@@ -694,8 +695,8 @@ export const generateFiveDayInsightForRep = async ({
     persona: validPersona,
     targetService: validated.recommendedService,
     objectionFocus: validObjections,
-    dueDate: new Date(now.getTime() + FIVE_DAYS_MS),
-    minimumPassingScore: DEFAULT_PASSING_SCORE,
+    dueDate: new Date(now.getTime() + (resolveOrgConfig(organization).salesCoach.insightCadenceDays || 5) * 24 * 60 * 60 * 1000),
+    minimumPassingScore: resolveOrgConfig(organization).salesCoach.passingScore || DEFAULT_PASSING_SCORE,
     status: "pending",
   });
 

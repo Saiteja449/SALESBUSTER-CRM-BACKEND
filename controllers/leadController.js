@@ -489,6 +489,9 @@ export const getPaginatedLeads = async (req, res) => {
           };
         } else if (tab === "MissedCalls") {
           q.status = { $regex: new RegExp("^missed call$", "i") };
+        } else if (tab && tab !== "All") {
+          const escaped = String(tab).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          q.status = { $regex: new RegExp(`^${escaped}$`, "i") };
         }
       }
     };
@@ -701,6 +704,19 @@ export const getPaginatedLeads = async (req, res) => {
       Others: leadResults.Others?.[0]?.count || 0,
       MissedCalls: leadResults.MissedCalls?.[0]?.count || 0,
     };
+
+    // Include live counts for custom pipeline stages
+    try {
+      const statusCounts = await Lead.aggregate([
+        { $match: baseCountQuery },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ]);
+      for (const row of statusCounts) {
+        if (row?._id && !(row._id in counts)) {
+          counts[row._id] = row.count;
+        }
+      }
+    } catch (_) {}
 
     res.json({
       success: true,

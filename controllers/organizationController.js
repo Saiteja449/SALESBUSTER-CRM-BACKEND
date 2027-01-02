@@ -2533,6 +2533,7 @@ const VALID_CONFIG_SECTIONS = new Set([
   "locale",
   "terminology",
   "crm",
+  "followups",
   "ai",
   "comms",
   "calls",

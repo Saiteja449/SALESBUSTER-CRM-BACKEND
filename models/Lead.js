@@ -52,24 +52,7 @@ const leadSchema = new mongoose.Schema(
     },
     source: {
       type: String,
-      enum: [
-        "Email",
-        "WhatsApp",
-        "Instagram",
-        "Meta Ads",
-        "Google Ads",
-        "YouTube",
-        "Justdial",
-        "LinkedIn Ads",
-        "Website Form",
-        "Website Chat",
-        "Call",
-        "Manual Entry",
-        "Mobile App",
-        "Excel Import",
-        "Excel Imports",
-        // "Target Intelligence",
-      ],
+      trim: true,
       default: "Manual Entry",
     },
     campaignName: {
@@ -122,18 +105,7 @@ const leadSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: [
-        "New",
-        "Missed Call",
-        "Follow Up",
-        "Not Interested",
-        "Not Attended",
-        "Not Responding",
-        "Price Issue",
-        "Future Leads",
-        "DND",
-        "Converted",
-      ],
+      trim: true,
       default: "New",
     },
     convertedAt: {
@@ -167,7 +139,7 @@ const leadSchema = new mongoose.Schema(
     },
     priority: {
       type: String,
-      enum: ["High", "Medium", "Low"],
+      trim: true,
       default: "Medium",
     },
     dealValue: {
