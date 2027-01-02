@@ -37,6 +37,60 @@ const followupSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // Collection-specific follow-up fields (integrated with existing Followup workflow)
+    isCollection: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    channel: {
+      type: String,
+      enum: ["call", "whatsapp", "sms", "other", ""],
+      default: "",
+    },
+    outcome: {
+      type: String,
+      enum: [
+        "reminder_sent",
+        "customer_unreachable",
+        "no_response",
+        "payment_promised",
+        "partial_payment_received",
+        "paid",
+        "legal_escalation",
+        "",
+      ],
+      default: "",
+    },
+    promisedPaymentDate: {
+      type: String,
+      default: "",
+    },
+    promisedPaymentAmount: {
+      type: Number,
+      default: null,
+    },
+    assignedToId: {
+      type: String,
+      default: "",
+      index: true,
+    },
+    assignedToName: {
+      type: String,
+      default: "",
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
+    completedById: {
+      type: String,
+      default: "",
+    },
+    completedByName: {
+      type: String,
+      default: "",
+    },
   },
   { timestamps: true },
 );
@@ -46,6 +100,8 @@ followupSchema.index({ date: 1, done: 1 });
 followupSchema.index({ leadId: 1 });
 followupSchema.index({ author: 1 });
 followupSchema.index({ done: 1, updatedAt: -1 });
+followupSchema.index({ isCollection: 1, date: 1, done: 1 });
+followupSchema.index({ isCollection: 1, assignedToId: 1, done: 1 });
 
 followupSchema.set("toJSON", {
   virtuals: true,

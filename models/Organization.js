@@ -268,6 +268,21 @@ const organizationSchema = new mongoose.Schema(
         default: false,
         index: true,
       },
+      collections: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
+    },
+    collectionsSettings: {
+      enabled: {
+        type: Boolean,
+        default: false,
+      },
+      enableCollectionOnlyReports: {
+        type: Boolean,
+        default: false,
+      },
     },
     callRecordingUserIds: [{ type: mongoose.Schema.Types.ObjectId }],
     callRecordingAssignmentExpiresAt: { type: Date, default: null },

@@ -5,6 +5,7 @@ import crypto from "crypto";
 import User from "../models/User.js";
 import Lead from "../models/Lead.js";
 import Followup from "../models/Followup.js";
+import CollectionActivity from "../models/CollectionActivity.js";
 import Notification from "../models/Notification.js";
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
@@ -170,6 +171,9 @@ export const getTenantModels = (tenantDbName) => {
     User: db.models.User || db.model("User", User.schema),
     Lead: db.models.Lead || db.model("Lead", Lead.schema),
     Followup: db.models.Followup || db.model("Followup", Followup.schema),
+    CollectionActivity:
+      db.models.CollectionActivity ||
+      db.model("CollectionActivity", CollectionActivity.schema),
     Notification:
       db.models.Notification || db.model("Notification", Notification.schema),
     Conversation:

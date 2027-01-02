@@ -375,6 +375,121 @@ const leadSchema = new mongoose.Schema(
         uploadedAt: { type: Date, default: Date.now },
       },
     ],
+    // Customer-level Collections (strictly separate from sales lead `status`)
+    collection: {
+      enabled: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
+      outstandingBalance: {
+        type: Number,
+        default: 0,
+        min: 0,
+        index: true,
+      },
+      currency: {
+        type: String,
+        default: "INR",
+      },
+      agingMode: {
+        type: String,
+        enum: ["auto", "manual", "unset"],
+        default: "unset",
+      },
+      overdueSinceDate: {
+        type: Date,
+        default: null,
+      },
+      agingBucket: {
+        type: String,
+        enum: ["0_30", "31_60", "61_90", "91_120", "121_150", "151_180", "over_180", null],
+        default: null,
+        index: true,
+      },
+      manualAgingBucket: {
+        type: String,
+        enum: ["0_30", "31_60", "61_90", "91_120", "121_150", "151_180", "over_180", null],
+        default: null,
+      },
+      useBucketBalances: {
+        type: Boolean,
+        default: false,
+      },
+      bucketBalances: {
+        "0_30": { type: Number, default: 0, min: 0 },
+        "31_60": { type: Number, default: 0, min: 0 },
+        "61_90": { type: Number, default: 0, min: 0 },
+        "91_120": { type: Number, default: 0, min: 0 },
+        "121_150": { type: Number, default: 0, min: 0 },
+        "151_180": { type: Number, default: 0, min: 0 },
+        over_180: { type: Number, default: 0, min: 0 },
+      },
+      status: {
+        type: String,
+        enum: [
+          "current",
+          "overdue",
+          "follow_up",
+          "promised",
+          "partial_paid",
+          "paid",
+          "disputed",
+          "legal_notice",
+          "legal_escalation",
+          "written_off",
+        ],
+        default: "current",
+        index: true,
+      },
+      legalStatus: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      lastPaymentDate: {
+        type: Date,
+        default: null,
+      },
+      lastPaymentAmount: {
+        type: Number,
+        default: 0,
+      },
+      totalCollected: {
+        type: Number,
+        default: 0,
+      },
+      promisedPaymentDate: {
+        type: Date,
+        default: null,
+      },
+      promisedPaymentAmount: {
+        type: Number,
+        default: 0,
+      },
+      latestNote: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      latestNoteAt: {
+        type: Date,
+        default: null,
+      },
+      nextFollowUpDate: {
+        type: String,
+        default: "",
+        index: true,
+      },
+      assignedToSnapshot: {
+        type: String,
+        default: "",
+      },
+      updatedAt: {
+        type: Date,
+        default: null,
+      },
+    },
   },
   { timestamps: true },
 );
@@ -395,6 +510,8 @@ leadSchema.index({ "recordings.uploadedAt": 1 });
 leadSchema.index({ "callHistory.recordingUrl": 1 }, { sparse: true });
 leadSchema.index({ metaLeadId: 1 }, { unique: true, sparse: true });
 leadSchema.index({ metaIdentityKey: 1 }, { unique: true, sparse: true });
+leadSchema.index({ "collection.enabled": 1, "collection.status": 1, "collection.agingBucket": 1 });
+leadSchema.index({ "collection.enabled": 1, assignedTo: 1, "collection.outstandingBalance": -1 });
 
 const normalizeLeadPhone = function () {
   if (this.phone) {
