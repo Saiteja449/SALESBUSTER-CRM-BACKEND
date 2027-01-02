@@ -11,6 +11,11 @@ import {
 } from "../services/tenantManager.js";
 import SupportTicket from "../models/SupportTicket.js";
 import { getDefaultAISettings } from "../models/Organization.js";
+import {
+  DEFAULT_ORG_CONFIG,
+  resolveOrgConfig,
+  mergeOrgConfigPatch,
+} from "../utils/orgConfig.js";
 import { getEffectiveOrganizationSeats } from "../services/addonEntitlementService.js";
 import { recordingRoster, recordingSeats } from "../services/callRecordingSeats.js";
 import {
@@ -2429,6 +2434,162 @@ export const deleteOrganization = async (req, res) => {
       success: false,
       code: "SERVER_ERROR",
       message: "Server error while deleting organization.",
+    });
+  }
+};
+
+// ==========================================
+// Per-Organization Self-Service Configuration
+// ==========================================
+
+export const getMyOrgConfig = async (req, res) => {
+  try {
+    const orgId = req.user?.organizationId;
+    if (!orgId) {
+      return res.status(200).json({
+        success: true,
+        config: resolveOrgConfig({}),
+        defaults: DEFAULT_ORG_CONFIG,
+      });
+    }
+
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(orgId).select("name orgConfig").lean();
+    if (!org) {
+      return res.status(404).json({
+        success: false,
+        message: "Organization not found",
+      });
+    }
+
+    const config = resolveOrgConfig(org);
+    return res.status(200).json({
+      success: true,
+      organizationName: org.name || "",
+      config,
+      defaults: DEFAULT_ORG_CONFIG,
+    });
+  } catch (error) {
+    console.error("[getMyOrgConfig] Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load organization configuration",
+    });
+  }
+};
+
+export const updateMyOrgConfig = async (req, res) => {
+  try {
+    const orgId = req.user?.organizationId;
+    if (!orgId) {
+      return res.status(400).json({
+        success: false,
+        message: "No organization associated with this account",
+      });
+    }
+
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({
+        success: false,
+        message: "Organization not found",
+      });
+    }
+
+    const patch = req.body?.config && typeof req.body.config === "object"
+      ? req.body.config
+      : req.body || {};
+
+    const nextConfig = mergeOrgConfigPatch(org.orgConfig || {}, patch);
+    org.orgConfig = nextConfig;
+    org.markModified("orgConfig");
+    await org.save();
+
+    const io = getIO();
+    if (io) {
+      io.to(`org_${org._id}`).emit("org_config:updated", {
+        organizationId: org._id.toString(),
+        config: nextConfig,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Organization customization saved",
+      config: nextConfig,
+    });
+  } catch (error) {
+    console.error("[updateMyOrgConfig] Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to save organization configuration",
+    });
+  }
+};
+
+const VALID_CONFIG_SECTIONS = new Set([
+  "branding",
+  "locale",
+  "terminology",
+  "crm",
+  "ai",
+  "comms",
+  "calls",
+  "salesCoach",
+  "notifications",
+]);
+
+export const resetMyOrgConfigSection = async (req, res) => {
+  try {
+    const orgId = req.user?.organizationId;
+    const section = String(req.params.section || "").trim();
+    if (!orgId) {
+      return res.status(400).json({
+        success: false,
+        message: "No organization associated with this account",
+      });
+    }
+    if (!VALID_CONFIG_SECTIONS.has(section)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid configuration section: ${section}`,
+      });
+    }
+
+    const { Organization } = getMasterModels();
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({
+        success: false,
+        message: "Organization not found",
+      });
+    }
+
+    const current = resolveOrgConfig(org.orgConfig || {});
+    current[section] = resolveOrgConfig({})[section];
+    org.orgConfig = current;
+    org.markModified("orgConfig");
+    await org.save();
+
+    const io = getIO();
+    if (io) {
+      io.to(`org_${org._id}`).emit("org_config:updated", {
+        organizationId: org._id.toString(),
+        config: current,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Reset ${section} settings to default`,
+      config: current,
+    });
+  } catch (error) {
+    console.error("[resetMyOrgConfigSection] Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to reset configuration section",
     });
   }
 };

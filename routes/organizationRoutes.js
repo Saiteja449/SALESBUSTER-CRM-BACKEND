@@ -29,6 +29,9 @@ import {
   uploadServiceImage,
   regenerateWebhookKey,
   deleteOrganization,
+  getMyOrgConfig,
+  updateMyOrgConfig,
+  resetMyOrgConfigSection,
 } from "../controllers/organizationController.js";
 import { protect, verifySuperAdmin } from "../middleware/authMiddleware.js";
 
@@ -100,6 +103,14 @@ const requireManagerOrOwner = (req, res, next) => {
 
 // Organization Owner Profile (Read-only view for current tenant owner)
 router.get("/my-org", protect, getMyOrganization);
+router.get("/my-org/config", protect, getMyOrgConfig);
+router.put("/my-org/config", protect, requireManagerOrOwner, updateMyOrgConfig);
+router.post(
+  "/my-org/config/reset/:section",
+  protect,
+  requireManagerOrOwner,
+  resetMyOrgConfigSection,
+);
 router.post(
   "/my-org/regenerate-webhook-key",
   protect,

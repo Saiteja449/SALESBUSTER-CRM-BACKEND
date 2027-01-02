@@ -558,6 +558,10 @@ const organizationSchema = new mongoose.Schema(
       index: true,
       default: () => "sb_whk_" + crypto.randomBytes(16).toString("hex"),
     },
+    orgConfig: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
   },
   {
     timestamps: true,

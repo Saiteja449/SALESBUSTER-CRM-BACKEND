@@ -2,9 +2,10 @@ import cron from "node-cron";
 import { getMasterModels, getTenantModels } from "./tenantManager.js";
 import { isAddonActive } from "./addonEntitlementService.js";
 import { generateFiveDayInsightForRep } from "./salesCoachService.js";
+import { resolveOrgConfig } from "../utils/orgConfig.js";
 
 const CRON_EXPRESSION = "0 * * * *"; // Every hour on the hour
-const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 let schedulerTask = null;
 let isRunning = false;
@@ -36,6 +37,10 @@ export const runSalesCoachInsightCycle = async (io = null) => {
     for (const org of orgs) {
       if (!org?.tenantDbName) continue;
       if (!isAddonActive(org, "salesCoach")) continue;
+      const orgConfig = resolveOrgConfig(org);
+      if (!orgConfig.salesCoach.autoInsightEnabled) continue;
+      const cadenceMs = orgConfig.salesCoach.insightCadenceDays * DAY_MS;
+
       let tenantModels;
       try {
         tenantModels = getTenantModels(org.tenantDbName);
@@ -69,7 +74,7 @@ export const runSalesCoachInsightCycle = async (io = null) => {
 
           if (latest?.createdAt) {
             const elapsed = now.getTime() - new Date(latest.createdAt).getTime();
-            if (elapsed < FIVE_DAYS_MS) continue;
+            if (elapsed < cadenceMs) continue;
           }
 
           const res = await generateFiveDayInsightForRep({
