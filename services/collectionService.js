@@ -106,7 +106,9 @@ export const formatDateYMD = (raw) => {
 export const parseMoney = (raw) => {
   if (raw === null || raw === undefined || raw === "") return null;
   if (typeof raw === "number") return Number.isFinite(raw) ? roundInr(raw) : null;
-  const cleaned = String(raw)
+  const trimmedRaw = String(raw).trim();
+  if (!trimmedRaw || ["-", "–", "—", "n/a", "na"].includes(trimmedRaw.toLowerCase())) return null;
+  const cleaned = trimmedRaw
     .replace(/[₹,\sINRinr]/g, "")
     .replace(/^\((.*)\)$/, "-$1")
     .trim();
@@ -216,6 +218,7 @@ export const buildCollectionsImportPreview = async ({
 
     const name = String(getCell(row, "name") || "").trim();
     const company = String(getCell(row, "company") || "").trim();
+    const city = String(getCell(row, "city") || "").trim();
     const rawPhone = String(getCell(row, "phone") || "").trim();
     const phoneDigits = rawPhone.replace(/\D/g, "");
     const phoneNormalized = rawPhone ? toInternationalPhone(rawPhone) : "";
@@ -353,6 +356,7 @@ export const buildCollectionsImportPreview = async ({
       data: {
         name: name || matchedLead?.name || "",
         company: company || matchedLead?.company || "",
+        city: city || matchedLead?.city || "",
         phone: rawPhone,
         phoneNormalized,
         outstandingBalance,

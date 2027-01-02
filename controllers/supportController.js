@@ -65,7 +65,9 @@ export const handleAiSupportChat = async (req, res) => {
     const { message, history = [] } = req.body;
 
     if (!message || typeof message !== "string" || !message.trim()) {
-      return res.status(400).json({ success: false, error: "Message is required." });
+      return res
+        .status(400)
+        .json({ success: false, error: "Message is required." });
     }
 
     const orgId = req.user?.organizationId || req.organization?._id;
@@ -75,7 +77,9 @@ export const handleAiSupportChat = async (req, res) => {
     let suggestedSubject = "";
     let suggestedCategory = "technical_issue";
 
-    const walletCheck = orgId ? await checkWalletBalance(orgId) : { allowed: true };
+    const walletCheck = orgId
+      ? await checkWalletBalance(orgId)
+      : { allowed: true };
 
     if (openRouterApiKey && walletCheck.allowed) {
       try {
@@ -98,7 +102,9 @@ export const handleAiSupportChat = async (req, res) => {
 
         if (orgId) {
           const usage = extractTokenUsage(response);
-          const inTok = usage.inputTokens || estimateTokensFromText(SUPPORT_KNOWLEDGE_BASE + message);
+          const inTok =
+            usage.inputTokens ||
+            estimateTokensFromText(SUPPORT_KNOWLEDGE_BASE + message);
           const outTok = usage.outputTokens || estimateTokensFromText(aiReply);
           await deductAiWalletUsage({
             organizationId: orgId,
@@ -110,14 +116,22 @@ export const handleAiSupportChat = async (req, res) => {
           });
         }
       } catch (openRouterErr) {
-        console.warn("[Support AI] OpenRouter call failed, using intelligent fallback:", openRouterErr.message);
+        console.warn(
+          "[Support AI] OpenRouter call failed, using intelligent fallback:",
+          openRouterErr.message,
+        );
       }
     }
 
     // Intelligent fallback if Gemini key unavailable or failed
     if (!aiReply) {
       const q = message.toLowerCase();
-      if (q.includes("whatsapp") || q.includes("pairing") || q.includes("qr") || q.includes("disconnect")) {
+      if (
+        q.includes("whatsapp") ||
+        q.includes("pairing") ||
+        q.includes("qr") ||
+        q.includes("disconnect")
+      ) {
         suggestedCategory = "whatsapp_meta";
         suggestedSubject = "WhatsApp Connection Inquiry";
         aiReply =
@@ -127,7 +141,12 @@ export const handleAiSupportChat = async (req, res) => {
           "3. Open WhatsApp on your Android phone > Linked Devices > Link a Device, and enter the 8-digit code.\n" +
           "4. Ensure your phone has battery optimization disabled for WhatsApp.\n\n" +
           "If the pairing code repeatedly fails, our engineering team can check your Meta Cloud webhook.";
-      } else if (q.includes("recording") || q.includes("call") || q.includes("audio") || q.includes("sync")) {
+      } else if (
+        q.includes("recording") ||
+        q.includes("call") ||
+        q.includes("audio") ||
+        q.includes("sync")
+      ) {
         suggestedCategory = "call_recording";
         suggestedSubject = "Call Recording Synchronization Issue";
         aiReply =
@@ -136,12 +155,17 @@ export const handleAiSupportChat = async (req, res) => {
           "2. Go to Android Settings > Apps > SalesBuster > Permissions > Enable 'Microphone' and 'All Files / Storage Access'.\n" +
           "3. Set Battery Usage to 'Unrestricted' so background uploads aren't stopped by Android.\n" +
           "4. Verify that the mobile device has active internet connectivity after phone calls.";
-      } else if (q.includes("lead") || q.includes("assign") || q.includes("pipeline") || q.includes("import")) {
+      } else if (
+        q.includes("lead") ||
+        q.includes("assign") ||
+        q.includes("pipeline") ||
+        q.includes("import")
+      ) {
         suggestedCategory = "leads_pipeline";
         suggestedSubject = "Leads Pipeline Assistance";
         aiReply =
           "For Leads Management:\n\n" +
-          "1. To import leads: Go to Leads Directory > Click 'Import Excel/CSV' > Upload file with Name & Phone columns.\n" +
+          "1. To import leads: Go to Payments to Collect > Click 'Import Excel/CSV' > Upload file with Name & Phone columns.\n" +
           "2. To assign leads: Managers can click any lead and change 'Assigned Representative' or enable Round-Robin auto-assignment in Organization Settings.\n" +
           "3. To move stages: Drag and drop cards on the Pipeline view or change status from the lead details drawer.";
       } else {
@@ -217,7 +241,9 @@ export const createSupportTicket = async (req, res) => {
         userRole: req.user?.role || "sales manager",
         subject: subject.trim(),
         category: category || "technical_issue",
-        priority: ["low", "medium", "high", "urgent"].includes(priority) ? priority : "medium",
+        priority: ["low", "medium", "high", "urgent"].includes(priority)
+          ? priority
+          : "medium",
         status: "open",
         description: description.trim(),
         aiSummary: aiSummary || subject,
@@ -229,7 +255,9 @@ export const createSupportTicket = async (req, res) => {
         saved = true;
       } catch (saveError) {
         if (saveError.code === 11000 && attempts < maxAttempts) {
-          console.warn(`[SupportController] Ticket number ${ticketNumber} collision, retrying (attempt ${attempts + 1})...`);
+          console.warn(
+            `[SupportController] Ticket number ${ticketNumber} collision, retrying (attempt ${attempts + 1})...`,
+          );
           continue;
         }
         throw saveError;
@@ -258,7 +286,9 @@ export const getOrganizationTickets = async (req, res) => {
   try {
     const orgId = req.user?.organizationId || req.organization?._id;
     if (!orgId) {
-      return res.status(400).json({ success: false, error: "Organization context required." });
+      return res
+        .status(400)
+        .json({ success: false, error: "Organization context required." });
     }
 
     const { status, search } = req.query;
@@ -273,7 +303,9 @@ export const getOrganizationTickets = async (req, res) => {
       query.$or = [{ subject: re }, { ticketNumber: re }, { description: re }];
     }
 
-    const tickets = await SupportTicket.find(query).sort({ createdAt: -1 }).lean();
+    const tickets = await SupportTicket.find(query)
+      .sort({ createdAt: -1 })
+      .lean();
 
     return res.status(200).json({
       success: true,
@@ -282,7 +314,9 @@ export const getOrganizationTickets = async (req, res) => {
     });
   } catch (error) {
     console.error("[SupportController] Error fetching org tickets:", error);
-    return res.status(500).json({ success: false, error: "Failed to fetch support tickets." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Failed to fetch support tickets." });
   }
 };
 
@@ -317,7 +351,14 @@ export const getAllTicketsAdmin = async (req, res) => {
       query.status = status;
     }
 
-    const [tickets, totalCount, openCount, inProgressCount, resolvedCount, closedCount] = await Promise.all([
+    const [
+      tickets,
+      totalCount,
+      openCount,
+      inProgressCount,
+      resolvedCount,
+      closedCount,
+    ] = await Promise.all([
       SupportTicket.find(query).sort({ createdAt: -1 }).lean(),
       SupportTicket.countDocuments(baseFilter),
       SupportTicket.countDocuments({ ...baseFilter, status: "open" }),
@@ -339,7 +380,9 @@ export const getAllTicketsAdmin = async (req, res) => {
     });
   } catch (error) {
     console.error("[SupportController] Error in admin tickets:", error);
-    return res.status(500).json({ success: false, error: "Failed to fetch master tickets list." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Failed to fetch master tickets list." });
   }
 };
 
@@ -353,13 +396,17 @@ export const getTicketById = async (req, res) => {
     const ticket = await SupportTicket.findById(id).lean();
 
     if (!ticket) {
-      return res.status(404).json({ success: false, error: "Support ticket not found." });
+      return res
+        .status(404)
+        .json({ success: false, error: "Support ticket not found." });
     }
 
     return res.status(200).json({ success: true, ticket });
   } catch (error) {
     console.error("[SupportController] Error fetching ticket:", error);
-    return res.status(500).json({ success: false, error: "Failed to load ticket details." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Failed to load ticket details." });
   }
 };
 
@@ -372,8 +419,13 @@ export const updateTicketStatusAdmin = async (req, res) => {
     const { id } = req.params;
     const { status, resolutionNotes } = req.body;
 
-    if (!status || !["open", "in_progress", "resolved", "closed"].includes(status)) {
-      return res.status(400).json({ success: false, error: "Valid status is required." });
+    if (
+      !status ||
+      !["open", "in_progress", "resolved", "closed"].includes(status)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Valid status is required." });
     }
 
     const updateFields = {
@@ -381,7 +433,9 @@ export const updateTicketStatusAdmin = async (req, res) => {
     };
 
     if (resolutionNotes !== undefined) {
-      updateFields.resolutionNotes = resolutionNotes ? resolutionNotes.trim() : "";
+      updateFields.resolutionNotes = resolutionNotes
+        ? resolutionNotes.trim()
+        : "";
     }
 
     if (status === "resolved" || status === "closed") {
@@ -393,10 +447,16 @@ export const updateTicketStatusAdmin = async (req, res) => {
       updateFields.resolvedBy = "";
     }
 
-    const updatedTicket = await SupportTicket.findByIdAndUpdate(id, updateFields, { returnDocument: "after" });
+    const updatedTicket = await SupportTicket.findByIdAndUpdate(
+      id,
+      updateFields,
+      { returnDocument: "after" },
+    );
 
     if (!updatedTicket) {
-      return res.status(404).json({ success: false, error: "Ticket not found." });
+      return res
+        .status(404)
+        .json({ success: false, error: "Ticket not found." });
     }
 
     return res.status(200).json({
@@ -406,6 +466,8 @@ export const updateTicketStatusAdmin = async (req, res) => {
     });
   } catch (error) {
     console.error("[SupportController] Error updating ticket status:", error);
-    return res.status(500).json({ success: false, error: "Failed to update ticket status." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Failed to update ticket status." });
   }
 };

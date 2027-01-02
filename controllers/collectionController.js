@@ -1132,6 +1132,7 @@ export const commitCollectionsImport = async (req, res) => {
         const newLead = await LeadModel.create({
           name: d.name || d.company || `Customer ${String(d.phone).slice(-4)}`,
           company: d.company || "",
+          city: d.city || "",
           phone: d.phone,
           phoneNormalized: toInternationalPhone(d.phone),
           source: "Excel Import",

@@ -159,18 +159,48 @@ export const normalizeCollectionStatus = (raw) => {
     .replace(/[\s-]+/g, "_");
   if (COLLECTION_STATUS_KEYS.includes(s)) return s;
   if (["open", "pending", "due", "unpaid"].includes(s)) return "overdue";
-  if (["followup", "in_progress", "contacted", "reminder_sent"].includes(s))
+  if (
+    [
+      "followup",
+      "in_progress",
+      "contacted",
+      "reminder_sent",
+      "no_response",
+      "customer_unreachable",
+      "unreachable",
+    ].includes(s)
+  )
     return "follow_up";
-  if (["promise", "promise_to_pay", "ptp", "promised_to_pay"].includes(s))
+  if (
+    [
+      "promise",
+      "promise_to_pay",
+      "ptp",
+      "promised_to_pay",
+      "payment_promised",
+    ].includes(s)
+  )
     return "promised";
-  if (["partial", "partially_paid", "part_paid"].includes(s))
+  if (
+    [
+      "partial",
+      "partially_paid",
+      "part_paid",
+      "partial_payment_received",
+      "partial_payment",
+    ].includes(s)
+  )
     return "partial_paid";
   if (["settled", "closed", "cleared", "fully_paid", "complete"].includes(s))
     return "paid";
   if (["dispute", "on_hold"].includes(s)) return "disputed";
-  if (["legal", "legal_action", "escalated", "court", "recovery"].includes(s))
+  if (
+    ["legal", "legal_action", "escalated", "court", "recovery"].includes(s)
+  )
     return "legal_escalation";
-  if (["notice", "notice_sent", "demand_notice"].includes(s))
+  if (
+    ["notice", "notice_sent", "demand_notice", "legal_review"].includes(s)
+  )
     return "legal_notice";
   if (["write_off", "writeoff", "bad_debt"].includes(s)) return "written_off";
   return "overdue";
